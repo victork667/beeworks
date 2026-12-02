@@ -1,0 +1,44 @@
+# Documentação Técnica — BeeWorks (6 Entregas)
+
+Este diretório concentra a especificação arquitetural, funcional, matemática e de verificação das **6 Entregas** do aplicativo desktop **BeeWorks** — uma reescrita *clean-room* em Rust que combina a ergonomia vetorial do **CorelDRAW**, o esboço paramétrico e cotas inteligentes do **SolidWorks / Autodesk Fusion**, e o fluxo direto de corte e gravação a laser do **LaserSoft V7.22.20** sob identidade visual escura própria (**100% livre de vermelho**).
+
+## 1. Arquitetura Geral do Workspace
+
+```mermaid
+flowchart TD
+    UI["Frontend Desktop React + TS (60 FPS Canvas)"] -->|IPC Tauri v2| Tauri["beeworks-desktop src-tauri (AppState + Comandos)"]
+    Tauri --> CAD["bw-cad (Geometria f64, Booleanas, Kerf, Sketch Solver)"]
+    Tauri --> IMP["bw-import (SVG, DXF, PLT, PDF, AI, EPS/CDR, Raster)"]
+    Tauri --> CAM["bw-cam (Defeitos, In-to-Out, 2-Opt, Lead, PhSoft34)"]
+    Tauri --> COMM["bw-comm (USB FTDI RawStream, UDP Checksum16, LaserSession)"]
+    CAD --> PROTO["bw-protocol (7-bit Encoding, PhSoft34, Registradores, Telemetria)"]
+    CAM --> PROTO
+    COMM --> PROTO
+    CLI["bw-cli (beeworks-cli)"] --> PROTO
+    CLI --> COMM
+    CLI --> CAD
+    CLI --> IMP
+    CLI --> CAM
+```
+
+## 2. Matriz de Status das 6 Entregas
+
+| Entrega | Escopo Principal | Status | Documento |
+| :--- | :--- | :--- | :--- |
+| **Entrega 1** | Workspace Desktop Corel + LaserSoft, Canvas 60 FPS, 9-Pontos, Alças de Rotação/Skew, Multi-abas e Tabela de Camadas/Máquina | **Concluída e Verificada** (`3e1fe17`) | [entrega-01-workspace-desktop-60fps.md](./entrega-01-workspace-desktop-60fps.md) |
+| **Entrega 2** | Editor de Nós Bézier (`F10`), Arredondamento Interativo de Cantos e Ferramentas de Desenho Corel (`B`, `F5`, `F6`, `F7`, `Y`, `F8`) | **Especificada / Planejada** | [entrega-02-nos-bezier-e-ferramentas-corel.md](./entrega-02-nos-bezier-e-ferramentas-corel.md) |
+| **Entrega 3** | Esboço Paramétrico & Cotas Inteligentes (`D`), Solver 2D (`sketch.rs`), Restrições Geométricas, Construção (`X`) e Variáveis | **Especificada / Planejada** | [entrega-03-esboco-parametrico-cotas.md](./entrega-03-esboco-parametrico-cotas.md) |
+| **Entrega 4** | Dockers (`Objetos`, `Alinhar e Distribuir`), Modelagem Avançada, Matriz/Array, Medição (`M`), Formato `.bwk` e Exportação SVG/DXF | **Especificada / Planejada** | [entrega-04-dockers-modelagem-medicao-bwk.md](./entrega-04-dockers-modelagem-medicao-bwk.md) |
+| **Entrega 5** | CAM Visual Integrado no Canvas (Ordem `1, 2, 3...`, *Kerf*, *Lead-in/out*, Defeitos), Player `1x/5x/20x` e Preview Raster | **Especificada / Planejada** | [entrega-05-cam-visual-simulador-raster.md](./entrega-05-cam-visual-simulador-raster.md) |
+| **Entrega 6** | Controladora Física (`COM5` FTDI / UDP), Parâmetros de Fábrica, Escrita Verificada e Instalador Windows (`.exe`/`.msi`) | **Especificada / Planejada** | [entrega-06-controladora-fabrica-instalador.md](./entrega-06-controladora-fabrica-instalador.md) |
+
+## 3. Invariantes Obrigatórias em Todas as Entregas
+
+1. **Regra Absoluta ZERO VERMELHO:** Proibido usar tons de vermelho (`r > 170 && g < 80 && b < 80`) em paletas, tokens CSS, overlays ou alertas. Estados usam `#F5B800`/`#FFD038` (Ouro), `#38BDF8` (Preview/Sub-definido), `#2DD4BF` (Pronto/Definido) e `#F59E0B` (Alerta/Conflito). Validado por `npm run check:zero-red` e `palette_strictly_obeys_zero_red_rule`.
+2. **Segurança em Hardware Físico:** Leitura (`Scan`, `Probe`, `Info`, `Telemetry`, `DumpParams`) é sempre somente leitura; escrita exige `write_register_verified`; comandos que movam eixos ou disparem o feixe dependem de conexão ativa e confirmação explícita.
+3. **Contrato de Protocolo Validado (`COM5`):** USB Serial `FTDI FT232R` (`VID_0403`, `PID_6001`, `921600 8N1 DTR=1 RTS=1`) utiliza `FramingMode::RawStream`; Ethernet UDP (`40200`/`50200`) utiliza `FramingMode::Checksum16Header`. Pacotes de upload respeitam limite máximo de `1024` bytes.
+4. **Portão de Qualidade 100% Offline:** Toda alteração deve passar integralmente por:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\beeworks\scripts\verify.ps1
+   ```
+   Sem `#[ignore]` nem supressão de warnings do `clippy -- -D warnings`.

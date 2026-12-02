@@ -29,11 +29,13 @@ npm install
 npm run tauri dev
 ```
 
-## Roadmap de Entregas Desktop
+## Roadmap de Entregas Desktop & Documentação Técnica
 
-1. **Entrega 1:** Workspace Desktop Profissional (Corel + LaserSoft) & Canvas 60 FPS (Menu Bar, Barra Padrão, Property Bar contextual, abas de documentos, 8 alças de redimensionamento, 2º clique Rotação/Skew, réguas com linhas-guia, Snap magnético visual e tabela lateral de Camadas + Máquina).
-2. **Entrega 2:** Editor de Nós Bézier (`F10`), arredondamento interativo de cantos e ferramentas de desenho (`Bézier B`, `Polilinha F5`, `Retângulo F6`, `Elipse F7`, `Polígono/Estrela Y`, `Texto Vetorial F8`).
-3. **Entrega 3:** Esboço Paramétrico & Cotas Inteligentes (`D`), restrições geométricas 2D (`bw-cad/src/sketch.rs`), geometria de construção (`X`) e tabela de variáveis/parâmetros.
-4. **Entrega 4:** Dockers (`Objetos`, `Alinhar e Distribuir`), matriz/array, medição (`M`), projeto nativo `.bwk` e exportação `.SVG`/`.DXF`.
-5. **Entrega 5:** CAM Visual Integrado no canvas (defeitos, ordem numérica `1, 2, 3...`, *kerf*/*lead-in*, player `1x/5x/20x`) e preview raster.
-6. **Entrega 6:** Integração total com controladora física USB/UDP, janela de parâmetros/calibração e instalador Windows (`.exe`/`.msi`).
+Índice completo das especificações arquiteturais, matemáticas e planos de teste em [`docs/README.md`](./docs/README.md):
+
+1. **Entrega 1 ([ver spec](./docs/entrega-01-workspace-desktop-60fps.md)) — Concluída (`3e1fe17`):** Workspace Desktop Profissional (Corel + LaserSoft) & Canvas 60 FPS (Menu Bar, Barra Padrão, Property Bar contextual 9-pontos, abas de documentos, 8 alças de redimensionamento, 2º clique Rotação/Skew, réguas com linhas-guia, Snap magnético visual e tabela lateral de Camadas + Máquina).
+2. **Entrega 2 ([ver spec](./docs/entrega-02-nos-bezier-e-ferramentas-corel.md)):** Editor de Nós Bézier (`F10`), arredondamento interativo de cantos e ferramentas de desenho (`Bézier B`, `Polilinha F5`, `Retângulo F6`, `Elipse/Arco F7`, `Polígono/Estrela Y`, `Texto Vetorial F8`).
+3. **Entrega 3 ([ver spec](./docs/entrega-03-esboco-parametrico-cotas.md)):** Esboço Paramétrico & Cotas Inteligentes (`D`), solver 2D (`bw-cad/src/sketch.rs`), restrições geométricas, geometria de construção (`X`) e tabela de variáveis/parâmetros.
+4. **Entrega 4 ([ver spec](./docs/entrega-04-dockers-modelagem-medicao-bwk.md)):** Dockers (`Objetos`, `Alinhar e Distribuir`), modelagem avançada, matriz/array, medição (`M`), projeto nativo `.bwk` e exportação `.SVG`/`.DXF`.
+5. **Entrega 5 ([ver spec](./docs/entrega-05-cam-visual-simulador-raster.md)):** CAM Visual Integrado no canvas (defeitos, ordem numérica `1, 2, 3...`, *kerf*/*lead-in*, player `1x/5x/20x`) e preview raster.
+6. **Entrega 6 ([ver spec](./docs/entrega-06-controladora-fabrica-instalador.md)):** Integração total com controladora física USB/UDP, janela de parâmetros/calibração e instalador Windows (`.exe`/`.msi`).
