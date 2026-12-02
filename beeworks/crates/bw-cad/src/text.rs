@@ -97,30 +97,101 @@ impl OutlineBuilder for GlyphCollector {
     }
 }
 
+fn font_search_dirs() -> Vec<&'static Path> {
+    vec![
+        Path::new(r"C:\Windows\Fonts"),
+        Path::new("/usr/share/fonts/truetype/dejavu"),
+        Path::new("/usr/share/fonts"),
+        Path::new("/System/Library/Fonts/Supplemental"),
+    ]
+}
+
+fn extract_ttf_family_name(bytes: &[u8]) -> Option<String> {
+    let face = Face::parse(bytes, 0).ok()?;
+    for name in face.names() {
+        if name.name_id == ttf_parser::name_id::TYPOGRAPHIC_FAMILY
+            || name.name_id == ttf_parser::name_id::FAMILY
+        {
+            if let Some(s) = name.to_string() {
+                let trimmed = s.trim().to_string();
+                if !trimmed.is_empty() {
+                    return Some(trimmed);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Lists installed TrueType/OpenType system font families plus BeeWorks built-in `Vetorial (Simplex/Offline)`.
+pub fn list_system_fonts() -> Vec<String> {
+    use std::collections::BTreeSet;
+    let mut set = BTreeSet::new();
+    set.insert("Vetorial (Simplex/Offline)".to_string());
+
+    for dir in font_search_dirs() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten().take(400) {
+            let p = entry.path();
+            let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if !matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf") {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&p) {
+                if let Some(fam) = extract_ttf_family_name(&bytes) {
+                    set.insert(fam);
+                }
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
 fn find_system_font_bytes(family: &str) -> Option<Vec<u8>> {
-    let lower = family.to_ascii_lowercase();
-    if lower.contains("vetorial") || lower.contains("simplex") {
+    let lower = family.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower.contains("vetorial") || lower.contains("simplex") {
         return None;
     }
-    let candidate = if lower.contains("consolas") || lower.contains("mono") {
-        "consola.ttf"
-    } else if lower.contains("times") || lower.contains("serif") {
-        "times.ttf"
+    let quick_candidate = if lower.contains("consolas") || lower.contains("mono") {
+        Some("consola.ttf")
+    } else if lower.contains("times") {
+        Some("times.ttf")
     } else if lower.contains("segoe") {
-        "segoeui.ttf"
+        Some("segoeui.ttf")
+    } else if lower == "arial" || lower == "sans" {
+        Some("arial.ttf")
     } else {
-        "arial.ttf"
+        None
     };
 
-    let dirs = [
-        r"C:\Windows\Fonts",
-        "/usr/share/fonts/truetype/dejavu",
-        "/System/Library/Fonts/Supplemental",
-    ];
-    for d in dirs {
-        let p = Path::new(d).join(candidate);
-        if let Ok(bytes) = std::fs::read(p) {
-            return Some(bytes);
+    for dir in font_search_dirs() {
+        if let Some(cand) = quick_candidate {
+            if let Ok(bytes) = std::fs::read(dir.join(cand)) {
+                return Some(bytes);
+            }
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten().take(400) {
+            let p = entry.path();
+            let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if !matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf") {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&p) {
+                if let Some(fam) = extract_ttf_family_name(&bytes) {
+                    if fam.to_ascii_lowercase() == lower {
+                        return Some(bytes);
+                    }
+                }
+            }
         }
     }
     None

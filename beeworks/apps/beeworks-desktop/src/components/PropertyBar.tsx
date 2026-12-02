@@ -20,6 +20,7 @@ import type {
   BBox2,
   BezierNode,
   BooleanOp,
+  CommonShapeKind,
   EllipseMode,
   NodeType,
   ParametricSketch,
@@ -57,9 +58,21 @@ interface Props {
   textFont: string;
   textHeightMm: number;
   textTrackingPct: number;
+  systemFonts?: string[];
+  spiralTurns?: number;
+  spiralLog?: boolean;
+  commonShapeKind?: CommonShapeKind;
+  gridCols?: number;
+  gridRows?: number;
+  impactRays?: number;
+  impactInnerPct?: number;
   onChangePolyOpts: (sides: number, isStar: boolean, innerRatio: number) => void;
   onChangeEllipseOpts: (mode: EllipseMode, startDeg: number, endDeg: number) => void;
   onChangeTextOpts: (text: string, font: string, heightMm: number, trackingPct: number) => void;
+  onChangeSpiralOpts?: (turns: number, log: boolean) => void;
+  onChangeCommonShapeKind?: (kind: CommonShapeKind) => void;
+  onChangeGridOpts?: (cols: number, rows: number) => void;
+  onChangeImpactOpts?: (rays: number, innerPct: number) => void;
   onInsertTextAtCenter: () => void;
   onNodeAction: (
     action:
@@ -418,22 +431,23 @@ export function PropertyBar(props: Props) {
     );
   }
 
-  if (props.activeTool === "polygon") {
+  if (props.activeTool === "polygon" || props.activeTool === "star") {
+    const isStarActive = props.activeTool === "star" || props.polyIsStar;
     return (
       <div className="property-bar">
         <span className="prop-label" style={{ color: "var(--gold-hover)", fontWeight: 600 }}>
-          Polígono / Estrela (Y):
+          {props.activeTool === "star" ? "Estrela:" : "Polígono / Estrela (Y):"}
         </span>
         <button
           type="button"
-          className={`icon-btn ${!props.polyIsStar ? "active" : ""}`}
+          className={`icon-btn ${!isStarActive ? "active" : ""}`}
           onClick={() => props.onChangePolyOpts(props.polySides, false, props.polyInnerRatio)}
         >
           Polígono
         </button>
         <button
           type="button"
-          className={`icon-btn ${props.polyIsStar ? "active" : ""}`}
+          className={`icon-btn ${isStarActive ? "active" : ""}`}
           onClick={() => props.onChangePolyOpts(props.polySides, true, props.polyInnerRatio)}
         >
           Estrela
@@ -446,9 +460,9 @@ export function PropertyBar(props: Props) {
           max="24"
           className="prop-input narrow"
           value={props.polySides}
-          onChange={(e) => props.onChangePolyOpts(Math.max(3, Math.min(24, Number(e.target.value) || 5)), props.polyIsStar, props.polyInnerRatio)}
+          onChange={(e) => props.onChangePolyOpts(Math.max(3, Math.min(24, Number(e.target.value) || 5)), isStarActive, props.polyInnerRatio)}
         />
-        {props.polyIsStar && (
+        {isStarActive && (
           <>
             <span className="prop-label">Nitidez:</span>
             <div className="prop-input-wrap">
@@ -466,6 +480,146 @@ export function PropertyBar(props: Props) {
         )}
         <span className="prop-label" style={{ color: "var(--ink-muted)" }}>
           Arraste na mesa para criar
+        </span>
+      </div>
+    );
+  }
+
+  if (props.activeTool === "spiral") {
+    return (
+      <div className="property-bar">
+        <span className="prop-label" style={{ color: "var(--gold-hover)", fontWeight: 600 }}>
+          Espiral (A):
+        </span>
+        <span className="prop-label">Voltas:</span>
+        <input
+          type="number"
+          min="1"
+          max="30"
+          className="prop-input narrow"
+          value={props.spiralTurns ?? 4}
+          onChange={(e) => props.onChangeSpiralOpts?.(Math.max(1, Math.min(30, Number(e.target.value) || 4)), Boolean(props.spiralLog))}
+        />
+        <button
+          type="button"
+          className={`icon-btn ${!props.spiralLog ? "active" : ""}`}
+          onClick={() => props.onChangeSpiralOpts?.(props.spiralTurns ?? 4, false)}
+        >
+          Simétrica
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${props.spiralLog ? "active" : ""}`}
+          onClick={() => props.onChangeSpiralOpts?.(props.spiralTurns ?? 4, true)}
+        >
+          Logarítmica
+        </button>
+        <span className="prop-label" style={{ color: "var(--ink-muted)" }}>
+          Arraste na mesa para criar
+        </span>
+      </div>
+    );
+  }
+
+  if (props.activeTool === "common_shape") {
+    return (
+      <div className="property-bar">
+        <span className="prop-label" style={{ color: "var(--gold-hover)", fontWeight: 600 }}>
+          Formas Comuns:
+        </span>
+        <select
+          className="compact-select"
+          value={props.commonShapeKind ?? "arrow"}
+          onChange={(e) => {
+            props.onChangeCommonShapeKind?.(e.target.value as CommonShapeKind);
+            e.currentTarget.blur();
+          }}
+        >
+          <option value="arrow">Seta Direcional</option>
+          <option value="heart">Coração</option>
+          <option value="badge">Crachá / Escudo</option>
+          <option value="cross">Cruz Técnica</option>
+          <option value="hex_bolt">Porca Sextavada (com furo)</option>
+          <option value="banner">Faixa / Etiqueta</option>
+        </select>
+        <span className="prop-label" style={{ color: "var(--ink-muted)" }}>
+          Arraste na mesa para criar
+        </span>
+      </div>
+    );
+  }
+
+  if (props.activeTool === "graph_paper" || props.activeTool === "table") {
+    const label = props.activeTool === "table" ? "Tabela:" : "Papel Gráfico (G):";
+    return (
+      <div className="property-bar">
+        <span className="prop-label" style={{ color: "var(--gold-hover)", fontWeight: 600 }}>
+          {label}
+        </span>
+        <span className="prop-label">Colunas:</span>
+        <input
+          type="number"
+          min="1"
+          max="40"
+          className="prop-input narrow"
+          value={props.gridCols ?? 4}
+          onChange={(e) => props.onChangeGridOpts?.(Math.max(1, Math.min(40, Number(e.target.value) || 4)), props.gridRows ?? 3)}
+        />
+        <span className="prop-label">Linhas:</span>
+        <input
+          type="number"
+          min="1"
+          max="40"
+          className="prop-input narrow"
+          value={props.gridRows ?? 3}
+          onChange={(e) => props.onChangeGridOpts?.(props.gridCols ?? 4, Math.max(1, Math.min(40, Number(e.target.value) || 3)))}
+        />
+        <span className="prop-label" style={{ color: "var(--accent-teal)" }}>
+          Sem linhas sobrepostas (ideal para laser)
+        </span>
+      </div>
+    );
+  }
+
+  if (props.activeTool === "impact") {
+    return (
+      <div className="property-bar">
+        <span className="prop-label" style={{ color: "var(--gold-hover)", fontWeight: 600 }}>
+          Ferramenta de Impacto:
+        </span>
+        <span className="prop-label">Raios:</span>
+        <input
+          type="number"
+          min="4"
+          max="120"
+          className="prop-input narrow"
+          value={props.impactRays ?? 24}
+          onChange={(e) => props.onChangeImpactOpts?.(Math.max(4, Math.min(120, Number(e.target.value) || 24)), props.impactInnerPct ?? 30)}
+        />
+        <span className="prop-label">Miolo:</span>
+        <div className="prop-input-wrap">
+          <input
+            type="number"
+            min="10"
+            max="80"
+            className="prop-input narrow"
+            value={props.impactInnerPct ?? 30}
+            onChange={(e) => props.onChangeImpactOpts?.(props.impactRays ?? 24, Math.max(10, Math.min(80, Number(e.target.value) || 30)))}
+          />
+          <span className="prop-unit">%</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (props.activeTool === "rect3pt" || props.activeTool === "ellipse3pt") {
+    return (
+      <div className="property-bar">
+        <span className="prop-label" style={{ color: "var(--gold-hover)", fontWeight: 600 }}>
+          {props.activeTool === "rect3pt" ? "Retângulo de 3 Pontos:" : "Elipse de 3 Pontos:"}
+        </span>
+        <span className="prop-label" style={{ color: "var(--accent-sky)" }}>
+          1º Clique/Arraste a linha base inclinada · 2º Clique define a altura perpendicular
         </span>
       </div>
     );
@@ -531,17 +685,27 @@ export function PropertyBar(props: Props) {
         />
         <select
           className="compact-select"
+          style={{ maxWidth: 210 }}
           value={props.textFont}
           onChange={(e) => {
             props.onChangeTextOpts(props.textDraft, e.target.value, props.textHeightMm, props.textTrackingPct);
             e.currentTarget.blur();
           }}
         >
-          <option value="Arial">Arial (Curvas TTF)</option>
-          <option value="Segoe UI">Segoe UI (TTF)</option>
-          <option value="Consolas">Consolas Mono (TTF)</option>
-          <option value="Times New Roman">Times Serif (TTF)</option>
-          <option value="BeeWorks Vetorial">BeeWorks Vetorial</option>
+          {(props.systemFonts && props.systemFonts.length > 0
+            ? props.systemFonts
+            : [
+                "Vetorial (Simplex/Offline)",
+                "Arial",
+                "Segoe UI",
+                "Consolas",
+                "Times New Roman",
+              ]
+          ).map((fam) => (
+            <option key={fam} value={fam}>
+              {fam}
+            </option>
+          ))}
         </select>
         <div className="prop-input-wrap">
           <input

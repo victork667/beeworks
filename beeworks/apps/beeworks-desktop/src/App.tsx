@@ -21,6 +21,7 @@ import type {
   Anchor9,
   BooleanOp,
   CamRunReq,
+  CommonShapeKind,
   CompiledSummaryDto,
   DistributeOp,
   EllipseMode,
@@ -77,6 +78,14 @@ export function App() {
   const [textFont, setTextFont] = useState("Arial");
   const [textHeightMm, setTextHeightMm] = useState(24);
   const [textTrackingPct, setTextTrackingPct] = useState(4);
+  const [systemFonts, setSystemFonts] = useState<string[]>([]);
+  const [spiralTurns, setSpiralTurns] = useState(4);
+  const [spiralLog, setSpiralLog] = useState(false);
+  const [commonShapeKind, setCommonShapeKind] = useState<CommonShapeKind>("arrow");
+  const [gridCols, setGridCols] = useState(4);
+  const [gridRows, setGridRows] = useState(3);
+  const [impactRays, setImpactRays] = useState(24);
+  const [impactInnerPct, setImpactInnerPct] = useState(30);
 
   const [unitMode, setUnitMode] = useState<UnitMode>("mm");
   const [nudgeMm, setNudgeMm] = useState(1.0);
@@ -189,6 +198,7 @@ export function App() {
         if (ws.layers.length > 0) setSelectedLayerId(ws.layers[0].id);
       })
       .catch((e) => notify(String(e), true));
+    beeworksApi.listSystemFonts().then(setSystemFonts).catch(() => {});
     refreshRecentFiles();
   }, [notify, refreshRecentFiles]);
 
@@ -997,6 +1007,8 @@ export function App() {
         o: "ellipse",
         e: "ellipse",
         y: "polygon",
+        a: "spiral",
+        g: "graph_paper",
         t: "text",
         d: "dimension",
         m: "measure",
@@ -1269,9 +1281,21 @@ export function App() {
         textFont={textFont}
         textHeightMm={textHeightMm}
         textTrackingPct={textTrackingPct}
+        systemFonts={systemFonts}
+        spiralTurns={spiralTurns}
+        spiralLog={spiralLog}
+        commonShapeKind={commonShapeKind}
+        gridCols={gridCols}
+        gridRows={gridRows}
+        impactRays={impactRays}
+        impactInnerPct={impactInnerPct}
         onChangePolyOpts={(s, st, ir) => { setPolySides(s); setPolyIsStar(st); setPolyInnerRatio(ir); }}
         onChangeEllipseOpts={(m, sd, ed) => { setEllipseMode(m); setEllipseStartDeg(sd); setEllipseEndDeg(ed); }}
         onChangeTextOpts={(tx, fn, h, tr) => { setTextDraft(tx); setTextFont(fn); setTextHeightMm(h); setTextTrackingPct(tr); }}
+        onChangeSpiralOpts={(t, lg) => { setSpiralTurns(t); setSpiralLog(lg); }}
+        onChangeCommonShapeKind={setCommonShapeKind}
+        onChangeGridOpts={(c, r) => { setGridCols(c); setGridRows(r); }}
+        onChangeImpactOpts={(ry, ip) => { setImpactRays(ry); setImpactInnerPct(ip); }}
         onInsertTextAtCenter={() => {
           beeworksApi
             .addVectorText({
@@ -1615,7 +1639,7 @@ export function App() {
                 })
                 .then((ws) => { applySnap(ws); setActiveTool("select"); });
             }}
-            onCreatePolygon={(cx, cy, outer_r) => {
+            onCreatePolygon={(cx, cy, outer_r, forceStar) => {
               beeworksApi
                 .addStarPolygon({
                   cx,
@@ -1623,10 +1647,59 @@ export function App() {
                   outer_r,
                   inner_ratio: polyInnerRatio,
                   sides: polySides,
-                  is_star: polyIsStar,
+                  is_star: forceStar ?? polyIsStar,
                   pen_index: activePen,
                 })
                 .then((ws) => { applySnap(ws); setActiveTool("select"); });
+            }}
+            onCreateRect3Points={(p1, p2, p3) => {
+              beeworksApi
+                .addRect3Points({ p1, p2, p3, pen_index: activePen })
+                .then((ws) => { applySnap(ws); setActiveTool("select"); })
+                .catch((e) => notify(String(e), true));
+            }}
+            onCreateEllipse3Points={(p1, p2, p3) => {
+              beeworksApi
+                .addEllipse3Points({ p1, p2, p3, pen_index: activePen })
+                .then((ws) => { applySnap(ws); setActiveTool("select"); })
+                .catch((e) => notify(String(e), true));
+            }}
+            onCreateSpiral={(cx, cy, radius_mm) => {
+              beeworksApi
+                .addSpiral({ cx, cy, radius_mm, turns: spiralTurns, logarithmic: spiralLog, pen_index: activePen })
+                .then((ws) => { applySnap(ws); setActiveTool("select"); })
+                .catch((e) => notify(String(e), true));
+            }}
+            onCreateCommonShape={(x, y, width, height) => {
+              beeworksApi
+                .addCommonShape({ x, y, width, height, kind: commonShapeKind, pen_index: activePen })
+                .then((ws) => { applySnap(ws); setActiveTool("select"); })
+                .catch((e) => notify(String(e), true));
+            }}
+            onCreateGraphPaper={(x, y, width, height) => {
+              beeworksApi
+                .addGraphPaper({ x, y, width, height, cols: gridCols, rows: gridRows, pen_index: activePen })
+                .then((ws) => { applySnap(ws); setActiveTool("select"); })
+                .catch((e) => notify(String(e), true));
+            }}
+            onCreateTableGrid={(x, y, width, height) => {
+              beeworksApi
+                .addTableGrid({ x, y, width, height, cols: gridCols, rows: gridRows, pen_index: activePen })
+                .then((ws) => { applySnap(ws); setActiveTool("select"); })
+                .catch((e) => notify(String(e), true));
+            }}
+            onCreateImpact={(cx, cy, outer_r) => {
+              beeworksApi
+                .addImpact({
+                  cx,
+                  cy,
+                  outer_r,
+                  inner_r: Math.max(0.5, (outer_r * impactInnerPct) / 100),
+                  rays: impactRays,
+                  pen_index: activePen,
+                })
+                .then((ws) => { applySnap(ws); setActiveTool("select"); })
+                .catch((e) => notify(String(e), true));
             }}
             onCreateLine={(x1, y1, x2, y2) => {
               beeworksApi.addLine({ x1, y1, x2, y2, pen_index: activePen }).then((ws) => { applySnap(ws); setActiveTool("select"); });

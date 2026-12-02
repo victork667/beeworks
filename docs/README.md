@@ -1,6 +1,6 @@
-# Documentação Técnica — BeeWorks (6 Entregas)
+# Documentação Técnica — BeeWorks (7 Entregas)
 
-Este diretório concentra a especificação arquitetural, funcional, matemática e de verificação das **6 Entregas** do aplicativo desktop **BeeWorks** — uma reescrita *clean-room* em Rust que combina a ergonomia vetorial do **CorelDRAW**, o esboço paramétrico e cotas inteligentes do **SolidWorks / Autodesk Fusion**, e o fluxo direto de corte e gravação a laser do **LaserSoft V7.22.20** sob identidade visual escura própria (**100% livre de vermelho**).
+Este diretório concentra a especificação arquitetural, funcional, matemática e de verificação das **7 Entregas** do aplicativo desktop **BeeWorks** — uma reescrita *clean-room* em Rust que combina a ergonomia vetorial do **CorelDRAW**, o esboço paramétrico e cotas inteligentes do **SolidWorks / Autodesk Fusion**, e o fluxo direto de corte e gravação a laser do **LaserSoft V7.22.20** sob identidade visual escura própria (**100% livre de vermelho**).
 
 ## 1. Arquitetura Geral do Workspace
 
@@ -21,7 +21,7 @@ flowchart TD
     CLI --> CAM
 ```
 
-## 2. Matriz de Status das 6 Entregas
+## 2. Matriz de Status das 7 Entregas
 
 | Entrega | Escopo Principal | Status | Documento |
 | :--- | :--- | :--- | :--- |
@@ -31,6 +31,7 @@ flowchart TD
 | **Entrega 4** | Dockers (`Objetos`, `Alinhar e Distribuir`), Modelagem Avançada (Frente-Verso / Limite), Matriz/Array, Contorno Múltiplo e Medição (`M`) | **Concluída e Verificada** (`e4f6499`) | [entrega-04-dockers-modelagem-medicao-bwk.md](./entrega-04-dockers-modelagem-medicao-bwk.md) |
 | **Entrega 5** | CAM Visual Integrado no Canvas (Ordem `#`, Setas de Direção, Pinos Âmbar de Defeitos + Auto-Fix), Player `1x/5x/20x` com Economia `2-Opt %` e Preview/Pipeline Raster | **Concluída e Verificada** (`d0e1f15`) | [entrega-05-cam-visual-simulador-raster.md](./entrega-05-cam-visual-simulador-raster.md) |
 | **Entrega 6** | Controladora Física (`COM5` FTDI / UDP + Simulador Seguro), Backup 6 Grupos & Diff, Escrita Verificada, Memória Interna, Mira no Canvas e Instalador Windows (`.exe`/`.msi`) | **Concluída e Verificada** (`ff71fff`) | [entrega-06-controladora-fabrica-instalador.md](./entrega-06-controladora-fabrica-instalador.md) |
+| **Entrega 7** | Correções Críticas de Produção & UX CorelDRAW (PropertyBar sem Scrollbar, Download LaserSoft real, Poda de Camadas Fantasmas, Origem no Objeto, Explorer Nativo, Tela de Início, Exportação 2 Passos `.EPS`/`.AI`/Raster/`.RD` e Flyouts Corel) | **Concluída e Verificada** | [entrega-07-correcoes-ux-producao-corel.md](./entrega-07-correcoes-ux-producao-corel.md) |
 
 ## 3. Invariantes Obrigatórias em Todas as Entregas
 

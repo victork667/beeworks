@@ -19,6 +19,7 @@ import type {
   CamRunReq,
   CanvasDimension,
   CanvasDimKind,
+  CommonShapeKind,
   CompiledSummaryDto,
   DimAnchor,
   DistanceAxis,
@@ -2974,6 +2975,160 @@ export const beeworksApi = {
             `Texto: ${req.text}`
           )
         ),
+
+  addRect3Points: (req: {
+    p1: Point2;
+    p2: Point2;
+    p3: Point2;
+    pen_index: number;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_rect_3_points", { req })
+      : Promise.resolve(
+          fallback.addEntity(
+            [
+              req.p1,
+              req.p2,
+              {
+                x: req.p2.x + (req.p3.x - req.p1.x),
+                y: req.p2.y + (req.p3.y - req.p1.y),
+              },
+              req.p3,
+            ],
+            true,
+            req.pen_index,
+            "Retângulo 3P"
+          )
+        ),
+
+  addEllipse3Points: (req: {
+    p1: Point2;
+    p2: Point2;
+    p3: Point2;
+    pen_index: number;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_ellipse_3_points", { req })
+      : beeworksApi.addEllipse({
+          cx: (req.p1.x + req.p2.x) * 0.5,
+          cy: (req.p1.y + req.p2.y) * 0.5,
+          rx: Math.max(2, Math.hypot(req.p2.x - req.p1.x, req.p2.y - req.p1.y) * 0.5),
+          ry: Math.max(2, Math.hypot(req.p3.x - req.p1.x, req.p3.y - req.p1.y) * 0.5),
+          pen_index: req.pen_index,
+        }),
+
+  addSpiral: (req: {
+    cx: number;
+    cy: number;
+    radius_mm: number;
+    turns: number;
+    logarithmic: boolean;
+    pen_index: number;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_spiral", { req })
+      : beeworksApi.addPolygon({
+          cx: req.cx,
+          cy: req.cy,
+          radius: req.radius_mm,
+          sides: 12,
+          pen_index: req.pen_index,
+          name: `Espiral ${req.turns}v`,
+        }),
+
+  addCommonShape: (req: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    kind: CommonShapeKind;
+    pen_index: number;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_common_shape", { req })
+      : beeworksApi.addRectangle({
+          x: req.x,
+          y: req.y,
+          width: req.width,
+          height: req.height,
+          corner_radius_mm: 0,
+          pen_index: req.pen_index,
+          name: `Forma (${req.kind})`,
+        }),
+
+  addGraphPaper: (req: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    cols: number;
+    rows: number;
+    pen_index: number;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_graph_paper", { req })
+      : beeworksApi.addRectangle({
+          x: req.x,
+          y: req.y,
+          width: req.width,
+          height: req.height,
+          corner_radius_mm: 0,
+          pen_index: req.pen_index,
+          name: `Papel Gráfico ${req.cols}x${req.rows}`,
+        }),
+
+  addTableGrid: (req: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    cols: number;
+    rows: number;
+    pen_index: number;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_table_grid", { req })
+      : beeworksApi.addRectangle({
+          x: req.x,
+          y: req.y,
+          width: req.width,
+          height: req.height,
+          corner_radius_mm: 0,
+          pen_index: req.pen_index,
+          name: `Tabela ${req.cols}x${req.rows}`,
+        }),
+
+  addImpact: (req: {
+    cx: number;
+    cy: number;
+    outer_r: number;
+    inner_r: number;
+    rays: number;
+    pen_index: number;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_impact", { req })
+      : beeworksApi.addStarPolygon({
+          cx: req.cx,
+          cy: req.cy,
+          outer_r: req.outer_r,
+          inner_ratio: req.inner_r / Math.max(1, req.outer_r),
+          sides: req.rays,
+          is_star: true,
+          pen_index: req.pen_index,
+          name: `Impacto ${req.rays}r`,
+        }),
+
+  listSystemFonts: (): Promise<string[]> =>
+    isTauriRuntime()
+      ? invoke("list_system_fonts")
+      : Promise.resolve([
+          "Vetorial (Simplex/Offline)",
+          "Arial",
+          "Segoe UI",
+          "Consolas",
+          "Times New Roman",
+        ]),
 
   applyCornerRadii4: (ids: number[], radii: [number, number, number, number]): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()

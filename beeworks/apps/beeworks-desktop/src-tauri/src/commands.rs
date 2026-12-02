@@ -1,6 +1,7 @@
 use crate::state::{
-    AddBezierPathReq, AddEllipseModeReq, AddEllipseReq, AddFreehandReq, AddLineReq, AddPolygonReq,
-    AddRectReq, AddStarPolygonReq, AddVectorTextReq, AlignReq, AppState, ArrayCircularReq,
+    Add3PointsReq, AddBezierPathReq, AddCommonShapeReq, AddEllipseModeReq, AddEllipseReq,
+    AddFreehandReq, AddGridReq, AddImpactReq, AddLineReq, AddPolygonReq, AddRectReq,
+    AddSpiralReq, AddStarPolygonReq, AddVectorTextReq, AlignReq, AppState, ArrayCircularReq,
     ArrayRectReq, AssignLayerReq, BooleanReq, CalPulseReq, CalRotaryReq, CamRunReq,
     CommitNodeEditReq, CompiledSummaryDto, CornerRadii4Req, CornerRadiusReq, CreateTabReq,
     CreateTemplateReq, DeleteInternalDocReq, DiffBackupReq, DistributeReq, DuplicateReq,
@@ -439,6 +440,77 @@ pub fn add_vector_text(
 ) -> Result<WorkspaceSnapshot, String> {
     let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
     guard.add_vector_text(req)
+}
+
+#[tauri::command]
+pub fn add_rect_3_points(
+    state: State<'_, Mutex<AppState>>,
+    req: Add3PointsReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_rect_3_points(req)
+}
+
+#[tauri::command]
+pub fn add_ellipse_3_points(
+    state: State<'_, Mutex<AppState>>,
+    req: Add3PointsReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_ellipse_3_points(req)
+}
+
+#[tauri::command]
+pub fn add_spiral(
+    state: State<'_, Mutex<AppState>>,
+    req: AddSpiralReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_spiral(req)
+}
+
+#[tauri::command]
+pub fn add_common_shape(
+    state: State<'_, Mutex<AppState>>,
+    req: AddCommonShapeReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_common_shape(req)
+}
+
+#[tauri::command]
+pub fn add_graph_paper(
+    state: State<'_, Mutex<AppState>>,
+    req: AddGridReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_graph_paper(req)
+}
+
+#[tauri::command]
+pub fn add_table_grid(
+    state: State<'_, Mutex<AppState>>,
+    req: AddGridReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_table_grid(req)
+}
+
+#[tauri::command]
+pub fn add_impact(
+    state: State<'_, Mutex<AppState>>,
+    req: AddImpactReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_impact(req)
+}
+
+#[tauri::command]
+pub fn list_system_fonts(
+    state: State<'_, Mutex<AppState>>,
+) -> Result<Vec<String>, String> {
+    let guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.list_system_fonts())
 }
 
 #[tauri::command]

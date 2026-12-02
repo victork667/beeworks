@@ -60,12 +60,28 @@ export type ToolKind =
   | "freehand"
   | "line"
   | "rect"
+  | "rect3pt"
   | "ellipse"
+  | "ellipse3pt"
   | "polygon"
+  | "star"
+  | "spiral"
+  | "common_shape"
+  | "impact"
+  | "graph_paper"
   | "text"
+  | "table"
   | "dimension"
   | "measure"
   | "simulate";
+
+export type CommonShapeKind =
+  | "arrow"
+  | "heart"
+  | "badge"
+  | "cross"
+  | "hex_bolt"
+  | "banner";
 
 export type UnitMode = "mm" | "cm";
 

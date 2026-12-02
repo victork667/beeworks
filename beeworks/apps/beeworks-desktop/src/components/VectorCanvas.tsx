@@ -119,8 +119,15 @@ interface Props {
     ref: { subpathIdx: number; nodeIdx?: number; segIdx?: number; t?: number }
   ) => void;
   onCreateRect: (x: number, y: number, w: number, h: number) => void;
+  onCreateRect3Points?: (p1: Point2, p2: Point2, p3: Point2) => void;
   onCreateEllipse: (cx: number, cy: number, rx: number, ry: number) => void;
-  onCreatePolygon: (cx: number, cy: number, radius: number) => void;
+  onCreateEllipse3Points?: (p1: Point2, p2: Point2, p3: Point2) => void;
+  onCreatePolygon: (cx: number, cy: number, radius: number, forceStar?: boolean) => void;
+  onCreateSpiral?: (cx: number, cy: number, radiusMm: number) => void;
+  onCreateCommonShape?: (x: number, y: number, w: number, h: number) => void;
+  onCreateGraphPaper?: (x: number, y: number, w: number, h: number) => void;
+  onCreateTableGrid?: (x: number, y: number, w: number, h: number) => void;
+  onCreateImpact?: (cx: number, cy: number, radiusMm: number) => void;
   onCreateLine: (x1: number, y1: number, x2: number, y2: number) => void;
   onCreateBezier: (subpaths: SubPath[]) => void;
   onCreateFreehand: (points: Point2[]) => void;
@@ -1370,6 +1377,11 @@ export function VectorCanvas(props: Props) {
     | { mode: "drag_dim"; dimId: number; offsetPt: Point2; didMove: boolean };
 
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [threePtDraft, setThreePtDraft] = useState<{
+    p1: Point2;
+    p2: Point2 | null;
+    cursor: Point2;
+  } | null>(null);
   const [selectedNodeKeys, setSelectedNodeKeys] = useState<string[]>([]);
   const [showSimRapids, setShowSimRapids] = useState(true);
   const [showSimOrder, setShowSimOrder] = useState(true);
@@ -1442,6 +1454,9 @@ export function VectorCanvas(props: Props) {
     }
     if (props.activeTool !== "measure") {
       setMeasurePts({ p1: null, p2: null, locked: false });
+    }
+    if (props.activeTool !== "rect3pt" && props.activeTool !== "ellipse3pt") {
+      setThreePtDraft(null);
     }
   }, [props.activeTool]);
 
@@ -3289,6 +3304,63 @@ export function VectorCanvas(props: Props) {
       ctx.restore();
     }
 
+    if (threePtDraft && (props.activeTool === "rect3pt" || props.activeTool === "ellipse3pt")) {
+      ctx.save();
+      const s1x = threePtDraft.p1.x * viewport.scale + viewport.offsetX;
+      const s1y = threePtDraft.p1.y * viewport.scale + viewport.offsetY;
+      const p2 = threePtDraft.p2 ?? threePtDraft.cursor;
+      const s2x = p2.x * viewport.scale + viewport.offsetX;
+      const s2y = p2.y * viewport.scale + viewport.offsetY;
+      ctx.strokeStyle = "#F5B800";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.moveTo(s1x, s1y);
+      ctx.lineTo(s2x, s2y);
+      ctx.stroke();
+
+      if (threePtDraft.p2) {
+        const dx = threePtDraft.p2.x - threePtDraft.p1.x;
+        const dy = threePtDraft.p2.y - threePtDraft.p1.y;
+        const len = Math.hypot(dx, dy);
+        if (len > 0.2) {
+          const ux = dx / len;
+          const uy = dy / len;
+          const nx = -uy;
+          const ny = ux;
+          const h = (threePtDraft.cursor.x - threePtDraft.p1.x) * nx + (threePtDraft.cursor.y - threePtDraft.p1.y) * ny;
+          ctx.setLineDash([]);
+          if (props.activeTool === "rect3pt") {
+            const p3r = { x: threePtDraft.p2.x + nx * h, y: threePtDraft.p2.y + ny * h };
+            const p4r = { x: threePtDraft.p1.x + nx * h, y: threePtDraft.p1.y + ny * h };
+            ctx.beginPath();
+            ctx.moveTo(s1x, s1y);
+            ctx.lineTo(s2x, s2y);
+            ctx.lineTo(p3r.x * viewport.scale + viewport.offsetX, p3r.y * viewport.scale + viewport.offsetY);
+            ctx.lineTo(p4r.x * viewport.scale + viewport.offsetX, p4r.y * viewport.scale + viewport.offsetY);
+            ctx.closePath();
+            ctx.stroke();
+          } else {
+            const cx = (threePtDraft.p1.x + threePtDraft.p2.x) * 0.5;
+            const cy = (threePtDraft.p1.y + threePtDraft.p2.y) * 0.5;
+            const ang = Math.atan2(dy, dx);
+            ctx.beginPath();
+            ctx.ellipse(
+              cx * viewport.scale + viewport.offsetX,
+              cy * viewport.scale + viewport.offsetY,
+              (len * 0.5) * viewport.scale,
+              Math.max(1, Math.abs(h) * viewport.scale),
+              ang,
+              0,
+              Math.PI * 2
+            );
+            ctx.stroke();
+          }
+        }
+      }
+      ctx.restore();
+    }
+
     // Technical Rulers
     if (props.showRulers) {
       ctx.fillStyle = "#15171B";
@@ -3695,10 +3767,35 @@ export function VectorCanvas(props: Props) {
       return;
     }
 
+    if (props.activeTool === "rect3pt" || props.activeTool === "ellipse3pt") {
+      const target = liveSnap ? liveSnap.point : mm;
+      if (!threePtDraft) {
+        setThreePtDraft({ p1: target, p2: null, cursor: target });
+      } else if (!threePtDraft.p2) {
+        if (Math.hypot(target.x - threePtDraft.p1.x, target.y - threePtDraft.p1.y) >= 1.0) {
+          setThreePtDraft({ p1: threePtDraft.p1, p2: target, cursor: target });
+        }
+      } else {
+        if (props.activeTool === "rect3pt") {
+          props.onCreateRect3Points?.(threePtDraft.p1, threePtDraft.p2, target);
+        } else {
+          props.onCreateEllipse3Points?.(threePtDraft.p1, threePtDraft.p2, target);
+        }
+        setThreePtDraft(null);
+      }
+      return;
+    }
+
     if (
       props.activeTool === "rect" ||
       props.activeTool === "ellipse" ||
       props.activeTool === "polygon" ||
+      props.activeTool === "star" ||
+      props.activeTool === "spiral" ||
+      props.activeTool === "common_shape" ||
+      props.activeTool === "impact" ||
+      props.activeTool === "graph_paper" ||
+      props.activeTool === "table" ||
       props.activeTool === "line"
     ) {
       const snapped = liveSnap ? liveSnap.point : mm;
@@ -3998,8 +4095,16 @@ export function VectorCanvas(props: Props) {
 
       if (
         props.activeTool === "rect" ||
+        props.activeTool === "rect3pt" ||
         props.activeTool === "ellipse" ||
+        props.activeTool === "ellipse3pt" ||
         props.activeTool === "polygon" ||
+        props.activeTool === "star" ||
+        props.activeTool === "spiral" ||
+        props.activeTool === "common_shape" ||
+        props.activeTool === "impact" ||
+        props.activeTool === "graph_paper" ||
+        props.activeTool === "table" ||
         props.activeTool === "line" ||
         props.activeTool === "bezier" ||
         props.activeTool === "text" ||
@@ -4017,6 +4122,9 @@ export function VectorCanvas(props: Props) {
           props.snap
         );
         setLiveSnap(s);
+        if (threePtDraft) {
+          setThreePtDraft((prev) => (prev ? { ...prev, cursor: s ? s.point : mm } : null));
+        }
         if (props.activeTool === "bezier") {
           setBezierCursorMm(s ? s.point : mm);
         }
@@ -4524,7 +4632,19 @@ export function VectorCanvas(props: Props) {
       } else if (props.activeTool === "ellipse" && w >= 2 && h >= 2) {
         props.onCreateEllipse(x0 + w * 0.5, y0 + h * 0.5, w * 0.5, h * 0.5);
       } else if (props.activeTool === "polygon" && Math.max(w, h) >= 2) {
-        props.onCreatePolygon(x0 + w * 0.5, y0 + h * 0.5, Math.max(w, h) * 0.5);
+        props.onCreatePolygon(x0 + w * 0.5, y0 + h * 0.5, Math.max(w, h) * 0.5, false);
+      } else if (props.activeTool === "star" && Math.max(w, h) >= 2) {
+        props.onCreatePolygon(x0 + w * 0.5, y0 + h * 0.5, Math.max(w, h) * 0.5, true);
+      } else if (props.activeTool === "spiral" && Math.max(w, h) >= 2) {
+        props.onCreateSpiral?.(x0 + w * 0.5, y0 + h * 0.5, Math.max(w, h) * 0.5);
+      } else if (props.activeTool === "common_shape" && w >= 2 && h >= 2) {
+        props.onCreateCommonShape?.(x0, y0, w, h);
+      } else if (props.activeTool === "graph_paper" && w >= 2 && h >= 2) {
+        props.onCreateGraphPaper?.(x0, y0, w, h);
+      } else if (props.activeTool === "table" && w >= 2 && h >= 2) {
+        props.onCreateTableGrid?.(x0, y0, w, h);
+      } else if (props.activeTool === "impact" && Math.max(w, h) >= 3) {
+        props.onCreateImpact?.(x0 + w * 0.5, y0 + h * 0.5, Math.max(w, h) * 0.5);
       }
     }
     setDrag(null);

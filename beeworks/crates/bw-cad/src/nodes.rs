@@ -645,3 +645,280 @@ pub fn fillet_path_corners(
         subpaths: out_subpaths,
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommonShapeKind {
+    #[default]
+    Arrow,
+    Heart,
+    Badge,
+    Cross,
+    HexBolt,
+    Banner,
+}
+
+/// Creates an oriented 3-point rectangle (`p1 -> p2` defines base width/angle, `p3` defines perpendicular height).
+pub fn create_rect_3_points(p1: Point2, p2: Point2, p3: Point2) -> Result<Path2D> {
+    let dx = p2.x - p1.x;
+    let dy = p2.y - p1.y;
+    let len = dx.hypot(dy);
+    if !len.is_finite() || len < 0.2 {
+        return Err(CadError::InvalidGeometry(
+            "3-point rectangle base requires distance >= 0.2 mm".into(),
+        ));
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let nx = -uy;
+    let ny = ux;
+    let h = (p3.x - p1.x) * nx + (p3.y - p1.y) * ny;
+    if !h.is_finite() || h.abs() < 0.2 {
+        return Err(CadError::InvalidGeometry(
+            "3-point rectangle height must be >= 0.2 mm".into(),
+        ));
+    }
+    let p4 = Point2::new(p1.x + nx * h, p1.y + ny * h);
+    let p3_rect = Point2::new(p2.x + nx * h, p2.y + ny * h);
+    Path2D::polyline(&[p1, p2, p3_rect, p4], true)
+}
+
+/// Creates an oriented 3-point ellipse (`p1 -> p2` defines major axis, `p3` defines perpendicular radius).
+pub fn create_ellipse_3_points(p1: Point2, p2: Point2, p3: Point2) -> Result<Path2D> {
+    let dx = p2.x - p1.x;
+    let dy = p2.y - p1.y;
+    let len = dx.hypot(dy);
+    if !len.is_finite() || len < 0.2 {
+        return Err(CadError::InvalidGeometry(
+            "3-point ellipse axis requires distance >= 0.2 mm".into(),
+        ));
+    }
+    let cx = (p1.x + p2.x) * 0.5;
+    let cy = (p1.y + p2.y) * 0.5;
+    let rx = len * 0.5;
+    let ux = dx / len;
+    let uy = dy / len;
+    let nx = -uy;
+    let ny = ux;
+    let ry = ((p3.x - cx) * nx + (p3.y - cy) * ny).abs().max(0.2);
+    let angle = dy.atan2(dx);
+    let mut path = Path2D::ellipse(0.0, 0.0, rx, ry)?;
+    let cos_a = angle.cos();
+    let sin_a = angle.sin();
+    let map_pt = |pt: Point2| Point2::new(cx + pt.x * cos_a - pt.y * sin_a, cy + pt.x * sin_a + pt.y * cos_a);
+    for sp in &mut path.subpaths {
+        for n in &mut sp.nodes {
+            n.pos = map_pt(n.pos);
+            n.handle_in = n.handle_in.map(map_pt);
+            n.handle_out = n.handle_out.map(map_pt);
+        }
+    }
+    Ok(path)
+}
+
+/// Creates a continuous Corel-style spiral (`logarithmic = false` for Archimedian, `true` for expanding growth).
+pub fn create_spiral(
+    cx: f64,
+    cy: f64,
+    max_radius_mm: f64,
+    turns: usize,
+    logarithmic: bool,
+) -> Result<Path2D> {
+    if !max_radius_mm.is_finite() || max_radius_mm < 1.0 {
+        return Err(CadError::InvalidGeometry(
+            "spiral radius must be >= 1.0 mm".into(),
+        ));
+    }
+    let t_count = turns.clamp(1, 30);
+    let steps_per_turn = 36usize;
+    let total_steps = t_count * steps_per_turn;
+    let mut pts = Vec::with_capacity(total_steps + 1);
+    for i in 0..=total_steps {
+        let frac = i as f64 / total_steps as f64;
+        let ang = frac * (t_count as f64) * TAU;
+        let r = if logarithmic {
+            let growth = (1.0_f64 + 8.0 * frac).ln() / (9.0_f64).ln();
+            max_radius_mm * growth
+        } else {
+            max_radius_mm * frac
+        };
+        pts.push(Point2::new(cx + r * ang.cos(), cy + r * ang.sin()));
+    }
+    Path2D::polyline(&pts, false)
+}
+
+/// Creates common Corel-style preset vector shapes inside `(x, y, w, h)`.
+pub fn create_common_shape(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    kind: CommonShapeKind,
+) -> Result<Path2D> {
+    if !w.is_finite() || !h.is_finite() || w < 1.0 || h < 1.0 {
+        return Err(CadError::InvalidGeometry(
+            "common shape width and height must be >= 1.0 mm".into(),
+        ));
+    }
+    let pts: Vec<Point2> = match kind {
+        CommonShapeKind::Arrow => vec![
+            Point2::new(x, y + h * 0.28),
+            Point2::new(x + w * 0.60, y + h * 0.28),
+            Point2::new(x + w * 0.60, y),
+            Point2::new(x + w, y + h * 0.50),
+            Point2::new(x + w * 0.60, y + h),
+            Point2::new(x + w * 0.60, y + h * 0.72),
+            Point2::new(x, y + h * 0.72),
+        ],
+        CommonShapeKind::Cross => {
+            let ax = w * 0.34;
+            let bx = w * 0.66;
+            let ay = h * 0.34;
+            let by = h * 0.66;
+            vec![
+                Point2::new(x + ax, y),
+                Point2::new(x + bx, y),
+                Point2::new(x + bx, y + ay),
+                Point2::new(x + w, y + ay),
+                Point2::new(x + w, y + by),
+                Point2::new(x + bx, y + by),
+                Point2::new(x + bx, y + h),
+                Point2::new(x + ax, y + h),
+                Point2::new(x + ax, y + by),
+                Point2::new(x, y + by),
+                Point2::new(x, y + ay),
+                Point2::new(x + ax, y + ay),
+            ]
+        }
+        CommonShapeKind::Badge => vec![
+            Point2::new(x + w * 0.15, y),
+            Point2::new(x + w * 0.85, y),
+            Point2::new(x + w, y + h * 0.22),
+            Point2::new(x + w, y + h * 0.70),
+            Point2::new(x + w * 0.50, y + h),
+            Point2::new(x, y + h * 0.70),
+            Point2::new(x, y + h * 0.22),
+        ],
+        CommonShapeKind::HexBolt => {
+            let outer = Path2D::regular_polygon(x + w * 0.5, y + h * 0.5, w.min(h) * 0.5, 6)?;
+            let inner = Path2D::ellipse(x + w * 0.5, y + h * 0.5, w.min(h) * 0.22, w.min(h) * 0.22)?;
+            return Ok(Path2D {
+                subpaths: outer.subpaths.into_iter().chain(inner.subpaths).collect(),
+            });
+        }
+        CommonShapeKind::Banner => vec![
+            Point2::new(x, y),
+            Point2::new(x + w, y),
+            Point2::new(x + w * 0.88, y + h * 0.50),
+            Point2::new(x + w, y + h),
+            Point2::new(x, y + h),
+            Point2::new(x + w * 0.12, y + h * 0.50),
+        ],
+        CommonShapeKind::Heart => {
+            let steps = 40usize;
+            let cx = x + w * 0.5;
+            let cy = y + h * 0.45;
+            let mut hpts = Vec::with_capacity(steps);
+            for i in 0..steps {
+                let t = (i as f64 / steps as f64) * TAU;
+                let hx = 16.0 * t.sin().powi(3);
+                let hy = 13.0 * t.cos()
+                    - 5.0 * (2.0 * t).cos()
+                    - 2.0 * (3.0 * t).cos()
+                    - (4.0 * t).cos();
+                hpts.push(Point2::new(
+                    cx + (hx / 32.0) * w,
+                    cy - (hy / 30.0) * h,
+                ));
+            }
+            hpts
+        }
+    };
+    Path2D::polyline(&pts, true)
+}
+
+/// Builds a non-duplicated laser grid (shared by Graph Paper and Table tools: outer border + interior cuts only).
+pub fn create_grid_lines_no_duplicates(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    cols: usize,
+    rows: usize,
+) -> Result<Path2D> {
+    if !w.is_finite() || !h.is_finite() || w < 1.0 || h < 1.0 {
+        return Err(CadError::InvalidGeometry(
+            "grid/table width and height must be >= 1.0 mm".into(),
+        ));
+    }
+    let c = cols.clamp(1, 60);
+    let r = rows.clamp(1, 60);
+    let mut subpaths = Vec::with_capacity(1 + c + r);
+
+    // Outer closed frame
+    let frame = Path2D::rectangle(x, y, w, h, 0.0)?;
+    subpaths.extend(frame.subpaths);
+
+    // Single internal vertical dividers (no duplicate edges!)
+    for i in 1..c {
+        let vx = x + (w * i as f64) / c as f64;
+        subpaths.push(SubPath {
+            nodes: vec![
+                BezierNode::corner(Point2::new(vx, y)),
+                BezierNode::corner(Point2::new(vx, y + h)),
+            ],
+            closed: false,
+        });
+    }
+    // Single internal horizontal dividers
+    for j in 1..r {
+        let hy = y + (h * j as f64) / r as f64;
+        subpaths.push(SubPath {
+            nodes: vec![
+                BezierNode::corner(Point2::new(x, hy)),
+                BezierNode::corner(Point2::new(x + w, hy)),
+            ],
+            closed: false,
+        });
+    }
+    Ok(Path2D { subpaths })
+}
+
+/// Creates a radial Impact burst tool geometry (alternating ray lengths around `(cx, cy)`).
+pub fn create_impact_lines(
+    cx: f64,
+    cy: f64,
+    outer_r: f64,
+    inner_r: f64,
+    rays: usize,
+) -> Result<Path2D> {
+    if !outer_r.is_finite() || outer_r < 2.0 {
+        return Err(CadError::InvalidGeometry(
+            "impact outer radius must be >= 2.0 mm".into(),
+        ));
+    }
+    let count = rays.clamp(4, 180);
+    let inner = inner_r.clamp(0.5, outer_r * 0.85);
+    let mut subpaths = Vec::with_capacity(count);
+    for i in 0..count {
+        let ang = (i as f64 / count as f64) * TAU;
+        let r0 = if i % 2 == 0 {
+            inner
+        } else {
+            inner + (outer_r - inner) * 0.25
+        };
+        let r1 = if i % 2 == 0 {
+            outer_r
+        } else {
+            outer_r * 0.82
+        };
+        subpaths.push(SubPath {
+            nodes: vec![
+                BezierNode::corner(Point2::new(cx + r0 * ang.cos(), cy + r0 * ang.sin())),
+                BezierNode::corner(Point2::new(cx + r1 * ang.cos(), cy + r1 * ang.sin())),
+            ],
+            closed: false,
+        });
+    }
+    Ok(Path2D { subpaths })
+}

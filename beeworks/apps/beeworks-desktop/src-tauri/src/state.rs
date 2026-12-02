@@ -2,15 +2,17 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use bw_cad::{
     align_entities, array_clone, array_clone_circular, auto_boundary, boolean_paths,
     break_apart_entity, break_subpath_at_node, close_subpath, combine_entities,
-    create_ellipse_mode, create_star_or_polygon, delete_node, distribute_entities,
-    eval_sketch_expr, fillet_path_corners, group_entities, insert_node_de_casteljau,
-    join_end_nodes, move_node, move_node_handle, move_nodes_batch, offset_copies, offset_path,
+    create_common_shape, create_ellipse_3_points, create_ellipse_mode,
+    create_grid_lines_no_duplicates, create_impact_lines, create_rect_3_points, create_spiral,
+    create_star_or_polygon, delete_node, distribute_entities, eval_sketch_expr,
+    fillet_path_corners, group_entities, insert_node_de_casteljau, join_end_nodes,
+    list_system_fonts, move_node, move_node_handle, move_nodes_batch, offset_copies, offset_path,
     rectangle_with_4_radii, reverse_subpath, segment_to_curve, segment_to_line, set_node_type,
     set_segment_handles, set_start_node, simplify_polyline_rdp, solve_sketch, swatch_for_pen,
     transform_entities, ungroup_entities, vectorize_text, AlignOp, BBox2, BooleanOpKind,
-    CommandHistory, DistanceAxis, DistributeOp, DitherAlgorithm, Document, EllipseMode, Entity,
-    Layer, NodeType, ParametricSketch, Path2D, Point2, RasterEntity, RasterPipeline,
-    SketchConstraint, SketchSolveReport, SketchVariable, SubPath, Transform2D,
+    CommandHistory, CommonShapeKind, DistanceAxis, DistributeOp, DitherAlgorithm, Document,
+    EllipseMode, Entity, Layer, NodeType, ParametricSketch, Path2D, Point2, RasterEntity,
+    RasterPipeline, SketchConstraint, SketchSolveReport, SketchVariable, SubPath, Transform2D,
     BEEWORKS_DEFAULT_PALETTE,
 };
 use bw_cam::{
@@ -486,6 +488,55 @@ pub struct AddVectorTextReq {
     pub x: f64,
     pub y: f64,
     pub tracking_pct: f64,
+    pub pen_index: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Add3PointsReq {
+    pub p1: Point2,
+    pub p2: Point2,
+    pub p3: Point2,
+    pub pen_index: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddSpiralReq {
+    pub cx: f64,
+    pub cy: f64,
+    pub radius_mm: f64,
+    pub turns: usize,
+    pub logarithmic: bool,
+    pub pen_index: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddCommonShapeReq {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub kind: CommonShapeKind,
+    pub pen_index: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddGridReq {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub cols: usize,
+    pub rows: usize,
+    pub pen_index: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddImpactReq {
+    pub cx: f64,
+    pub cy: f64,
+    pub outer_r: f64,
+    pub inner_r: f64,
+    pub rays: usize,
     pub pen_index: u8,
 }
 
@@ -3263,13 +3314,87 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             req.tracking_pct,
         )
         .map_err(|e| e.to_string())?;
+        Ok(self.commit_generated_path(req.pen_index, path, format!("Texto: {}", req.text)))
+    }
+
+    fn commit_generated_path(
+        &mut self,
+        pen_index: u8,
+        path: Path2D,
+        label: String,
+    ) -> WorkspaceSnapshot {
         self.checkpoint_active();
         let tab = self.active_tab_mut();
-        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
-        tab.doc
-            .add_entity(layer_id, path, Some(format!("Texto: {}", req.text)));
+        let layer_id = tab.doc.ensure_layer_for_pen(pen_index);
+        tab.doc.add_entity(layer_id, path, Some(label));
         self.recompute_cam_if_present();
-        Ok(self.snapshot())
+        self.snapshot()
+    }
+
+    pub fn add_rect_3_points(&mut self, req: Add3PointsReq) -> Result<WorkspaceSnapshot, String> {
+        let path = create_rect_3_points(req.p1, req.p2, req.p3).map_err(|e| e.to_string())?;
+        Ok(self.commit_generated_path(req.pen_index, path, "Retângulo 3P".to_string()))
+    }
+
+    pub fn add_ellipse_3_points(&mut self, req: Add3PointsReq) -> Result<WorkspaceSnapshot, String> {
+        let path = create_ellipse_3_points(req.p1, req.p2, req.p3).map_err(|e| e.to_string())?;
+        Ok(self.commit_generated_path(req.pen_index, path, "Elipse 3P".to_string()))
+    }
+
+    pub fn add_spiral(&mut self, req: AddSpiralReq) -> Result<WorkspaceSnapshot, String> {
+        let path = create_spiral(req.cx, req.cy, req.radius_mm, req.turns, req.logarithmic)
+            .map_err(|e| e.to_string())?;
+        Ok(self.commit_generated_path(req.pen_index, path, format!("Espiral {}v", req.turns)))
+    }
+
+    pub fn add_common_shape(&mut self, req: AddCommonShapeReq) -> Result<WorkspaceSnapshot, String> {
+        let path = create_common_shape(req.x, req.y, req.width, req.height, req.kind)
+            .map_err(|e| e.to_string())?;
+        Ok(self.commit_generated_path(req.pen_index, path, format!("Forma ({:?})", req.kind)))
+    }
+
+    pub fn add_graph_paper(&mut self, req: AddGridReq) -> Result<WorkspaceSnapshot, String> {
+        let path = create_grid_lines_no_duplicates(
+            req.x,
+            req.y,
+            req.width,
+            req.height,
+            req.cols,
+            req.rows,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(self.commit_generated_path(
+            req.pen_index,
+            path,
+            format!("Papel Gráfico {}x{}", req.cols, req.rows),
+        ))
+    }
+
+    pub fn add_table_grid(&mut self, req: AddGridReq) -> Result<WorkspaceSnapshot, String> {
+        let path = create_grid_lines_no_duplicates(
+            req.x,
+            req.y,
+            req.width,
+            req.height,
+            req.cols,
+            req.rows,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(self.commit_generated_path(
+            req.pen_index,
+            path,
+            format!("Tabela {}x{}", req.cols, req.rows),
+        ))
+    }
+
+    pub fn add_impact(&mut self, req: AddImpactReq) -> Result<WorkspaceSnapshot, String> {
+        let path = create_impact_lines(req.cx, req.cy, req.outer_r, req.inner_r, req.rays)
+            .map_err(|e| e.to_string())?;
+        Ok(self.commit_generated_path(req.pen_index, path, format!("Impacto {}r", req.rays)))
+    }
+
+    pub fn list_system_fonts(&self) -> Vec<String> {
+        list_system_fonts()
     }
 
     pub fn apply_corner_radii_4(
@@ -6242,6 +6367,85 @@ mod tests {
         assert!(rd_res.byte_len > 10);
         assert!(rd_path.exists());
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn desktop_state_entrega7d_corel_flyouts_and_system_fonts() {
+        let mut state = AppState::new_demo();
+        let ws = state.new_document("7D".into(), 600.0, 400.0);
+        assert!(ws.entities.is_empty());
+
+        let ws = state
+            .add_rect_3_points(Add3PointsReq {
+                p1: Point2::new(10.0, 10.0),
+                p2: Point2::new(110.0, 10.0),
+                p3: Point2::new(60.0, 60.0),
+                pen_index: 0,
+            })
+            .unwrap();
+        assert_eq!(ws.entities.len(), 1);
+
+        let ws = state
+            .add_ellipse_3_points(Add3PointsReq {
+                p1: Point2::new(150.0, 40.0),
+                p2: Point2::new(230.0, 40.0),
+                p3: Point2::new(190.0, 70.0),
+                pen_index: 1,
+            })
+            .unwrap();
+        assert_eq!(ws.entities.len(), 2);
+
+        let ws = state
+            .add_spiral(AddSpiralReq {
+                cx: 300.0,
+                cy: 200.0,
+                radius_mm: 40.0,
+                turns: 3,
+                logarithmic: false,
+                pen_index: 0,
+            })
+            .unwrap();
+        assert_eq!(ws.entities.len(), 3);
+
+        let ws = state
+            .add_graph_paper(AddGridReq {
+                x: 20.0,
+                y: 120.0,
+                width: 100.0,
+                height: 60.0,
+                cols: 5,
+                rows: 3,
+                pen_index: 2,
+            })
+            .unwrap();
+        assert_eq!(ws.entities.len(), 4);
+
+        let ws = state
+            .add_impact(AddImpactReq {
+                cx: 450.0,
+                cy: 200.0,
+                outer_r: 45.0,
+                inner_r: 12.0,
+                rays: 18,
+                pen_index: 0,
+            })
+            .unwrap();
+        assert_eq!(ws.entities.len(), 5);
+
+        let ws = state
+            .add_common_shape(AddCommonShapeReq {
+                x: 150.0,
+                y: 250.0,
+                width: 60.0,
+                height: 50.0,
+                kind: CommonShapeKind::Arrow,
+                pen_index: 0,
+            })
+            .unwrap();
+        assert_eq!(ws.entities.len(), 6);
+
+        let fonts = state.list_system_fonts();
+        assert!(!fonts.is_empty());
     }
 }
 

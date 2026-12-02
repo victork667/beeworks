@@ -15,11 +15,12 @@ pub use geometry::{
     BBox2, BezierNode, CadError, NodeType, Path2D, Point2, Result, SubPath, Transform2D,
 };
 pub use nodes::{
-    break_subpath_at_node, close_subpath, create_ellipse_mode, create_star_or_polygon,
-    delete_node, fillet_path_corners, insert_node_de_casteljau, join_end_nodes, move_node,
-    move_node_handle, move_nodes_batch, rectangle_with_4_radii, reverse_subpath, segment_to_curve,
-    segment_to_line, set_node_type, set_segment_handles, set_start_node, simplify_polyline_rdp,
-    EllipseMode,
+    break_subpath_at_node, close_subpath, create_common_shape, create_ellipse_3_points,
+    create_ellipse_mode, create_grid_lines_no_duplicates, create_impact_lines,
+    create_rect_3_points, create_spiral, create_star_or_polygon, delete_node, fillet_path_corners,
+    insert_node_de_casteljau, join_end_nodes, move_node, move_node_handle, move_nodes_batch,
+    rectangle_with_4_radii, reverse_subpath, segment_to_curve, segment_to_line, set_node_type,
+    set_segment_handles, set_start_node, simplify_polyline_rdp, CommonShapeKind, EllipseMode,
 };
 pub use ops::{
     align_entities, array_clone, array_clone_circular, auto_boundary, boolean_paths,
@@ -34,7 +35,7 @@ pub use sketch::{
     SketchEntity, SketchPoint, SketchSolveReport, SketchStatus, SketchVariable,
 };
 pub use snap::{find_snap, SnapConfig, SnapHit, SnapKind};
-pub use text::vectorize_text;
+pub use text::{list_system_fonts, vectorize_text};
 
 #[cfg(test)]
 mod tests {
@@ -549,5 +550,41 @@ mod tests {
         let layer1 = doc.layers.iter().find(|l| l.id == restored).unwrap();
         assert!((layer1.params.speed_mms - 420.0).abs() < 1e-6);
         assert!((layer1.params.laser1_work_power_pct - 55.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn entrega7d_corel_flyout_shapes_and_system_fonts() {
+        let r3 = create_rect_3_points(
+            Point2::new(0.0, 0.0),
+            Point2::new(100.0, 0.0),
+            Point2::new(50.0, 40.0),
+        )
+        .unwrap();
+        assert!(r3.is_all_closed());
+
+        let e3 = create_ellipse_3_points(
+            Point2::new(0.0, 0.0),
+            Point2::new(80.0, 0.0),
+            Point2::new(40.0, 20.0),
+        )
+        .unwrap();
+        assert!(e3.is_all_closed());
+
+        let sp = create_spiral(100.0, 100.0, 35.0, 4, false).unwrap();
+        assert!(!sp.is_all_closed());
+        assert!(sp.subpaths[0].nodes.len() > 50);
+
+        let gp = create_grid_lines_no_duplicates(10.0, 10.0, 120.0, 80.0, 4, 3).unwrap();
+        // 1 outer frame + 3 vertical dividers + 2 horizontal dividers = 6 subpaths (no duplicates)
+        assert_eq!(gp.subpaths.len(), 6);
+
+        let imp = create_impact_lines(50.0, 50.0, 40.0, 12.0, 24).unwrap();
+        assert_eq!(imp.subpaths.len(), 24);
+
+        let heart = create_common_shape(0.0, 0.0, 60.0, 55.0, CommonShapeKind::Heart).unwrap();
+        assert!(heart.is_all_closed());
+
+        let fonts = list_system_fonts();
+        assert!(fonts.iter().any(|f| f.contains("Vetorial")));
     }
 }
