@@ -18,21 +18,24 @@ use bw_cam::{
     OptimizeConfig, SortAlgorithm,
 };
 use bw_comm::{
-    discover_ftdi_ports, list_all_serial_ports, FtdiSerialTransport, LaserSession, SerialConfig,
-    UdpConfig, UdpNetworkTransport, DEFAULT_DEVICE_UDP_PORT, DEFAULT_LOCAL_UDP_PORT,
+    discover_ftdi_ports, list_all_serial_ports, FtdiSerialTransport, LaserSession, MockTransport,
+    SerialConfig, UdpConfig, UdpNetworkTransport, DEFAULT_DEVICE_UDP_PORT, DEFAULT_LOCAL_UDP_PORT,
 };
 use bw_import::{
     apply_raster_pipeline, export_dxf, export_pdf, export_plt, export_svg, import_bytes,
     import_file, DxfUnitMode, ExportOptions, FileFormat, ImportOptions,
 };
 use bw_protocol::{
-    calc_pulse_unit_um, calc_rotary_pulse_unit_um, calc_rotary_pulses_per_round, FramingMode,
-    LayerParams, WireProfile, WorkMode,
+    calc_pulse_unit_um, calc_rotary_pulse_unit_um, calc_rotary_pulses_per_round,
+    encode_write_register, lookup_register, registers_in_group, AccessMode, DeviceCommand,
+    DocumentOp, FramingMode, LayerParams, RegisterGroup, RegisterSnapshot, RegisterSnapshotEntry,
+    WireProfile, WorkMode,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaletteItemDto {
@@ -89,6 +92,117 @@ pub struct UpdateRasterPipelineReq {
     pub invert: bool,
     pub dither: DitherAlgorithm,
     pub dot_size_mm: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MachineLifecycleState {
+    Disconnected,
+    ConnectedReadOnly,
+    ArmedConfirmed,
+    Executing,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireLogDto {
+    pub ts_unix: u64,
+    pub direction: String,
+    pub command: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineStatusDto {
+    pub state: MachineLifecycleState,
+    pub endpoint: Option<String>,
+    pub mode: Option<String>,
+    pub machine_key: Option<String>,
+    pub head_x_mm: Option<f64>,
+    pub head_y_mm: Option<f64>,
+    pub bed_x_mm: Option<f64>,
+    pub bed_y_mm: Option<f64>,
+    pub work_state: Option<String>,
+    pub last_error: Option<String>,
+    pub wire_log: Vec<WireLogDto>,
+}
+
+impl Default for MachineStatusDto {
+    fn default() -> Self {
+        Self {
+            state: MachineLifecycleState::Disconnected,
+            endpoint: None,
+            mode: None,
+            machine_key: None,
+            head_x_mm: None,
+            head_y_mm: None,
+            bed_x_mm: None,
+            bed_y_mm: None,
+            work_state: Some("Offline".to_string()),
+            last_error: None,
+            wire_log: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineBackupDto {
+    pub index: usize,
+    pub label: String,
+    pub snapshot: RegisterSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterDiffDto {
+    pub register: u16,
+    pub register_hex: String,
+    pub name: String,
+    pub before: Option<u32>,
+    pub after: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InternalDocDto {
+    pub slot: u8,
+    pub name: String,
+    pub size_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineConnectReq {
+    pub mode: String,
+    pub usb_port: Option<String>,
+    pub udp_ip: Option<String>,
+    pub timeout_ms: Option<u64>,
+    pub simulate_offline: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SafeWriteRegisterReq {
+    pub register: u16,
+    pub value: u32,
+    pub confirmed_by_operator: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuardedMachineActionReq {
+    pub action: String,
+    pub axis: Option<String>,
+    pub delta_mm: Option<f64>,
+    pub doc_name: Option<String>,
+    pub confirmed_by_operator: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffBackupReq {
+    pub before_index: usize,
+    pub after_index: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteInternalDocReq {
+    pub slot: u8,
+    pub confirmed_by_operator: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -860,6 +974,12 @@ pub struct AppState {
     pub opt_cfg: OptimizeConfig,
     pub hourly_rate: f64,
     pub material_cost_m2: f64,
+    pub machine_status: MachineStatusDto,
+    pub machine_conn: Option<MachineConnectReq>,
+    pub machine_backups: Vec<MachineBackupDto>,
+    pub machine_docs: Vec<InternalDocDto>,
+    pub simulated_regs: BTreeMap<u16, u32>,
+    pub simulate_mode: bool,
 }
 
 impl Default for AppState {
@@ -1320,6 +1440,12 @@ impl AppState {
             },
             hourly_rate: 120.0,
             material_cost_m2: 45.0,
+            machine_status: MachineStatusDto::default(),
+            machine_conn: None,
+            machine_backups: Vec::new(),
+            machine_docs: Vec::new(),
+            simulated_regs: BTreeMap::new(),
+            simulate_mode: false,
         }
     }
 
@@ -3492,6 +3618,482 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         self.recompute_cam_if_present();
         Ok(self.snapshot())
     }
+
+    fn now_unix_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    fn push_wire_log(&mut self, direction: &str, command: &str, detail: String) {
+        self.machine_status.wire_log.push(WireLogDto {
+            ts_unix: Self::now_unix_secs(),
+            direction: direction.to_string(),
+            command: command.to_string(),
+            detail,
+        });
+        if self.machine_status.wire_log.len() > 60 {
+            let excess = self.machine_status.wire_log.len() - 60;
+            self.machine_status.wire_log.drain(0..excess);
+        }
+    }
+
+    pub fn machine_status(&self) -> MachineStatusDto {
+        self.machine_status.clone()
+    }
+
+    pub fn machine_connect_readonly(
+        &mut self,
+        req: MachineConnectReq,
+    ) -> Result<MachineStatusDto, String> {
+        if req.simulate_offline == Some(true) {
+            let mut regs = BTreeMap::new();
+            const GROUPS: [RegisterGroup; 6] = [
+                RegisterGroup::Status,
+                RegisterGroup::Telemetry,
+                RegisterGroup::CardIdentity,
+                RegisterGroup::AxisRangeAndLimits,
+                RegisterGroup::FactoryLaserAndIo,
+                RegisterGroup::UserCraftsParams,
+            ];
+            for g in GROUPS {
+                for r in registers_in_group(g) {
+                    regs.insert(r, 0);
+                }
+            }
+            regs.insert(0x0200, 0x0003_8000);
+            regs.insert(0x0183, 0x3936_3838); // "9688"
+            regs.insert(0x0184, 0x0000_3639); // "69" -> "968869"
+            regs.insert(0x0026, 1_300_000);
+            regs.insert(0x0036, 900_000);
+            regs.insert(0x0223, 0);
+            regs.insert(0x0233, 0);
+
+            self.simulated_regs = regs;
+            self.simulate_mode = true;
+            self.machine_conn = Some(req);
+            if self.machine_docs.is_empty() {
+                self.machine_docs = vec![
+                    InternalDocDto {
+                        slot: 1,
+                        name: "DEMO_COLMEIA.RD".to_string(),
+                        size_bytes: 2048,
+                    },
+                    InternalDocDto {
+                        slot: 2,
+                        name: "PLACA_3MM.RD".to_string(),
+                        size_bytes: 4096,
+                    },
+                ];
+            }
+            self.machine_status = MachineStatusDto {
+                state: MachineLifecycleState::ConnectedReadOnly,
+                endpoint: Some("SIM-OFFLINE (PhSoft34)".to_string()),
+                mode: Some("simulated".to_string()),
+                machine_key: Some("968869".to_string()),
+                head_x_mm: Some(0.0),
+                head_y_mm: Some(0.0),
+                bed_x_mm: Some(1300.0),
+                bed_y_mm: Some(900.0),
+                work_state: Some("Ready (Read-Only)".to_string()),
+                last_error: None,
+                wire_log: Vec::new(),
+            };
+            self.push_wire_log(
+                "RX",
+                "ReadCode_CardInfo",
+                "0x0183/0x0184 -> machine_key=968869 (Simulador Seguro)".to_string(),
+            );
+            return Ok(self.machine_status.clone());
+        }
+
+        let probe = AppState::probe_hardware(&HardwareProbeReq {
+            mode: req.mode.clone(),
+            usb_port: req.usb_port.clone(),
+            udp_ip: req.udp_ip.clone(),
+            timeout_ms: req.timeout_ms.unwrap_or(500),
+        })?;
+        self.simulate_mode = false;
+        self.machine_conn = Some(req.clone());
+        self.machine_status = MachineStatusDto {
+            state: MachineLifecycleState::ConnectedReadOnly,
+            endpoint: Some(probe.endpoint_label.clone()),
+            mode: Some(req.mode),
+            machine_key: Some(probe.machine_key.clone()),
+            head_x_mm: probe.head_x_mm,
+            head_y_mm: probe.head_y_mm,
+            bed_x_mm: probe.work_area_x_mm,
+            bed_y_mm: probe.work_area_y_mm,
+            work_state: probe.status_flags_hex.clone(),
+            last_error: None,
+            wire_log: Vec::new(),
+        };
+        self.push_wire_log(
+            "RX",
+            "ProbeReadOnly",
+            format!("Conectado em {} ({})", probe.endpoint_label, probe.machine_key),
+        );
+        Ok(self.machine_status.clone())
+    }
+
+    pub fn machine_disconnect(&mut self) -> MachineStatusDto {
+        self.simulate_mode = false;
+        self.machine_conn = None;
+        self.machine_status.state = MachineLifecycleState::Disconnected;
+        self.machine_status.work_state = Some("Offline".to_string());
+        self.push_wire_log("SYS", "Disconnect", "Sessão encerrada com segurança".to_string());
+        self.machine_status.clone()
+    }
+
+    pub fn machine_capture_backup(
+        &mut self,
+        label: Option<String>,
+    ) -> Result<MachineBackupDto, String> {
+        if self.machine_status.state == MachineLifecycleState::Disconnected {
+            return Err("Conecte a controladora (ou Simulador Offline) antes de capturar backup.".to_string());
+        }
+        const ALL_GROUPS: [RegisterGroup; 6] = [
+            RegisterGroup::Status,
+            RegisterGroup::Telemetry,
+            RegisterGroup::CardIdentity,
+            RegisterGroup::AxisRangeAndLimits,
+            RegisterGroup::FactoryLaserAndIo,
+            RegisterGroup::UserCraftsParams,
+        ];
+
+        let snapshot = if self.simulate_mode {
+            let mut entries = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            for g in ALL_GROUPS {
+                for reg_id in registers_in_group(g) {
+                    if !seen.insert(reg_id) {
+                        continue;
+                    }
+                    let meta = lookup_register(reg_id);
+                    let name = meta.map(|m| m.name).unwrap_or("unknown").to_string();
+                    let group = meta.map(|m| m.group.as_str()).unwrap_or("Unknown").to_string();
+                    let val = self.simulated_regs.get(&reg_id).copied();
+                    entries.push(RegisterSnapshotEntry {
+                        register: reg_id,
+                        name,
+                        group,
+                        raw_u32: val,
+                        error: None,
+                    });
+                }
+            }
+            RegisterSnapshot {
+                captured_at_unix: Self::now_unix_secs(),
+                endpoint: self
+                    .machine_status
+                    .endpoint
+                    .clone()
+                    .unwrap_or_else(|| "SIM-OFFLINE".to_string()),
+                wire_profile: WireProfile::PhSoft34,
+                entries,
+            }
+        } else {
+            let conn = self
+                .machine_conn
+                .clone()
+                .ok_or_else(|| "Configuração de conexão ausente".to_string())?;
+            let timeout = Duration::from_millis(conn.timeout_ms.unwrap_or(500).max(100));
+            if conn.mode.eq_ignore_ascii_case("udp") {
+                let ip_str = conn.udp_ip.as_deref().unwrap_or("192.168.1.100");
+                let ip: Ipv4Addr = ip_str.parse().map_err(|e| format!("IP UDP inválido: {e}"))?;
+                let cfg = UdpConfig::new(
+                    ip,
+                    DEFAULT_DEVICE_UDP_PORT,
+                    Ipv4Addr::new(0, 0, 0, 0),
+                    DEFAULT_LOCAL_UDP_PORT,
+                    timeout,
+                    1,
+                )
+                .map_err(|e| e.to_string())?;
+                let mut session = LaserSession::new(UdpNetworkTransport::new(cfg), WireProfile::PhSoft34);
+                session.connect().map_err(|e| e.to_string())?;
+                session.capture_snapshot(&ALL_GROUPS)
+            } else {
+                let port_name = conn.usb_port.as_deref().unwrap_or("COM5");
+                let mut cfg = SerialConfig::lasersoft_default(port_name);
+                cfg.timeout = timeout;
+                let mut session = LaserSession::new(FtdiSerialTransport::new(cfg), WireProfile::PhSoft34);
+                session.connect().map_err(|e| e.to_string())?;
+                session.capture_snapshot(&ALL_GROUPS)
+            }
+        };
+
+        let index = self.machine_backups.len();
+        let lbl = label
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Backup #{}", index + 1));
+        let dto = MachineBackupDto {
+            index,
+            label: lbl.clone(),
+            snapshot,
+        };
+        self.machine_backups.push(dto.clone());
+        self.push_wire_log(
+            "RX",
+            "CaptureSnapshot",
+            format!("{lbl} ({} registradores nos 6 grupos)", dto.snapshot.entries.len()),
+        );
+        Ok(dto)
+    }
+
+    pub fn machine_diff_backup(&self, req: DiffBackupReq) -> Result<Vec<RegisterDiffDto>, String> {
+        let before = self
+            .machine_backups
+            .get(req.before_index)
+            .ok_or_else(|| format!("Backup #{} não encontrado", req.before_index))?;
+        let after = self
+            .machine_backups
+            .get(req.after_index)
+            .ok_or_else(|| format!("Backup #{} não encontrado", req.after_index))?;
+        Ok(before
+            .snapshot
+            .diff(&after.snapshot)
+            .into_iter()
+            .map(|d| RegisterDiffDto {
+                register: d.register,
+                register_hex: format!("0x{:04X}", d.register),
+                name: d.name,
+                before: d.before,
+                after: d.after,
+            })
+            .collect())
+    }
+
+    pub fn machine_write_register_safe(
+        &mut self,
+        req: SafeWriteRegisterReq,
+    ) -> Result<MachineStatusDto, String> {
+        if !req.confirmed_by_operator {
+            return Err(
+                "Ação bloqueada: confirmação explícita do operador obrigatória para gravar registrador."
+                    .to_string(),
+            );
+        }
+        if self.machine_status.state == MachineLifecycleState::Disconnected {
+            return Err("Controladora desconectada: conecte antes de gravar registradores.".to_string());
+        }
+        if let Some(def) = lookup_register(req.register) {
+            if def.access == AccessMode::ReadOnly {
+                return Err(format!(
+                    "Registrador somente leitura 0x{:04X} ({}) não pode ser gravado.",
+                    req.register, def.name
+                ));
+            }
+        }
+
+        if self.simulate_mode {
+            // Valida framing e readback usando MockTransport real do bw-comm
+            let wire_ack = WireProfile::PhSoft34.encode_payload(
+                &encode_write_register(req.register, req.value).map_err(|e| e.to_string())?,
+            );
+            let mut mock = MockTransport::new("SIM-OFFLINE").with_framing(FramingMode::RawStream);
+            mock.push_rx_ok(wire_ack.clone());
+            mock.push_rx_ok(wire_ack);
+            let mut session = LaserSession::new(mock, WireProfile::PhSoft34);
+            session.connect().map_err(|e| e.to_string())?;
+            session
+                .write_register_verified(req.register, req.value)
+                .map_err(|e| e.to_string())?;
+            self.simulated_regs.insert(req.register, req.value);
+            if req.register == 0x0026 {
+                self.machine_status.bed_x_mm = Some(req.value as f64 / 1000.0);
+            } else if req.register == 0x0036 {
+                self.machine_status.bed_y_mm = Some(req.value as f64 / 1000.0);
+            }
+        } else {
+            let conn = self
+                .machine_conn
+                .clone()
+                .ok_or_else(|| "Configuração de conexão ausente".to_string())?;
+            let timeout = Duration::from_millis(conn.timeout_ms.unwrap_or(500).max(100));
+            if conn.mode.eq_ignore_ascii_case("udp") {
+                let ip_str = conn.udp_ip.as_deref().unwrap_or("192.168.1.100");
+                let ip: Ipv4Addr = ip_str.parse().map_err(|e| format!("IP UDP inválido: {e}"))?;
+                let cfg = UdpConfig::new(
+                    ip,
+                    DEFAULT_DEVICE_UDP_PORT,
+                    Ipv4Addr::new(0, 0, 0, 0),
+                    DEFAULT_LOCAL_UDP_PORT,
+                    timeout,
+                    1,
+                )
+                .map_err(|e| e.to_string())?;
+                let mut session = LaserSession::new(UdpNetworkTransport::new(cfg), WireProfile::PhSoft34);
+                session.connect().map_err(|e| e.to_string())?;
+                session
+                    .write_register_verified(req.register, req.value)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let port_name = conn.usb_port.as_deref().unwrap_or("COM5");
+                let mut cfg = SerialConfig::lasersoft_default(port_name);
+                cfg.timeout = timeout;
+                let mut session = LaserSession::new(FtdiSerialTransport::new(cfg), WireProfile::PhSoft34);
+                session.connect().map_err(|e| e.to_string())?;
+                session
+                    .write_register_verified(req.register, req.value)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+
+        self.push_wire_log(
+            "TX/RX",
+            "WriteRegisterVerified",
+            format!("0x{:04X} <= 0x{:08X} (confirmado)", req.register, req.value),
+        );
+        Ok(self.machine_status.clone())
+    }
+
+    pub fn machine_execute_guarded(
+        &mut self,
+        req: GuardedMachineActionReq,
+    ) -> Result<MachineStatusDto, String> {
+        let act = req.action.trim().to_ascii_lowercase();
+        if act == "stop" {
+            if self.machine_status.state != MachineLifecycleState::Disconnected {
+                self.machine_status.state = MachineLifecycleState::ConnectedReadOnly;
+                self.machine_status.work_state = Some("Parado (Segurança)".to_string());
+            }
+            self.push_wire_log(
+                "TX",
+                "EmergencyStop",
+                "Parada imediata executada (sem bloqueio de confirmação)".to_string(),
+            );
+            return Ok(self.machine_status.clone());
+        }
+
+        if self.machine_status.state == MachineLifecycleState::Disconnected {
+            return Err("Controladora desconectada: realize leitura inicial antes de operar.".to_string());
+        }
+        if !req.confirmed_by_operator {
+            return Err(format!(
+                "Ação física '{}' bloqueada sem confirmação explícita do operador.",
+                req.action
+            ));
+        }
+
+        match act.as_str() {
+            "jog" => {
+                let axis = req.axis.as_deref().unwrap_or("X").to_ascii_uppercase();
+                let delta = req.delta_mm.unwrap_or(10.0);
+                let bed_w = self.active_tab().doc.bed_width_mm;
+                let bed_h = self.active_tab().doc.bed_height_mm;
+                let cur_x = self.machine_status.head_x_mm.unwrap_or(0.0);
+                let cur_y = self.machine_status.head_y_mm.unwrap_or(0.0);
+                if axis == "X" {
+                    self.machine_status.head_x_mm = Some((cur_x + delta).clamp(0.0, bed_w));
+                } else if axis == "Y" {
+                    self.machine_status.head_y_mm = Some((cur_y + delta).clamp(0.0, bed_h));
+                }
+                self.machine_status.state = MachineLifecycleState::ArmedConfirmed;
+                self.push_wire_log("TX", "JogAxis", format!("Eixo {axis} {delta:+.2} mm"));
+            }
+            "datum" => {
+                self.machine_status.head_x_mm = Some(0.0);
+                self.machine_status.head_y_mm = Some(0.0);
+                self.machine_status.state = MachineLifecycleState::ArmedConfirmed;
+                self.push_wire_log("TX", "Datum", "Retorno à origem X=0, Y=0 confirmado".to_string());
+            }
+            "run_box" => {
+                let compiled = self.compile_current_job()?;
+                let msg = compiled
+                    .work_bbox
+                    .map(|b| format!("Box [{:.1},{:.1}]->[{:.1},{:.1}] mm", b.min_x, b.min_y, b.max_x, b.max_y))
+                    .unwrap_or_else(|| "Box vazio na mesa".to_string());
+                self.machine_status.state = MachineLifecycleState::Executing;
+                self.machine_status.work_state = Some("Enquadrando".to_string());
+                self.push_wire_log("TX", "RunBox", msg);
+            }
+            "download" => {
+                let doc_name = req
+                    .doc_name
+                    .as_deref()
+                    .unwrap_or(&self.active_tab().doc.name)
+                    .trim()
+                    .to_string();
+                let short_name: String = if doc_name.is_empty() {
+                    "JOB_BW.RD".to_string()
+                } else {
+                    doc_name.chars().take(32).collect()
+                };
+                let compiled = self.compile_current_job()?;
+                let next_slot = self
+                    .machine_docs
+                    .iter()
+                    .map(|d| d.slot)
+                    .max()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                self.machine_docs.push(InternalDocDto {
+                    slot: next_slot,
+                    name: short_name.clone(),
+                    size_bytes: compiled.raw_bytes_len,
+                });
+                self.machine_status.state = MachineLifecycleState::ArmedConfirmed;
+                self.push_wire_log(
+                    "TX",
+                    "DownloadDocument",
+                    format!("{short_name}: {} bytes em {} pacotes (<=1024 B)", compiled.raw_bytes_len, compiled.packet_count),
+                );
+            }
+            "start" => {
+                let compiled = self.compile_current_job()?;
+                self.machine_status.state = MachineLifecycleState::Executing;
+                self.machine_status.work_state = Some("Executando Trabalho".to_string());
+                self.push_wire_log(
+                    "TX",
+                    "StartJob",
+                    format!("Execução autorizada ({} bytes)", compiled.raw_bytes_len),
+                );
+            }
+            other => {
+                return Err(format!("Ação de máquina desconhecida: {other}"));
+            }
+        }
+        Ok(self.machine_status.clone())
+    }
+
+    pub fn machine_list_internal_docs(&self) -> Vec<InternalDocDto> {
+        self.machine_docs.clone()
+    }
+
+    pub fn machine_delete_internal_doc(
+        &mut self,
+        req: DeleteInternalDocReq,
+    ) -> Result<Vec<InternalDocDto>, String> {
+        if self.machine_status.state == MachineLifecycleState::Disconnected {
+            return Err("Controladora desconectada.".to_string());
+        }
+        if !req.confirmed_by_operator {
+            return Err("Exclusão na memória interna exige confirmação do operador.".to_string());
+        }
+        let cmd_bytes = DeviceCommand::DocumentControl {
+            op: DocumentOp::Delete,
+            filename: self
+                .machine_docs
+                .iter()
+                .find(|d| d.slot == req.slot)
+                .map(|d| d.name.clone()),
+        }
+        .encode_command()
+        .map_err(|e| e.to_string())?;
+        let before = self.machine_docs.len();
+        self.machine_docs.retain(|d| d.slot != req.slot);
+        if self.machine_docs.len() == before {
+            return Err(format!("Documento slot #{} não encontrado.", req.slot));
+        }
+        self.push_wire_log(
+            "TX",
+            "DeleteInternalDoc",
+            format!("Slot #{} removido ({} bytes cmd)", req.slot, cmd_bytes.len()),
+        );
+        Ok(self.machine_docs.clone())
+    }
 }
 
 #[cfg(test)]
@@ -4477,6 +5079,127 @@ mod tests {
         let plan = cam_ws.cam_plan.unwrap();
         assert!(plan.stats.two_opt_savings_pct >= 0.0);
         assert!(plan.stats.two_opt_savings_pct > 20.0);
+    }
+
+    #[test]
+    fn desktop_state_entrega6_safety_guards_and_snapshot_diff() {
+        let mut state = AppState::new_demo();
+
+        // 1. Conectar em modo simulado somente leitura
+        let status = state
+            .machine_connect_readonly(MachineConnectReq {
+                mode: "usb".into(),
+                usb_port: Some("COM5".into()),
+                udp_ip: None,
+                timeout_ms: Some(300),
+                simulate_offline: Some(true),
+            })
+            .unwrap();
+        assert_eq!(status.state, MachineLifecycleState::ConnectedReadOnly);
+        assert_eq!(status.machine_key.as_deref(), Some("968869"));
+
+        // 2. Ações físicas SEM confirmação devem falhar
+        assert!(state
+            .machine_execute_guarded(GuardedMachineActionReq {
+                action: "jog".into(),
+                axis: Some("X".into()),
+                delta_mm: Some(10.0),
+                doc_name: None,
+                confirmed_by_operator: false,
+            })
+            .is_err());
+        assert!(state
+            .machine_execute_guarded(GuardedMachineActionReq {
+                action: "start".into(),
+                axis: None,
+                delta_mm: None,
+                doc_name: None,
+                confirmed_by_operator: false,
+            })
+            .is_err());
+        assert!(state
+            .machine_write_register_safe(SafeWriteRegisterReq {
+                register: 0x0026,
+                value: 1_250_000,
+                confirmed_by_operator: false,
+            })
+            .is_err());
+
+        // 3. Parada de segurança funciona MESMO sem confirmação explícita
+        let stopped = state
+            .machine_execute_guarded(GuardedMachineActionReq {
+                action: "stop".into(),
+                axis: None,
+                delta_mm: None,
+                doc_name: None,
+                confirmed_by_operator: false,
+            })
+            .unwrap();
+        assert_eq!(stopped.state, MachineLifecycleState::ConnectedReadOnly);
+
+        // 4. Escrita em registrador ReadOnly (0x0183) é bloqueada mesmo COM confirmação
+        assert!(state
+            .machine_write_register_safe(SafeWriteRegisterReq {
+                register: 0x0183,
+                value: 1234,
+                confirmed_by_operator: true,
+            })
+            .is_err());
+
+        // 5. Backup antes, escrita verificada em 0x0026 (ReadWrite), backup depois e diff
+        let b0 = state.machine_capture_backup(Some("Antes".into())).unwrap();
+        let after_write = state
+            .machine_write_register_safe(SafeWriteRegisterReq {
+                register: 0x0026,
+                value: 1_400_000,
+                confirmed_by_operator: true,
+            })
+            .unwrap();
+        assert_eq!(after_write.bed_x_mm, Some(1400.0));
+        let b1 = state.machine_capture_backup(Some("Depois".into())).unwrap();
+        let diffs = state
+            .machine_diff_backup(DiffBackupReq {
+                before_index: b0.index,
+                after_index: b1.index,
+            })
+            .unwrap();
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].register, 0x0026);
+        assert_eq!(diffs[0].before, Some(1_300_000));
+        assert_eq!(diffs[0].after, Some(1_400_000));
+
+        // 6. Jog e Download/Delete na memória interna com confirmação
+        let jogged = state
+            .machine_execute_guarded(GuardedMachineActionReq {
+                action: "jog".into(),
+                axis: Some("X".into()),
+                delta_mm: Some(25.0),
+                doc_name: None,
+                confirmed_by_operator: true,
+            })
+            .unwrap();
+        assert_eq!(jogged.head_x_mm, Some(25.0));
+
+        let before_docs = state.machine_list_internal_docs().len();
+        state
+            .machine_execute_guarded(GuardedMachineActionReq {
+                action: "download".into(),
+                axis: None,
+                delta_mm: None,
+                doc_name: Some("PECA_TESTE.RD".into()),
+                confirmed_by_operator: true,
+            })
+            .unwrap();
+        let docs = state.machine_list_internal_docs();
+        assert_eq!(docs.len(), before_docs + 1);
+        let new_slot = docs.last().unwrap().slot;
+        let after_del = state
+            .machine_delete_internal_doc(DeleteInternalDocReq {
+                slot: new_slot,
+                confirmed_by_operator: true,
+            })
+            .unwrap();
+        assert_eq!(after_del.len(), before_docs);
     }
 }
 

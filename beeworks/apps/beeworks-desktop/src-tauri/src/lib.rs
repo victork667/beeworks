@@ -90,6 +90,15 @@ pub fn run() {
             commands::offset_copies_selection,
             commands::rename_entity,
             commands::update_raster_pipeline,
+            commands::machine_connect_readonly,
+            commands::machine_disconnect,
+            commands::machine_status,
+            commands::machine_capture_backup,
+            commands::machine_diff_backup,
+            commands::machine_write_register_safe,
+            commands::machine_execute_guarded,
+            commands::machine_list_internal_docs,
+            commands::machine_delete_internal_doc,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BeeWorks desktop application");

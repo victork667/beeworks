@@ -487,3 +487,88 @@ export interface LoadedProjectDto {
   nudge_mm: number;
   cam_config: Record<string, unknown> | null;
 }
+
+export type MachineLifecycleState =
+  | "disconnected"
+  | "connected_read_only"
+  | "armed_confirmed"
+  | "executing"
+  | "error";
+
+export interface WireLogDto {
+  ts_unix: number;
+  direction: string;
+  command: string;
+  detail: string;
+}
+
+export interface MachineStatusDto {
+  state: MachineLifecycleState;
+  endpoint: string | null;
+  mode: string | null;
+  machine_key: string | null;
+  head_x_mm: number | null;
+  head_y_mm: number | null;
+  bed_x_mm: number | null;
+  bed_y_mm: number | null;
+  work_state: string | null;
+  last_error: string | null;
+  wire_log: WireLogDto[];
+}
+
+export interface RegisterSnapshotEntry {
+  register: number;
+  name: string;
+  group: string;
+  raw_u32: number | null;
+  error: string | null;
+}
+
+export interface RegisterSnapshot {
+  captured_at_unix: number;
+  endpoint: string;
+  wire_profile: string;
+  entries: RegisterSnapshotEntry[];
+}
+
+export interface MachineBackupDto {
+  index: number;
+  label: string;
+  snapshot: RegisterSnapshot;
+}
+
+export interface RegisterDiffDto {
+  register: number;
+  register_hex: string;
+  name: string;
+  before: number | null;
+  after: number | null;
+}
+
+export interface InternalDocDto {
+  slot: number;
+  name: string;
+  size_bytes: number;
+}
+
+export interface MachineConnectReq {
+  mode: string;
+  usb_port?: string;
+  udp_ip?: string;
+  timeout_ms?: number;
+  simulate_offline?: boolean;
+}
+
+export interface SafeWriteRegisterReq {
+  register: number;
+  value: number;
+  confirmed_by_operator: boolean;
+}
+
+export interface GuardedMachineActionReq {
+  action: "stop" | "jog" | "datum" | "run_box" | "download" | "start";
+  axis?: "X" | "Y";
+  delta_mm?: number;
+  doc_name?: string;
+  confirmed_by_operator: boolean;
+}

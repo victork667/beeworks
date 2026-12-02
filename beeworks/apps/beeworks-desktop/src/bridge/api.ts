@@ -26,19 +26,26 @@ import type {
   EntityNodesDto,
   ExportedFileDto,
   ExportFormat,
+  GuardedMachineActionReq,
   GuideLine,
   HardwareProbeDto,
+  InternalDocDto,
   Layer,
   LayerParams,
   LoadedProjectDto,
+  MachineBackupDto,
+  MachineConnectReq,
+  MachineStatusDto,
   NodeType,
   PaletteItemDto,
   Point2,
   PulseCalibrationDto,
   QuickConstraintOp,
+  RegisterDiffDto,
   RenderEntityDto,
   RenderSubpathDto,
   RotaryCalibrationDto,
+  SafeWriteRegisterReq,
   SerialPortDto,
   SketchConstraint,
   SketchSolveReport,
@@ -2283,6 +2290,185 @@ class LocalFallbackStore {
     }
     return this.buildSnapshot();
   }
+
+  private machineStatusState: MachineStatusDto = {
+    state: "disconnected",
+    endpoint: null,
+    mode: null,
+    machine_key: null,
+    head_x_mm: null,
+    head_y_mm: null,
+    bed_x_mm: null,
+    bed_y_mm: null,
+    work_state: "Offline",
+    last_error: null,
+    wire_log: [],
+  };
+  private machineRegs = new Map<number, number>([
+    [0x0200, 0x00038000],
+    [0x0183, 0x39363838],
+    [0x0184, 0x00003639],
+    [0x0026, 1300000],
+    [0x0036, 900000],
+  ]);
+  private machineBackups: MachineBackupDto[] = [];
+  private machineDocs: InternalDocDto[] = [
+    { slot: 1, name: "DEMO_COLMEIA.RD", size_bytes: 2048 },
+    { slot: 2, name: "PLACA_3MM.RD", size_bytes: 4096 },
+  ];
+
+  machineStatus(): MachineStatusDto {
+    return { ...this.machineStatusState, wire_log: [...this.machineStatusState.wire_log] };
+  }
+
+  machineConnectReadonly(req: MachineConnectReq): MachineStatusDto {
+    if (!req.simulate_offline) {
+      throw new Error("Hardware físico requer runtime desktop Tauri (use Simulador Seguro no navegador).");
+    }
+    this.machineStatusState = {
+      state: "connected_read_only",
+      endpoint: "SIM-OFFLINE (PhSoft34)",
+      mode: "simulated",
+      machine_key: "968869",
+      head_x_mm: 0,
+      head_y_mm: 0,
+      bed_x_mm: 1300,
+      bed_y_mm: 900,
+      work_state: "Ready (Read-Only)",
+      last_error: null,
+      wire_log: [
+        {
+          ts_unix: Math.floor(Date.now() / 1000),
+          direction: "RX",
+          command: "ReadCode_CardInfo",
+          detail: "0x0183/0x0184 -> machine_key=968869 (Simulador Seguro)",
+        },
+      ],
+    };
+    return this.machineStatus();
+  }
+
+  machineDisconnect(): MachineStatusDto {
+    this.machineStatusState = {
+      ...this.machineStatusState,
+      state: "disconnected",
+      work_state: "Offline",
+    };
+    return this.machineStatus();
+  }
+
+  machineCaptureBackup(label?: string): MachineBackupDto {
+    if (this.machineStatusState.state === "disconnected") {
+      throw new Error("Conecte antes de capturar backup.");
+    }
+    const entries = Array.from(this.machineRegs.entries()).map(([register, raw_u32]) => ({
+      register,
+      name: `reg_0x${register.toString(16).padStart(4, "0")}`,
+      group: "Snapshot",
+      raw_u32,
+      error: null,
+    }));
+    const dto: MachineBackupDto = {
+      index: this.machineBackups.length,
+      label: label?.trim() || `Backup #${this.machineBackups.length + 1}`,
+      snapshot: {
+        captured_at_unix: Math.floor(Date.now() / 1000),
+        endpoint: this.machineStatusState.endpoint ?? "SIM-OFFLINE",
+        wire_profile: "PhSoft34",
+        entries,
+      },
+    };
+    this.machineBackups.push(dto);
+    return dto;
+  }
+
+  machineDiffBackup(before_index: number, after_index: number): RegisterDiffDto[] {
+    const a = this.machineBackups[before_index];
+    const b = this.machineBackups[after_index];
+    if (!a || !b) throw new Error("Índices de backup inválidos.");
+    const mapB = new Map(b.snapshot.entries.map((e) => [e.register, e.raw_u32]));
+    const diffs: RegisterDiffDto[] = [];
+    for (const ea of a.snapshot.entries) {
+      const vb = mapB.get(ea.register) ?? null;
+      if (ea.raw_u32 !== vb) {
+        diffs.push({
+          register: ea.register,
+          register_hex: `0x${ea.register.toString(16).toUpperCase().padStart(4, "0")}`,
+          name: ea.name,
+          before: ea.raw_u32,
+          after: vb,
+        });
+      }
+    }
+    return diffs;
+  }
+
+  machineWriteRegisterSafe(req: SafeWriteRegisterReq): MachineStatusDto {
+    if (!req.confirmed_by_operator) throw new Error("Confirmação do operador obrigatória.");
+    if (this.machineStatusState.state === "disconnected") throw new Error("Controladora desconectada.");
+    if ([0x0183, 0x0184, 0x0200, 0x0223, 0x0233].includes(req.register)) {
+      throw new Error(`Registrador somente leitura 0x${req.register.toString(16).toUpperCase()}`);
+    }
+    this.machineRegs.set(req.register, req.value);
+    if (req.register === 0x0026) this.machineStatusState.bed_x_mm = req.value / 1000;
+    if (req.register === 0x0036) this.machineStatusState.bed_y_mm = req.value / 1000;
+    this.machineStatusState.wire_log.push({
+      ts_unix: Math.floor(Date.now() / 1000),
+      direction: "TX/RX",
+      command: "WriteRegisterVerified",
+      detail: `0x${req.register.toString(16).padStart(4, "0")} <= 0x${req.value.toString(16)}`,
+    });
+    return this.machineStatus();
+  }
+
+  machineExecuteGuarded(req: GuardedMachineActionReq): MachineStatusDto {
+    if (req.action === "stop") {
+      if (this.machineStatusState.state !== "disconnected") {
+        this.machineStatusState.state = "connected_read_only";
+        this.machineStatusState.work_state = "Parado (Segurança)";
+      }
+      this.machineStatusState.wire_log.push({
+        ts_unix: Math.floor(Date.now() / 1000),
+        direction: "TX",
+        command: "EmergencyStop",
+        detail: "Parada de segurança imediata",
+      });
+      return this.machineStatus();
+    }
+    if (this.machineStatusState.state === "disconnected") throw new Error("Controladora desconectada.");
+    if (!req.confirmed_by_operator) throw new Error(`Ação '${req.action}' requer confirmação explícita.`);
+    if (req.action === "jog") {
+      const delta = req.delta_mm ?? 10;
+      if ((req.axis ?? "X") === "X") {
+        this.machineStatusState.head_x_mm = Math.max(0, (this.machineStatusState.head_x_mm ?? 0) + delta);
+      } else {
+        this.machineStatusState.head_y_mm = Math.max(0, (this.machineStatusState.head_y_mm ?? 0) + delta);
+      }
+    } else if (req.action === "datum") {
+      this.machineStatusState.head_x_mm = 0;
+      this.machineStatusState.head_y_mm = 0;
+    } else if (req.action === "download") {
+      const slot = Math.max(0, ...this.machineDocs.map((d) => d.slot)) + 1;
+      this.machineDocs.push({ slot, name: (req.doc_name || "JOB_BW.RD").slice(0, 32), size_bytes: 1024 });
+    }
+    this.machineStatusState.wire_log.push({
+      ts_unix: Math.floor(Date.now() / 1000),
+      direction: "TX",
+      command: req.action.toUpperCase(),
+      detail: "Confirmado pelo operador",
+    });
+    return this.machineStatus();
+  }
+
+  machineListInternalDocs(): InternalDocDto[] {
+    return [...this.machineDocs];
+  }
+
+  machineDeleteInternalDoc(slot: number, confirmed: boolean): InternalDocDto[] {
+    if (!confirmed) throw new Error("Exclusão exige confirmação do operador.");
+    this.machineDocs = this.machineDocs.filter((d) => d.slot !== slot);
+    return [...this.machineDocs];
+  }
 }
 
 const fallback = new LocalFallbackStore();
@@ -2973,4 +3159,49 @@ export const beeworksApi = {
     isTauriRuntime()
       ? invoke("update_raster_pipeline", { req })
       : Promise.resolve(fallback.updateRasterPipeline(req)),
+
+  machineConnectReadonly: (req: MachineConnectReq): Promise<MachineStatusDto> =>
+    isTauriRuntime()
+      ? invoke("machine_connect_readonly", { req })
+      : Promise.resolve().then(() => fallback.machineConnectReadonly(req)),
+
+  machineDisconnect: (): Promise<MachineStatusDto> =>
+    isTauriRuntime()
+      ? invoke("machine_disconnect")
+      : Promise.resolve(fallback.machineDisconnect()),
+
+  machineStatus: (): Promise<MachineStatusDto> =>
+    isTauriRuntime()
+      ? invoke("machine_status")
+      : Promise.resolve(fallback.machineStatus()),
+
+  machineCaptureBackup: (label?: string): Promise<MachineBackupDto> =>
+    isTauriRuntime()
+      ? invoke("machine_capture_backup", { label: label ?? null })
+      : Promise.resolve().then(() => fallback.machineCaptureBackup(label)),
+
+  machineDiffBackup: (before_index: number, after_index: number): Promise<RegisterDiffDto[]> =>
+    isTauriRuntime()
+      ? invoke("machine_diff_backup", { req: { before_index, after_index } })
+      : Promise.resolve().then(() => fallback.machineDiffBackup(before_index, after_index)),
+
+  machineWriteRegisterSafe: (req: SafeWriteRegisterReq): Promise<MachineStatusDto> =>
+    isTauriRuntime()
+      ? invoke("machine_write_register_safe", { req })
+      : Promise.resolve().then(() => fallback.machineWriteRegisterSafe(req)),
+
+  machineExecuteGuarded: (req: GuardedMachineActionReq): Promise<MachineStatusDto> =>
+    isTauriRuntime()
+      ? invoke("machine_execute_guarded", { req })
+      : Promise.resolve().then(() => fallback.machineExecuteGuarded(req)),
+
+  machineListInternalDocs: (): Promise<InternalDocDto[]> =>
+    isTauriRuntime()
+      ? invoke("machine_list_internal_docs")
+      : Promise.resolve(fallback.machineListInternalDocs()),
+
+  machineDeleteInternalDoc: (slot: number, confirmed_by_operator: boolean): Promise<InternalDocDto[]> =>
+    isTauriRuntime()
+      ? invoke("machine_delete_internal_doc", { req: { slot, confirmed_by_operator } })
+      : Promise.resolve().then(() => fallback.machineDeleteInternalDoc(slot, confirmed_by_operator)),
 };

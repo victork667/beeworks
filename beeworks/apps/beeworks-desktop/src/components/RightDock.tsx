@@ -7,8 +7,10 @@ import type {
   CompiledSummaryDto,
   DistributeOp,
   DitherAlgorithm,
+  GuardedMachineActionReq,
   HardwareProbeDto,
   Layer,
+  MachineStatusDto,
   RenderEntityDto,
   RenderRasterDto,
   SerialPortDto,
@@ -24,6 +26,8 @@ interface Props {
   compiled: CompiledSummaryDto | null;
   ports: SerialPortDto[];
   probe: HardwareProbeDto | null;
+  machineStatus?: MachineStatusDto;
+  onExecuteGuarded?: (req: GuardedMachineActionReq) => void;
   onSelectLayer: (id: number) => void;
   onSelectIds: (ids: number[]) => void;
   onEditLayer: (layer: Layer) => void;
@@ -67,6 +71,8 @@ export function RightDock({
   compiled,
   ports,
   probe,
+  machineStatus,
+  onExecuteGuarded,
   onSelectLayer,
   onSelectIds,
   onEditLayer,
@@ -627,8 +633,23 @@ export function RightDock({
             <IconBeeHex size={13} />
             Controle da Máquina
           </span>
-          <span className="mono" style={{ color: probe ? "var(--state-ready)" : "var(--ink-muted)", fontSize: 10 }}>
-            {probe ? probe.machine_key || "Online" : "Modo Seguro"}
+          <span
+            className="mono"
+            style={{
+              color:
+                machineStatus?.state && machineStatus.state !== "disconnected"
+                  ? "var(--state-ready)"
+                  : probe
+                    ? "var(--state-ready)"
+                    : "var(--ink-muted)",
+              fontSize: 10,
+            }}
+          >
+            {machineStatus && machineStatus.state !== "disconnected"
+              ? `${machineStatus.machine_key || "Online"} (${machineStatus.state})`
+              : probe
+                ? probe.machine_key || "Online"
+                : "Modo Seguro"}
           </span>
         </div>
 
@@ -695,28 +716,51 @@ export function RightDock({
           </div>
 
           <div className="machine-btn-grid3">
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={!probe}
-              title={probe ? "Iniciar corte após confirmação" : "Controladora física desconectada"}
-            >
-              Iniciar
-            </button>
-            <button type="button" className="btn-secondary" onClick={onFitBed}>
-              Enquadrar
-            </button>
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={onAutoFix}
-              style={{
-                borderColor: issueCount > 0 ? "var(--state-alert)" : undefined,
-                color: issueCount > 0 ? "var(--gold-hover)" : undefined,
-              }}
-            >
-              Defeitos ({issueCount})
-            </button>
+            {(() => {
+              const isOnline = Boolean(machineStatus && machineStatus.state !== "disconnected");
+              const confirmAndRun = (label: string, req: GuardedMachineActionReq) => {
+                if (!onExecuteGuarded || !isOnline) return;
+                if (window.confirm(`Confirmar ação física na controladora: ${label}?`)) {
+                  onExecuteGuarded({ ...req, confirmed_by_operator: true });
+                }
+              };
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={!isOnline}
+                    title={isOnline ? "Iniciar corte após confirmação" : "Conecte a controladora primeiro"}
+                    onClick={() => confirmAndRun("Iniciar Execução do Trabalho", { action: "start", confirmed_by_operator: true })}
+                  >
+                    Iniciar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      onFitBed();
+                      if (isOnline && onExecuteGuarded && window.confirm("Executar RunBox (enquadramento físico) na máquina?")) {
+                        onExecuteGuarded({ action: "run_box", confirmed_by_operator: true });
+                      }
+                    }}
+                  >
+                    Enquadrar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={onAutoFix}
+                    style={{
+                      borderColor: issueCount > 0 ? "var(--state-alert)" : undefined,
+                      color: issueCount > 0 ? "var(--gold-hover)" : undefined,
+                    }}
+                  >
+                    Defeitos ({issueCount})
+                  </button>
+                </>
+              );
+            })()}
           </div>
 
           {(camPlan || compiled) && (() => {
@@ -752,24 +796,38 @@ export function RightDock({
             );
           })()}
 
-          <div className="jog-panel">
-            <div className="jog-xy" title="Movimento manual bloqueado em modo seguro offline">
-              <div />
-              <button type="button" className="jog-btn" disabled>Y+</button>
-              <div />
-              <button type="button" className="jog-btn" disabled>X-</button>
-              <button type="button" className="jog-btn" disabled>Origem</button>
-              <button type="button" className="jog-btn" disabled>X+</button>
-              <div />
-              <button type="button" className="jog-btn" disabled>Y-</button>
-              <div />
-            </div>
-            <div className="jog-z" title="Eixo Z bloqueado em modo seguro offline">
-              <button type="button" className="jog-btn" disabled>Z+</button>
-              <button type="button" className="jog-btn" disabled>Datum</button>
-              <button type="button" className="jog-btn" disabled>Z-</button>
-            </div>
-          </div>
+          {(() => {
+            const isOnline = Boolean(machineStatus && machineStatus.state !== "disconnected");
+            const jogAsk = (label: string, req: GuardedMachineActionReq) => {
+              if (!isOnline || !onExecuteGuarded) return;
+              if (window.confirm(`Confirmar movimento físico: ${label}?`)) {
+                onExecuteGuarded({ ...req, confirmed_by_operator: true });
+              }
+            };
+            return (
+              <div className="jog-panel">
+                <div
+                  className="jog-xy"
+                  title={isOnline ? "Jog com confirmação de segurança" : "Movimento manual bloqueado em modo seguro offline"}
+                >
+                  <div />
+                  <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => jogAsk("Eixo Y +10mm", { action: "jog", axis: "Y", delta_mm: 10, confirmed_by_operator: true })}>Y+</button>
+                  <div />
+                  <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => jogAsk("Eixo X -10mm", { action: "jog", axis: "X", delta_mm: -10, confirmed_by_operator: true })}>X-</button>
+                  <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => jogAsk("Ir para Origem (Datum)", { action: "datum", confirmed_by_operator: true })}>Origem</button>
+                  <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => jogAsk("Eixo X +10mm", { action: "jog", axis: "X", delta_mm: 10, confirmed_by_operator: true })}>X+</button>
+                  <div />
+                  <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => jogAsk("Eixo Y -10mm", { action: "jog", axis: "Y", delta_mm: -10, confirmed_by_operator: true })}>Y-</button>
+                  <div />
+                </div>
+                <div className="jog-z" title={isOnline ? "Datum com confirmação de segurança" : "Eixo Z bloqueado em modo seguro offline"}>
+                  <button type="button" className="jog-btn" disabled>Z+</button>
+                  <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => jogAsk("Executar Datum (X=0, Y=0)", { action: "datum", confirmed_by_operator: true })}>Datum</button>
+                  <button type="button" className="jog-btn" disabled>Z-</button>
+                </div>
+              </div>
+            );
+          })()}
 
           <button type="button" className="safety-strip" onClick={onSafeStop}>
             Parada de Segurança (Esc)

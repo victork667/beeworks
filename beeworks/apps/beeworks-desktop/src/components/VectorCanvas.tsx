@@ -69,6 +69,7 @@ interface Props {
   selectedSegment: { entityId: number; subpathIdx: number; segIdx: number } | null;
   camPlan: CamPlan | null;
   showCamOverlay?: boolean;
+  headPosMm?: Point2 | null;
   onAutoFix?: () => void;
   simPlaying: boolean;
   simProgress: number;
@@ -3107,6 +3108,32 @@ export function VectorCanvas(props: Props) {
       }
     }
 
+    if (props.headPosMm) {
+      const hx = toX(props.headPosMm.x);
+      const hy = toY(props.headPosMm.y);
+      ctx.save();
+      ctx.strokeStyle = "#2DD4BF";
+      ctx.fillStyle = "rgba(13, 14, 16, 0.9)";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(hx - 14, hy);
+      ctx.lineTo(hx + 14, hy);
+      ctx.moveTo(hx, hy - 14);
+      ctx.lineTo(hx, hy + 14);
+      ctx.stroke();
+      const tag = `HEAD ${props.headPosMm.x.toFixed(1)}, ${props.headPosMm.y.toFixed(1)}`;
+      ctx.font = "10px 'JetBrains Mono', monospace";
+      const tw = ctx.measureText(tag).width + 10;
+      ctx.fillRect(hx + 11, hy - 20, tw, 16);
+      ctx.strokeRect(hx + 11, hy - 20, tw, 16);
+      ctx.fillStyle = "#2DD4BF";
+      ctx.fillText(tag, hx + 16, hy - 9);
+      ctx.restore();
+    }
+
     // Live Draw / Freehand / Marquee / Zoom box preview
     if (drag && drag.mode === "freehand" && drag.points.length >= 2) {
       ctx.save();
@@ -3296,6 +3323,7 @@ export function VectorCanvas(props: Props) {
     props.bedWidthMm,
     props.camPlan,
     props.showCamOverlay,
+    props.headPosMm,
     props.entities,
     props.rasters,
     rasterRev,

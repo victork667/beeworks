@@ -24,10 +24,14 @@ import type {
   DistributeOp,
   EllipseMode,
   EntityNodesDto,
+  GuardedMachineActionReq,
   GuideLine,
   HardwareProbeDto,
+  InternalDocDto,
   Layer,
   LayerParams,
+  MachineBackupDto,
+  MachineStatusDto,
   Point2,
   PulseCalibrationDto,
   QuickConstraintOp,
@@ -116,6 +120,21 @@ export function App() {
 
   const [ports, setPorts] = useState<SerialPortDto[]>([]);
   const [probe, setProbe] = useState<HardwareProbeDto | null>(null);
+  const [machineStatus, setMachineStatus] = useState<MachineStatusDto>({
+    state: "disconnected",
+    endpoint: null,
+    mode: null,
+    machine_key: null,
+    head_x_mm: null,
+    head_y_mm: null,
+    bed_x_mm: null,
+    bed_y_mm: null,
+    work_state: "Offline",
+    last_error: null,
+    wire_log: [],
+  });
+  const [machineBackups, setMachineBackups] = useState<MachineBackupDto[]>([]);
+  const [internalDocs, setInternalDocs] = useState<InternalDocDto[]>([]);
   const [pulseRes, setPulseRes] = useState<PulseCalibrationDto | null>(null);
   const [rotaryRes, setRotaryRes] = useState<RotaryCalibrationDto | null>(null);
 
@@ -1144,6 +1163,13 @@ export function App() {
             selectedNodeRef={selectedNodeRef}
             selectedSegment={selectedSegment}
             camPlan={snap.cam_plan}
+            headPosMm={
+              machineStatus.state !== "disconnected" &&
+              machineStatus.head_x_mm !== null &&
+              machineStatus.head_y_mm !== null
+                ? { x: machineStatus.head_x_mm, y: machineStatus.head_y_mm }
+                : null
+            }
             onAutoFix={() => {
               beeworksApi.autoFixGeometry().then(([n, ws]) => {
                 applySnap(ws);
@@ -1439,6 +1465,19 @@ export function App() {
           compiled={compiled}
           ports={ports}
           probe={probe}
+          machineStatus={machineStatus}
+          onExecuteGuarded={(req: GuardedMachineActionReq) => {
+            beeworksApi
+              .machineExecuteGuarded(req)
+              .then((st) => {
+                setMachineStatus(st);
+                if (req.action === "download") {
+                  beeworksApi.machineListInternalDocs().then(setInternalDocs).catch(() => {});
+                }
+                notify(`Ação '${req.action}' executada (${st.work_state ?? st.state}).`);
+              })
+              .catch((e) => notify(String(e), true));
+          }}
           onSelectLayer={setSelectedLayerId}
           onSelectIds={(ids) => {
             setSelectedIds(ids);
@@ -1504,6 +1543,10 @@ export function App() {
           onSafeStop={() => {
             setSimPlaying(false);
             setActiveTool("select");
+            beeworksApi
+              .machineExecuteGuarded({ action: "stop", confirmed_by_operator: false })
+              .then(setMachineStatus)
+              .catch(() => {});
             notify("Parada de Segurança acionada.");
           }}
           collapsed={rightDockCollapsed}
@@ -1531,8 +1574,14 @@ export function App() {
         unitMode={unitMode}
         nudgeMm={nudgeMm}
         snap={snapSettings}
-        hardwareLabel={probe ? `${probe.endpoint_label} (${probe.machine_key})` : "Controladora Offline"}
-        hardwareConnected={Boolean(probe)}
+        hardwareLabel={
+          machineStatus.state !== "disconnected"
+            ? `${machineStatus.endpoint ?? "Conectada"} (${machineStatus.machine_key ?? machineStatus.state})`
+            : probe
+              ? `${probe.endpoint_label} (${probe.machine_key})`
+              : "Controladora Offline"
+        }
+        hardwareConnected={machineStatus.state !== "disconnected" || Boolean(probe)}
         onOpenQuickNudge={() => setQuickNudgeOpen(true)}
       />
 
@@ -1552,10 +1601,72 @@ export function App() {
       {showMachineModal && (
         <MachineModal
           probe={probe}
+          machineStatus={machineStatus}
+          backups={machineBackups}
+          internalDocs={internalDocs}
           camConfig={camConfig}
           pulseRes={pulseRes}
           rotaryRes={rotaryRes}
           onChangeCamConfig={setCamConfig}
+          onConnectSafe={(req) => {
+            beeworksApi
+              .machineConnectReadonly(req)
+              .then((st) => {
+                setMachineStatus(st);
+                beeworksApi.machineListInternalDocs().then(setInternalDocs).catch(() => {});
+                notify(`Controladora conectada (somente leitura): ${st.endpoint ?? "OK"}`);
+              })
+              .catch((e) => notify(String(e), true));
+          }}
+          onDisconnect={() => {
+            beeworksApi.machineDisconnect().then((st) => {
+              setMachineStatus(st);
+              notify("Controladora desconectada com segurança.");
+            });
+          }}
+          onCaptureBackup={(label) => {
+            beeworksApi
+              .machineCaptureBackup(label)
+              .then((bk) => {
+                setMachineBackups((prev) => [...prev, bk]);
+                notify(`Snapshot '${bk.label}' capturado (${bk.snapshot.entries.length} regs).`);
+              })
+              .catch((e) => notify(String(e), true));
+          }}
+          onDiffBackup={(beforeIdx, afterIdx) => beeworksApi.machineDiffBackup(beforeIdx, afterIdx)}
+          onWriteRegisterSafe={(req) => {
+            beeworksApi
+              .machineWriteRegisterSafe(req)
+              .then((st) => {
+                setMachineStatus(st);
+                notify(`Registrador 0x${req.register.toString(16).toUpperCase()} gravado e verificado.`);
+              })
+              .catch((e) => notify(String(e), true));
+          }}
+          onExecuteGuarded={(req) => {
+            beeworksApi
+              .machineExecuteGuarded(req)
+              .then((st) => {
+                setMachineStatus(st);
+                if (req.action === "download") {
+                  beeworksApi.machineListInternalDocs().then(setInternalDocs).catch(() => {});
+                }
+                notify(`Comando '${req.action}' concluído.`);
+              })
+              .catch((e) => notify(String(e), true));
+          }}
+          onRefreshInternalDocs={() => {
+            beeworksApi.machineListInternalDocs().then(setInternalDocs).catch((e) => notify(String(e), true));
+          }}
+          onDeleteInternalDoc={(slot, confirmed) => {
+            beeworksApi
+              .machineDeleteInternalDoc(slot, confirmed)
+              .then((docs) => {
+                setInternalDocs(docs);
+                notify(`Documento slot #${slot} removido da controladora.`);
+              })
+              .catch((e) => notify(String(e), true));
+          }}
           onCalcPulse={(current_um, expected_mm, measured_mm) => {
             beeworksApi.calcPulse({ current_um, expected_mm, measured_mm }).then(setPulseRes).catch((e) => notify(String(e), true));
           }}

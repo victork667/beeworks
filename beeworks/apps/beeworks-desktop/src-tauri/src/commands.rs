@@ -3,11 +3,13 @@ use crate::state::{
     AddRectReq, AddStarPolygonReq, AddVectorTextReq, AlignReq, AppState, ArrayCircularReq,
     ArrayRectReq, AssignLayerReq, BooleanReq, CalPulseReq, CalRotaryReq, CamRunReq,
     CommitNodeEditReq, CompiledSummaryDto, CornerRadii4Req, CornerRadiusReq, CreateTabReq,
-    DistributeReq, DuplicateReq, EntityFlagsReq, EntityNodesDto, ExportDocReq, ExportedFileDto,
-    FilletCornersReq, HardwareProbeDto, HardwareProbeReq, ImportBytesReq, ImportPathReq,
-    LoadProjectBwReq, LoadedProjectDto, MirrorReq, MoveCanvasDimReq, MoveLayerReq,
-    MoveNodesBatchReq, NodeTopologyReq, OffsetCopiesReq, OffsetReq, PasteReq, PulseCalibrationDto,
-    QuickConstraintReq, RenameEntityReq, RotaryCalibrationDto, SaveProjectBwReq, SerialPortDto,
+    DeleteInternalDocReq, DiffBackupReq, DistributeReq, DuplicateReq, EntityFlagsReq,
+    EntityNodesDto, ExportDocReq, ExportedFileDto, FilletCornersReq, GuardedMachineActionReq,
+    HardwareProbeDto, HardwareProbeReq, ImportBytesReq, ImportPathReq, InternalDocDto,
+    LoadProjectBwReq, LoadedProjectDto, MachineBackupDto, MachineConnectReq, MachineStatusDto,
+    MirrorReq, MoveCanvasDimReq, MoveLayerReq, MoveNodesBatchReq, NodeTopologyReq,
+    OffsetCopiesReq, OffsetReq, PasteReq, PulseCalibrationDto, QuickConstraintReq, RegisterDiffDto,
+    RenameEntityReq, RotaryCalibrationDto, SafeWriteRegisterReq, SaveProjectBwReq, SerialPortDto,
     SetBedSizeReq, SetBoundsReq, SketchCircleReq, SketchDimEditReq, SketchLineReq,
     SketchVariableReq, SmartDimReq, ToggleLayerOutputReq, TransformReq, UpdateLayerReq,
     UpdateRasterPipelineReq, UpsertCanvasDimReq, WorkspaceSnapshot,
@@ -708,4 +710,80 @@ pub fn update_raster_pipeline(
 ) -> Result<WorkspaceSnapshot, String> {
     let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
     guard.update_raster_pipeline(req)
+}
+
+#[tauri::command]
+pub fn machine_connect_readonly(
+    state: State<'_, Mutex<AppState>>,
+    req: MachineConnectReq,
+) -> Result<MachineStatusDto, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.machine_connect_readonly(req)
+}
+
+#[tauri::command]
+pub fn machine_disconnect(
+    state: State<'_, Mutex<AppState>>,
+) -> Result<MachineStatusDto, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.machine_disconnect())
+}
+
+#[tauri::command]
+pub fn machine_status(state: State<'_, Mutex<AppState>>) -> Result<MachineStatusDto, String> {
+    let guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.machine_status())
+}
+
+#[tauri::command]
+pub fn machine_capture_backup(
+    state: State<'_, Mutex<AppState>>,
+    label: Option<String>,
+) -> Result<MachineBackupDto, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.machine_capture_backup(label)
+}
+
+#[tauri::command]
+pub fn machine_diff_backup(
+    state: State<'_, Mutex<AppState>>,
+    req: DiffBackupReq,
+) -> Result<Vec<RegisterDiffDto>, String> {
+    let guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.machine_diff_backup(req)
+}
+
+#[tauri::command]
+pub fn machine_write_register_safe(
+    state: State<'_, Mutex<AppState>>,
+    req: SafeWriteRegisterReq,
+) -> Result<MachineStatusDto, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.machine_write_register_safe(req)
+}
+
+#[tauri::command]
+pub fn machine_execute_guarded(
+    state: State<'_, Mutex<AppState>>,
+    req: GuardedMachineActionReq,
+) -> Result<MachineStatusDto, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.machine_execute_guarded(req)
+}
+
+#[tauri::command]
+pub fn machine_list_internal_docs(
+    state: State<'_, Mutex<AppState>>,
+) -> Result<Vec<InternalDocDto>, String> {
+    let guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.machine_list_internal_docs())
+}
+
+#[tauri::command]
+pub fn machine_delete_internal_doc(
+    state: State<'_, Mutex<AppState>>,
+    req: DeleteInternalDocReq,
+) -> Result<Vec<InternalDocDto>, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.machine_delete_internal_doc(req)
 }
