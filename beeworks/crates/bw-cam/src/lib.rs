@@ -642,14 +642,19 @@ mod tests {
         assert!(raw.windows(2).any(|w| w == [0xE7, 0x04]));
         assert!(raw.ends_with(&[0xE7, 0x00, 0xD7]));
 
-        // Laser 1 enable + Cut mode + 0xC9 0x02 speed + 0xC6 0x01/0x02 100% power + active cut power.
+        // Laser 1 enable + Cut mode + 0xC9 0x02 speed + 0xC6 0x01/0x02 100% power;
+        // vector Cut skips per-segment 0xC7..0xCD just like `WorkProcess.dll::0x10003c75`.
+        assert!(raw.windows(7).any(|w| w == [0xE7, 0x17, 0, 0, 0, 0, 0]));
+        assert!(!raw.windows(8).any(|w| w == [0xE7, 0x17, 0, 0, 0, 0, 0, 0]));
         assert!(raw.windows(3).any(|w| w == [0xCA, 0x01, 0x02]));
         assert!(raw.windows(3).any(|w| w == [0xCA, 0x01, 0x14]));
         assert!(raw.windows(3).any(|w| w == [0xCA, 0x01, 0x17]));
         assert!(raw.windows(2).any(|w| w == [0xC9, 0x02]));
         assert!(raw.windows(4).any(|w| w == [0xC6, 0x02, 0x7F, 0x7F]));
-        assert!(raw.windows(3).any(|w| w == [0xC8, 0x7F, 0x7F]));
-        assert!(raw.windows(3).any(|w| w == [0xCD, 0x7F, 0x7F]));
+        assert!(!raw.contains(&0xC7));
+        assert!(!raw.contains(&0xC8));
+        assert!(!raw.contains(&0xCC));
+        assert!(!raw.contains(&0xCD));
 
         // Decode E7 04 dimensions (5000 x 4000 um).
         let idx_box = raw.windows(2).position(|w| w == [0xE7, 0x04]).unwrap();
@@ -659,7 +664,56 @@ mod tests {
         assert_eq!(box_w, 5_000);
         assert_eq!(box_h, 4_000);
 
-        // Expect compact relative cut opcodes (0xAA = dx only, 0xAB = dy only) for 5x4 mm square.
-        assert!(raw.contains(&0xAA) || raw.contains(&0xAB));
+        // Expect compact relative cut opcodes for X (0xAA) and Y (0xAB) on 5x4 mm rectangle.
+        assert!(raw.contains(&0xAA));
+        assert!(raw.contains(&0xAB));
+    }
+
+    #[test]
+    fn rounded_rectangle_keeps_uniform_speed_and_cuts_x_curves_and_y() {
+        let mut doc = Document::new("rounded_cut", 600.0, 400.0);
+        let cut_layer = doc.ensure_layer_for_pen(0);
+        if let Some(l) = doc.layers.iter_mut().find(|l| l.id == cut_layer) {
+            l.params.work_mode = WorkMode::Cut;
+            l.params.speed_mms = 25.0;
+            l.params.laser1_work_power_pct = 100.0;
+            l.params.laser1_corner_power_pct = 100.0;
+        }
+        doc.add_entity(
+            cut_layer,
+            Path2D::rectangle(50.0, 40.0, 60.0, 40.0, 8.0).unwrap(),
+            None,
+        );
+
+        let plan = build_cam_plan(
+            &doc,
+            &CheckConfig::default(),
+            &OptimizeConfig::default(),
+            100.0,
+            40.0,
+        );
+        assert_eq!(plan.blocking_error_count, 0);
+        // Every Cut move keeps identical speed (no slow-down overrides per segment).
+        assert!(plan
+            .toolpath
+            .segments
+            .iter()
+            .filter(|s| s.kind == MoveKind::Cut)
+            .all(|s| (s.speed_mms - 25.0).abs() < 1e-6));
+
+        let compiled = compile_to_phsoft(
+            &plan.toolpath,
+            &doc.layers,
+            WireProfile::PhSoft34,
+            FramingMode::RawStream,
+        )
+        .unwrap();
+        let raw = &compiled.raw_bytes;
+        // Only one 0xC9 0x02 speed command for the entire cut (in layer preamble).
+        let speed_cmd_count = raw.windows(2).filter(|w| *w == [0xC9, 0x02]).count();
+        assert_eq!(speed_cmd_count, 1);
+        // Must emit both long straight cut moves (0xA8 for X and Y edges) and curve chords (0xA9).
+        assert!(raw.contains(&0xA8));
+        assert!(raw.contains(&0xA9));
     }
 }

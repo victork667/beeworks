@@ -118,7 +118,7 @@ fn default_layer_params(pen_index: u8, mode: WorkMode) -> LayerParams {
         use_laser2: false,
         speed_mms: if is_engrave { 300.0 } else { 25.0 },
         laser1_work_power_pct: if is_engrave { 25.0 } else { 70.0 },
-        laser1_corner_power_pct: if is_engrave { 15.0 } else { 45.0 },
+        laser1_corner_power_pct: if is_engrave { 25.0 } else { 70.0 },
         laser2_work_power_pct: 0.0,
         laser2_corner_power_pct: 0.0,
         overlap_mm: 0.0,

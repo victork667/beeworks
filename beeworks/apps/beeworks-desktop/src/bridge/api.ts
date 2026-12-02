@@ -117,7 +117,7 @@ function makeDefaultLayer(pen: number): Layer {
       use_laser2: false,
       speed_mms: engrave ? 300 : 25,
       laser1_work_power_pct: engrave ? 25 : 70,
-      laser1_corner_power_pct: engrave ? 15 : 45,
+      laser1_corner_power_pct: engrave ? 25 : 70,
       laser2_work_power_pct: 0,
       laser2_corner_power_pct: 0,
       overlap_mm: 0,

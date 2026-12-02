@@ -9,6 +9,9 @@ interface Props {
 
 export function LayerEditModal({ layer, onClose, onSave }: Props) {
   const [draft, setDraft] = useState<LayerParams>({ ...layer.params });
+  const [lockCornerPower, setLockCornerPower] = useState<boolean>(
+    Math.abs(layer.params.laser1_corner_power_pct - layer.params.laser1_work_power_pct) < 0.01,
+  );
 
   const patch = <K extends keyof LayerParams>(k: K, v: LayerParams[K]) => {
     setDraft((p) => ({ ...p, [k]: v }));
@@ -110,20 +113,46 @@ export function LayerEditModal({ layer, onClose, onSave }: Props) {
                 max="100"
                 className="input-box has-unit mono"
                 value={draft.laser1_work_power_pct}
-                onChange={(e) => patch("laser1_work_power_pct", Number(e.target.value) || 0)}
+                onChange={(e) => {
+                  const val = Number(e.target.value) || 0;
+                  setDraft((p) => ({
+                    ...p,
+                    laser1_work_power_pct: val,
+                    laser1_corner_power_pct: lockCornerPower
+                      ? val
+                      : Math.min(p.laser1_corner_power_pct, val),
+                  }));
+                }}
               />
               <span className="input-unit">%</span>
             </div>
           </div>
 
           <div className="field">
-            <label>Potência Canto</label>
+            <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+              <span>Potência Canto</span>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10, fontWeight: 400, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={lockCornerPower}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setLockCornerPower(checked);
+                    if (checked) {
+                      patch("laser1_corner_power_pct", draft.laser1_work_power_pct);
+                    }
+                  }}
+                />
+                Igual trabalho
+              </label>
+            </label>
             <div className="input-wrap">
               <input
                 type="number"
                 step="1"
                 min="0"
                 max="100"
+                disabled={lockCornerPower}
                 className="input-box has-unit mono"
                 value={draft.laser1_corner_power_pct}
                 onChange={(e) => patch("laser1_corner_power_pct", Number(e.target.value) || 0)}

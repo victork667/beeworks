@@ -51,7 +51,7 @@ pub struct OptimizeConfig {
 impl Default for OptimizeConfig {
     fn default() -> Self {
         Self {
-            flatten_tolerance_mm: 0.01,
+            flatten_tolerance_mm: 0.03,
             inside_first: true,
             algorithm: SortAlgorithm::TwoOpt,
             auto_start_point: true,
@@ -249,6 +249,55 @@ fn strip_duplicate_closing_point(mut pts: Vec<Point2>, closed: bool) -> Vec<Poin
         pts.pop();
     }
     pts
+}
+
+/// Coalesces overly dense collinear/smooth curve micro-chords (`< 0.8 mm`) while keeping sharp corners
+/// intact so the motion controller maintains constant cutting speed around curves.
+fn coalesce_smooth_micro_chords(pts: Vec<Point2>, closed: bool, tol_mm: f64) -> Vec<Point2> {
+    if pts.len() <= 3 {
+        return pts;
+    }
+    let eps = tol_mm.max(0.02);
+    let mut out = Vec::with_capacity(pts.len());
+    out.push(pts[0]);
+
+    for i in 1..pts.len() {
+        let is_last = !closed && i == pts.len() - 1;
+        if is_last {
+            out.push(pts[i]);
+            break;
+        }
+        let anchor = *out.last().unwrap();
+        let cur = pts[i];
+        let next = pts[(i + 1) % pts.len()];
+
+        let vx1 = cur.x - anchor.x;
+        let vy1 = cur.y - anchor.y;
+        let vx2 = next.x - cur.x;
+        let vy2 = next.y - cur.y;
+        let len1 = (vx1 * vx1 + vy1 * vy1).sqrt();
+        let len2 = (vx2 * vx2 + vy2 * vy2).sqrt();
+        let span_len = anchor.distance_to(next);
+
+        if len1 < 1e-6 {
+            continue;
+        }
+        if len2 > 1e-6 && len1 < 0.8 && span_len < 1.2 {
+            let dot = (vx1 * vx2 + vy1 * vy2) / (len1 * len2);
+            if dot > 0.90 && span_len > 1e-6 {
+                let perp = ((next.x - anchor.x) * (anchor.y - cur.y)
+                    - (anchor.x - cur.x) * (next.y - anchor.y))
+                    .abs()
+                    / span_len;
+                if perp <= eps {
+                    continue;
+                }
+            }
+        }
+        out.push(cur);
+    }
+
+    out
 }
 
 fn bbox_contains(outer: BBox2, inner: BBox2) -> bool {
@@ -566,7 +615,8 @@ pub fn generate_toolpath(doc: &Document, cfg: &OptimizeConfig) -> ToolpathProgra
 
         let flat = entity.path.flatten(cfg.flatten_tolerance_mm);
         for (raw_pts, closed) in flat {
-            let pts = strip_duplicate_closing_point(raw_pts, closed);
+            let stripped = strip_duplicate_closing_point(raw_pts, closed);
+            let pts = coalesce_smooth_micro_chords(stripped, closed, cfg.flatten_tolerance_mm);
             if pts.len() < 2 || polyline_length(&pts, closed) < 1e-4 {
                 continue;
             }

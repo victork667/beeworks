@@ -105,7 +105,7 @@ fn emit_job_header(raw: &mut Vec<u8>, origin: Point2, bbox: Option<BBox2>) -> Re
 fn emit_layer_preamble(raw: &mut Vec<u8>, params: &LayerParams) -> Result<()> {
     params.validate(false)?;
 
-    raw.extend_from_slice(&[0xE7, 0x17, 0x00]);
+    raw.extend_from_slice(&[0xE7, 0x17]);
     raw.extend_from_slice(&encode_i32_um(0));
 
     let mode_byte = match params.work_mode {
@@ -285,23 +285,31 @@ pub fn compile_to_phsoft(
                 cur_speed_um_s = Some(target_speed);
             }
 
-            let work_pct = seg.power_pct.clamp(0.0, 100.0);
-            let corner_pct = layer_params
-                .map(|p| p.laser1_corner_power_pct.min(work_pct))
-                .unwrap_or(work_pct);
-            let (min_p, min_bytes) = power_pct_to_u14(corner_pct)?;
-            let (max_p, max_bytes) = power_pct_to_u14(work_pct)?;
-
-            if cur_power_pair != Some((min_p, max_p)) {
-                raw.push(0xC7);
-                raw.extend_from_slice(&min_bytes);
-                raw.push(0xC8);
-                raw.extend_from_slice(&max_bytes);
-                raw.push(0xCC);
-                raw.extend_from_slice(&min_bytes);
-                raw.push(0xCD);
-                raw.extend_from_slice(&max_bytes);
-                cur_power_pair = Some((min_p, max_p));
+            // `WorkProcess.dll::0x10003c75` skips per-segment 0xC7..0xCD for vector Cut/Lead moves
+            // (using layer preamble 0xC6 0x01/0x02) and only emits them when Engrave power varies.
+            if seg.kind == MoveKind::Engrave {
+                let work_pct = seg.power_pct.clamp(0.0, 100.0);
+                let layer_work = layer_params
+                    .map(|p| p.laser1_work_power_pct.clamp(0.0, 100.0))
+                    .unwrap_or(work_pct);
+                if (work_pct - layer_work).abs() > 0.1 || cur_power_pair.is_some() {
+                    let corner_pct = layer_params
+                        .map(|p| p.laser1_corner_power_pct.min(work_pct))
+                        .unwrap_or(work_pct);
+                    let (min_p, min_bytes) = power_pct_to_u14(corner_pct)?;
+                    let (max_p, max_bytes) = power_pct_to_u14(work_pct)?;
+                    if cur_power_pair != Some((min_p, max_p)) {
+                        raw.push(0xC7);
+                        raw.extend_from_slice(&min_bytes);
+                        raw.push(0xC8);
+                        raw.extend_from_slice(&max_bytes);
+                        raw.push(0xCC);
+                        raw.extend_from_slice(&min_bytes);
+                        raw.push(0xCD);
+                        raw.extend_from_slice(&max_bytes);
+                        cur_power_pair = Some((min_p, max_p));
+                    }
+                }
             }
 
             emit_motion(&mut raw, true, ex, ey, &mut cur_pos);
