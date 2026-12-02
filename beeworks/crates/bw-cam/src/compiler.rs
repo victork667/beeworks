@@ -1,5 +1,5 @@
 use crate::toolpath::{simulate_toolpath, MoveKind, SimulationStats, ToolpathProgram};
-use bw_cad::Layer;
+use bw_cad::{BBox2, Layer};
 use bw_protocol::{
     encode_i32_um, encode_power_pct, encode_u32_5byte, FramingMode, LaserError, TransportPacket,
     WireProfile, DEFAULT_CHUNK_SIZE,
@@ -30,6 +30,7 @@ pub struct CompiledJob {
     pub raw_bytes: Vec<u8>,
     pub packets: Vec<Vec<u8>>,
     pub stats: SimulationStats,
+    pub work_bbox: Option<BBox2>,
 }
 
 fn mm_to_um_i32(val_mm: f64) -> Result<i32> {
@@ -54,7 +55,7 @@ pub fn compile_to_phsoft(
         .segments
         .iter()
         .any(|s| s.kind != MoveKind::Rapid && s.length_mm() > 1e-6);
-    if !has_active_work {
+    if !has_active_work && program.work_bbox.is_none() {
         return Err(CamError::EmptyToolpath);
     }
 
@@ -62,15 +63,31 @@ pub fn compile_to_phsoft(
     // Job start marker.
     raw.extend_from_slice(&[0xC0, 0x01]);
 
-    // Layer speed/power preamble for active layers.
-    for layer in layers.iter().filter(|l| l.params.is_output) {
-        layer.params.validate(false)?;
-        raw.push(0xC6);
-        raw.push(layer.params.pen_index & 0x7F);
-        let speed_um_s = (layer.params.speed_mms * 1000.0).round().max(1.0) as u32;
-        raw.extend_from_slice(&encode_u32_5byte(speed_um_s));
-        raw.extend_from_slice(&encode_power_pct(layer.params.laser1_work_power_pct)?);
-        raw.extend_from_slice(&encode_power_pct(layer.params.laser1_corner_power_pct)?);
+    // Envelope framing bounding box covers all visible entities (including Saída = OFF).
+    if let Some(bb) = program.work_bbox {
+        let min_x = mm_to_um_i32(bb.min_x)?;
+        let min_y = mm_to_um_i32(bb.min_y)?;
+        let max_x = mm_to_um_i32(bb.max_x)?;
+        let max_y = mm_to_um_i32(bb.max_y)?;
+        raw.extend_from_slice(&[0xE7, 0x03]);
+        raw.extend_from_slice(&encode_i32_um(min_x));
+        raw.extend_from_slice(&encode_i32_um(min_y));
+        raw.extend_from_slice(&[0xE7, 0x07]);
+        raw.extend_from_slice(&encode_i32_um(max_x));
+        raw.extend_from_slice(&encode_i32_um(max_y));
+    }
+
+    // Layer speed/power preamble for active layers (omitted for area-only framing jobs).
+    if has_active_work {
+        for layer in layers.iter().filter(|l| l.params.is_output) {
+            layer.params.validate(false)?;
+            raw.push(0xC6);
+            raw.push(layer.params.pen_index & 0x7F);
+            let speed_um_s = (layer.params.speed_mms * 1000.0).round().max(1.0) as u32;
+            raw.extend_from_slice(&encode_u32_5byte(speed_um_s));
+            raw.extend_from_slice(&encode_power_pct(layer.params.laser1_work_power_pct)?);
+            raw.extend_from_slice(&encode_power_pct(layer.params.laser1_corner_power_pct)?);
+        }
     }
 
     let mut cur_speed_um_s: Option<u32> = None;
@@ -143,5 +160,6 @@ pub fn compile_to_phsoft(
         raw_bytes: raw,
         packets,
         stats: simulate_toolpath(program),
+        work_bbox: program.work_bbox,
     })
 }

@@ -394,4 +394,57 @@ mod tests {
             Err(CamError::EmptyToolpath)
         ));
     }
+
+    #[test]
+    fn disabled_output_layer_sends_area_without_cutting() {
+        let mut doc = Document::new("area_only", 600.0, 400.0);
+        let l0 = doc.ensure_layer_for_pen(0);
+        for l in &mut doc.layers {
+            l.params.is_output = false;
+        }
+        doc.add_entity(l0, rect_path(10.0, 20.0, 100.0, 80.0), None);
+
+        let plan = build_cam_plan(&doc, &CheckConfig::default(), &OptimizeConfig::default(), 120.0, 45.0);
+        assert_eq!(plan.blocking_error_count, 0);
+        assert!(plan.toolpath.segments.is_empty());
+        let bbox = plan.toolpath.work_bbox.expect("area envelope present even with output off");
+        assert!((bbox.min_x - 10.0).abs() < 0.2);
+        assert!((bbox.max_x - 100.0).abs() < 0.2);
+        assert!((bbox.min_y - 20.0).abs() < 0.2);
+        assert!((bbox.max_y - 80.0).abs() < 0.2);
+
+        let compiled = compile_to_phsoft(
+            &plan.toolpath,
+            &doc.layers,
+            WireProfile::PhSoft34,
+            FramingMode::Checksum16Header,
+        )
+        .expect("framing-only job compiles cleanly");
+        assert!(compiled.raw_bytes.windows(2).any(|w| w == [0xE7, 0x03]));
+        assert!(compiled.raw_bytes.windows(2).any(|w| w == [0xE7, 0x07]));
+        assert!(!compiled.raw_bytes.contains(&0xA8));
+        assert!(!compiled.raw_bytes.contains(&0xC6));
+
+        // Mixed output: disabled outer reference expands work_bbox while only enabled layer cuts.
+        let l1 = doc.ensure_layer_for_pen(1);
+        if let Some(l) = doc.layers.iter_mut().find(|l| l.id == l1) {
+            l.params.is_output = true;
+            l.params.work_mode = WorkMode::Cut;
+        }
+        doc.add_entity(
+            l1,
+            bw_cad::Path2D::ellipse(60.0, 60.0, 15.0, 15.0).unwrap(),
+            None,
+        );
+        let mixed_plan =
+            build_cam_plan(&doc, &CheckConfig::default(), &OptimizeConfig::default(), 120.0, 45.0);
+        let mixed_bb = mixed_plan.toolpath.work_bbox.expect("mixed work_bbox present");
+        assert!((mixed_bb.min_x - 10.0).abs() < 0.2);
+        assert!((mixed_bb.max_x - 100.0).abs() < 0.2);
+        assert!(mixed_plan
+            .toolpath
+            .segments
+            .iter()
+            .all(|s| s.layer_id == l1));
+    }
 }

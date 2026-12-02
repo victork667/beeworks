@@ -920,6 +920,7 @@ export function App() {
           <VectorCanvas
             bedWidthMm={snap.bed_width_mm}
             bedHeightMm={snap.bed_height_mm}
+            layers={snap.layers}
             entities={snap.entities}
             selectedIds={selectedIds}
             activeTool={activeTool}

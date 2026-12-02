@@ -165,6 +165,7 @@ export interface RenderEntityDto {
   color_hex: string;
   bbox: BBox2 | null;
   subpaths: RenderSubpathDto[];
+  bezier_subpaths?: SubPath[];
   corner_radii?: [number, number, number, number] | null;
 }
 
@@ -199,6 +200,7 @@ export interface ToolpathProgram {
   segments: ToolpathSegment[];
   rapid_speed_mms: number;
   corner_overhead_s: number;
+  work_bbox?: BBox2 | null;
 }
 
 export interface SimulationStats {
@@ -263,6 +265,7 @@ export interface CompiledSummaryDto {
   max_packet_len: number;
   estimated_total_time_s: number;
   header_preview_hex: string;
+  work_bbox?: BBox2 | null;
 }
 
 export interface SerialPortDto {

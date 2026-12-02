@@ -7,6 +7,7 @@ import type {
   EllipseMode,
   EntityNodesDto,
   GuideLine,
+  Layer,
   Point2,
   RenderEntityDto,
   SelectedNodeRef,
@@ -50,6 +51,7 @@ interface ContextMenuState {
 interface Props {
   bedWidthMm: number;
   bedHeightMm: number;
+  layers: Layer[];
   entities: RenderEntityDto[];
   selectedIds: number[];
   activeTool: ToolKind;
@@ -580,6 +582,64 @@ function drawRoundedRectPathPx(
   ctx.closePath();
 }
 
+function segmentIntersectsAABB(
+  a: Point2,
+  b: Point2,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number
+): boolean {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  let t0 = 0;
+  let t1 = 1;
+  const clip = (p: number, q: number): boolean => {
+    if (Math.abs(p) <= 1e-12) return q >= 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  return (
+    clip(-dx, a.x - minX) &&
+    clip(dx, maxX - a.x) &&
+    clip(-dy, a.y - minY) &&
+    clip(dy, maxY - a.y) &&
+    t0 <= t1
+  );
+}
+
+function entityIntersectsBox(
+  ent: RenderEntityDto,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number
+): boolean {
+  for (const sp of ent.subpaths) {
+    const n = sp.points.length;
+    if (n === 0) continue;
+    if (n === 1) {
+      const p = sp.points[0];
+      if (p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY) return true;
+      continue;
+    }
+    const segCount = sp.closed ? n : n - 1;
+    for (let i = 0; i < segCount; i++) {
+      if (segmentIntersectsAABB(sp.points[i], sp.points[(i + 1) % n], minX, minY, maxX, maxY)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function VectorCanvas(props: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -924,26 +984,78 @@ export function VectorCanvas(props: Props) {
       return p;
     };
 
+    const layerOutputMap = new Map<number, boolean>(
+      props.layers.map((l) => [l.id, l.params.is_output])
+    );
+
     for (const ent of props.entities) {
       if (!ent.visible) continue;
       if (props.activeTool === "shape" && props.entityNodes?.entity_id === ent.id) continue;
       if (drag?.mode === "corner_radius" && drag.entityId === ent.id) continue;
       const isSelected = selSet.has(ent.id);
+      const isOutput = layerOutputMap.get(ent.layer_id) ?? true;
+      ctx.save();
       ctx.strokeStyle = isSelected ? "#FFD038" : ent.color_hex;
       ctx.lineWidth = isSelected ? 2.1 : 1.4;
-
-      for (const sp of ent.subpaths) {
-        if (sp.points.length < 2) continue;
-        ctx.beginPath();
-        const p0 = isSelected ? mapSelectedPoint(sp.points[0]) : sp.points[0];
-        ctx.moveTo(toX(p0.x), toY(p0.y));
-        for (let i = 1; i < sp.points.length; i++) {
-          const pi = isSelected ? mapSelectedPoint(sp.points[i]) : sp.points[i];
-          ctx.lineTo(toX(pi.x), toY(pi.y));
-        }
-        if (sp.closed) ctx.closePath();
-        ctx.stroke();
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      if (!isOutput) {
+        ctx.globalAlpha = isSelected ? 0.55 : 0.32;
+        ctx.setLineDash([6, 4]);
       }
+
+      const bezierSps = ent.bezier_subpaths;
+      if (bezierSps && bezierSps.length > 0) {
+        for (const sp of bezierSps) {
+          const n = sp.nodes.length;
+          if (n < 2) continue;
+          const nodes = isSelected
+            ? sp.nodes.map((node) => ({
+                ...node,
+                pos: mapSelectedPoint(node.pos),
+                handle_in: node.handle_in ? mapSelectedPoint(node.handle_in) : null,
+                handle_out: node.handle_out ? mapSelectedPoint(node.handle_out) : null,
+              }))
+            : sp.nodes;
+          ctx.beginPath();
+          ctx.moveTo(toX(nodes[0].pos.x), toY(nodes[0].pos.y));
+          const segCount = sp.closed ? n : n - 1;
+          for (let i = 0; i < segCount; i++) {
+            const a = nodes[i];
+            const b = nodes[(i + 1) % n];
+            if (a.handle_out || b.handle_in) {
+              const c1 = a.handle_out ?? a.pos;
+              const c2 = b.handle_in ?? b.pos;
+              ctx.bezierCurveTo(
+                toX(c1.x),
+                toY(c1.y),
+                toX(c2.x),
+                toY(c2.y),
+                toX(b.pos.x),
+                toY(b.pos.y)
+              );
+            } else {
+              ctx.lineTo(toX(b.pos.x), toY(b.pos.y));
+            }
+          }
+          if (sp.closed) ctx.closePath();
+          ctx.stroke();
+        }
+      } else {
+        for (const sp of ent.subpaths) {
+          if (sp.points.length < 2) continue;
+          ctx.beginPath();
+          const p0 = isSelected ? mapSelectedPoint(sp.points[0]) : sp.points[0];
+          ctx.moveTo(toX(p0.x), toY(p0.y));
+          for (let i = 1; i < sp.points.length; i++) {
+            const pi = isSelected ? mapSelectedPoint(sp.points[i]) : sp.points[i];
+            ctx.lineTo(toX(pi.x), toY(pi.y));
+          }
+          if (sp.closed) ctx.closePath();
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
     }
 
     // Live interactive corner radius preview at 60 FPS
@@ -1459,6 +1571,29 @@ export function VectorCanvas(props: Props) {
 
     // CAM Overlay
     if (props.camPlan && (props.activeTool === "simulate" || props.simPlaying || props.simProgress < 100)) {
+      const workBb = props.camPlan.toolpath.work_bbox;
+      if (workBb) {
+        const ax = toX(workBb.min_x);
+        const ay = toY(workBb.min_y);
+        const aw = (workBb.max_x - workBb.min_x) * viewport.scale;
+        const ah = (workBb.max_y - workBb.min_y) * viewport.scale;
+        ctx.save();
+        ctx.strokeStyle = "#2DD4BF";
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([7, 4]);
+        ctx.strokeRect(ax, ay, aw, ah);
+        ctx.setLineDash([]);
+        const label = `Área Laser: ${(workBb.max_x - workBb.min_x).toFixed(1)}×${(workBb.max_y - workBb.min_y).toFixed(1)} mm`;
+        ctx.font = "10px 'JetBrains Mono', monospace";
+        const lw = ctx.measureText(label).width + 12;
+        ctx.fillStyle = "rgba(13, 14, 16, 0.92)";
+        ctx.fillRect(ax, ay - 20, lw, 17);
+        ctx.strokeStyle = "#2DD4BF";
+        ctx.strokeRect(ax, ay - 20, lw, 17);
+        ctx.fillStyle = "#2DD4BF";
+        ctx.fillText(label, ax + 6, ay - 8);
+        ctx.restore();
+      }
       const segs = props.camPlan.toolpath.segments;
       const maxIdx = Math.ceil((segs.length * props.simProgress) / 100);
       let headPt: Point2 | null = null;
@@ -1531,9 +1666,30 @@ export function VectorCanvas(props: Props) {
       const wMm = Math.abs(drag.currMm.x - drag.startMm.x);
       const hMm = Math.abs(drag.currMm.y - drag.startMm.y);
       ctx.save();
-      if (drag.mode === "marquee" || drag.mode === "zoom_box") {
-        ctx.strokeStyle = drag.mode === "zoom_box" ? "#F5B800" : "#38BDF8";
-        ctx.fillStyle = "rgba(56, 189, 248, 0.08)";
+      if (drag.mode === "marquee") {
+        const isCrossing = drag.currPx.x < drag.startPx.x;
+        ctx.strokeStyle = isCrossing ? "#2DD4BF" : "#38BDF8";
+        ctx.fillStyle = isCrossing ? "rgba(45, 212, 191, 0.12)" : "rgba(56, 189, 248, 0.10)";
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash(isCrossing ? [5, 4] : []);
+        ctx.fillRect(x0, y0, w, h);
+        ctx.strokeRect(x0, y0, w, h);
+        if (Math.max(w, h) > 18) {
+          ctx.setLineDash([]);
+          const label = isCrossing ? "Cruzamento (tocar)" : "Janela (inteiro)";
+          ctx.font = "10px 'JetBrains Mono', monospace";
+          const lw = ctx.measureText(label).width + 10;
+          const lx = Math.min(x0, sx1);
+          const ly = Math.max(RULER_SIZE + 4, y0 - 20);
+          ctx.fillStyle = "rgba(13, 14, 16, 0.92)";
+          ctx.fillRect(lx, ly, lw, 17);
+          ctx.strokeRect(lx, ly, lw, 17);
+          ctx.fillStyle = isCrossing ? "#2DD4BF" : "#38BDF8";
+          ctx.fillText(label, lx + 5, ly + 12);
+        }
+      } else if (drag.mode === "zoom_box") {
+        ctx.strokeStyle = "#F5B800";
+        ctx.fillStyle = "rgba(245, 184, 0, 0.08)";
         ctx.setLineDash([4, 3]);
         ctx.fillRect(x0, y0, w, h);
         ctx.strokeRect(x0, y0, w, h);
@@ -1645,6 +1801,7 @@ export function VectorCanvas(props: Props) {
     props.entityNodes,
     props.gridStepMm,
     props.guides,
+    props.layers,
     props.selectedIds,
     props.selectedNodeRef,
     props.selectedSegment,
@@ -2501,19 +2658,28 @@ export function VectorCanvas(props: Props) {
       const maxX = Math.max(drag.startMm.x, drag.currMm.x);
       const minY = Math.min(drag.startMm.y, drag.currMm.y);
       const maxY = Math.max(drag.startMm.y, drag.currMm.y);
-      if (maxX - minX > 1 && maxY - minY > 1) {
-        const inside = props.entities
-          .filter(
-            (ent) =>
-              ent.visible &&
-              ent.bbox &&
+      const isCrossing = drag.currMm.x < drag.startMm.x;
+      if (maxX - minX > 1 || maxY - minY > 1) {
+        const matched = props.entities
+          .filter((ent) => {
+            if (!ent.visible || !ent.bbox) return false;
+            if (!isCrossing) {
+              return (
+                ent.bbox.min_x >= minX &&
+                ent.bbox.max_x <= maxX &&
+                ent.bbox.min_y >= minY &&
+                ent.bbox.max_y <= maxY
+              );
+            }
+            const overlapsBox =
               ent.bbox.max_x >= minX &&
               ent.bbox.min_x <= maxX &&
               ent.bbox.max_y >= minY &&
-              ent.bbox.min_y <= maxY
-          )
+              ent.bbox.min_y <= maxY;
+            return overlapsBox && entityIntersectsBox(ent, minX, minY, maxX, maxY);
+          })
           .map((ent) => ent.id);
-        props.onSelectIds(inside);
+        props.onSelectIds(matched);
       }
     } else if (drag.mode === "draw") {
       let x0 = Math.min(drag.startMm.x, drag.currMm.x);

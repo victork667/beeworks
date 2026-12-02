@@ -1,4 +1,4 @@
-use bw_cad::Point2;
+use bw_cad::{BBox2, Point2};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +35,8 @@ pub struct ToolpathProgram {
     pub segments: Vec<ToolpathSegment>,
     pub rapid_speed_mms: f64,
     pub corner_overhead_s: f64,
+    #[serde(default)]
+    pub work_bbox: Option<BBox2>,
 }
 
 impl Default for ToolpathProgram {
@@ -44,6 +46,7 @@ impl Default for ToolpathProgram {
             segments: Vec::new(),
             rapid_speed_mms: 300.0,
             corner_overhead_s: 0.008,
+            work_bbox: None,
         }
     }
 }

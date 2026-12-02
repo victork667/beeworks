@@ -54,6 +54,7 @@ pub struct RenderEntityDto {
     pub color_hex: String,
     pub bbox: Option<BBox2>,
     pub subpaths: Vec<RenderSubpathDto>,
+    pub bezier_subpaths: Vec<SubPath>,
     pub corner_radii: Option<[f64; 4]>,
 }
 
@@ -467,6 +468,7 @@ pub struct CompiledSummaryDto {
     pub max_packet_len: usize,
     pub estimated_total_time_s: f64,
     pub header_preview_hex: String,
+    pub work_bbox: Option<BBox2>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -671,8 +673,8 @@ impl AppState {
                     .find(|l| l.id == e.layer_id)
                     .map(|l| l.color_hex.clone())
                     .unwrap_or_else(|| swatch_for_pen(0).hex.to_string());
-                let flat = e.path.flatten(0.1);
-                let bbox = e.path.bbox(0.1);
+                let flat = e.path.flatten(0.01);
+                let bbox = e.path.bbox(0.01);
                 let subpaths = flat
                     .into_iter()
                     .map(|(points, closed)| RenderSubpathDto { points, closed })
@@ -687,6 +689,7 @@ impl AppState {
                     color_hex,
                     bbox,
                     subpaths,
+                    bezier_subpaths: e.path.subpaths.clone(),
                     corner_radii: e.corner_radii,
                 }
             })
@@ -1490,6 +1493,7 @@ impl AppState {
             max_packet_len,
             estimated_total_time_s: compiled.stats.estimated_total_time_s,
             header_preview_hex,
+            work_bbox: compiled.work_bbox,
         })
     }
 

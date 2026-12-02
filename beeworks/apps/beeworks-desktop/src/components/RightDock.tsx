@@ -256,22 +256,38 @@ export function RightDock({
             </button>
           </div>
 
-          {(camPlan || compiled) && (
-            <div className="stat-grid">
-              <div className="stat-cell">
-                <div className="stat-label">Tempo / Custo</div>
-                <div className="stat-val">
-                  {camPlan ? `${camPlan.stats.estimated_total_time_s.toFixed(1)}s · R$${camPlan.cost.total_cost.toFixed(2)}` : "--"}
+          {(camPlan || compiled) && (() => {
+            const workBb = compiled?.work_bbox ?? camPlan?.toolpath.work_bbox ?? null;
+            const onlyArea = Boolean(camPlan && camPlan.toolpath.segments.length === 0);
+            return (
+              <div className="stat-grid">
+                <div className="stat-cell">
+                  <div className="stat-label">Tempo / Custo</div>
+                  <div className="stat-val">
+                    {onlyArea
+                      ? "Somente Área (0 cortes)"
+                      : camPlan
+                        ? `${camPlan.stats.estimated_total_time_s.toFixed(1)}s · R$${camPlan.cost.total_cost.toFixed(2)}`
+                        : "--"}
+                  </div>
                 </div>
-              </div>
-              <div className="stat-cell">
-                <div className="stat-label">PhSoft34</div>
-                <div className="stat-val">
-                  {compiled ? `${compiled.raw_bytes_len}B (${compiled.packet_count}p)` : "Não compilado"}
+                <div className="stat-cell">
+                  <div className="stat-label">PhSoft34</div>
+                  <div className="stat-val">
+                    {compiled ? `${compiled.raw_bytes_len}B (${compiled.packet_count}p)` : "Não compilado"}
+                  </div>
                 </div>
+                {workBb && (
+                  <div className="stat-cell" style={{ gridColumn: "1 / -1" }}>
+                    <div className="stat-label">Área Laser</div>
+                    <div className="stat-val" style={{ color: "var(--state-valid, #2DD4BF)" }}>
+                      {(workBb.max_x - workBb.min_x).toFixed(1)}×{(workBb.max_y - workBb.min_y).toFixed(1)} mm
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div className="jog-panel">
             <div className="jog-xy" title="Movimento manual bloqueado em modo seguro offline">

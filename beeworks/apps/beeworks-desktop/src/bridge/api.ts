@@ -103,15 +103,6 @@ function makeRectPoints(x: number, y: number, w: number, h: number): Point2[] {
   ];
 }
 
-function makeEllipsePoints(cx: number, cy: number, rx: number, ry: number, steps = 32): Point2[] {
-  const pts: Point2[] = [];
-  for (let i = 0; i < steps; i++) {
-    const a = (i / steps) * Math.PI * 2;
-    pts.push({ x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry });
-  }
-  return pts;
-}
-
 const KAPPA = 0.5522847498307936;
 
 function lerpPt(a: Point2, b: Point2, t: number): Point2 {
@@ -136,7 +127,7 @@ function sampleSubPath(sp: SubPath): RenderSubpathDto {
       const p1 = a.handle_out ?? a.pos;
       const p2 = b.handle_in ?? b.pos;
       const p3 = b.pos;
-      const steps = 16;
+      const steps = 48;
       for (let s = 1; s <= steps; s++) {
         if (sp.closed && i === segCount - 1 && s === steps) continue;
         const t = s / steps;
@@ -149,6 +140,40 @@ function sampleSubPath(sp: SubPath): RenderSubpathDto {
     }
   }
   return { points: pts, closed: sp.closed };
+}
+
+function buildEllipseSubPath(cx: number, cy: number, rx: number, ry: number): SubPath {
+  const kx = rx * KAPPA;
+  const ky = ry * KAPPA;
+  return {
+    closed: true,
+    nodes: [
+      {
+        pos: { x: cx + rx, y: cy },
+        handle_in: { x: cx + rx, y: cy - ky },
+        handle_out: { x: cx + rx, y: cy + ky },
+        node_type: "Symmetrical",
+      },
+      {
+        pos: { x: cx, y: cy + ry },
+        handle_in: { x: cx + kx, y: cy + ry },
+        handle_out: { x: cx - kx, y: cy + ry },
+        node_type: "Symmetrical",
+      },
+      {
+        pos: { x: cx - rx, y: cy },
+        handle_in: { x: cx - rx, y: cy + ky },
+        handle_out: { x: cx - rx, y: cy - ky },
+        node_type: "Symmetrical",
+      },
+      {
+        pos: { x: cx, y: cy - ry },
+        handle_in: { x: cx - kx, y: cy - ry },
+        handle_out: { x: cx + kx, y: cy - ry },
+        node_type: "Symmetrical",
+      },
+    ],
+  };
 }
 
 function buildRoundedRectSubPath(
@@ -258,7 +283,8 @@ class LocalFallbackStore {
     const l1 = makeDefaultLayer(1);
     const bp1 = [buildRoundedRectSubPath(500, 350, 300, 200, [8, 8, 8, 8])];
     const e1 = sampleSubPath(bp1[0]).points;
-    const e2 = makeEllipsePoints(565, 450, 26, 26);
+    const bp2 = [buildEllipseSubPath(565, 450, 26, 26)];
+    const e2 = sampleSubPath(bp2[0]).points;
     const bp3 = [buildRoundedRectSubPath(620, 405, 140, 90, [4, 4, 4, 4])];
     const e3 = sampleSubPath(bp3[0]).points;
     this.tabs.push({
@@ -268,6 +294,7 @@ class LocalFallbackStore {
       redoStack: [],
       bezierPaths: {
         1: bp1,
+        2: bp2,
         3: bp3,
       },
       snap: {
@@ -289,6 +316,7 @@ class LocalFallbackStore {
             color_hex: l0.color_hex,
             bbox: computeBBox(e1),
             subpaths: [{ points: e1, closed: true }],
+            bezier_subpaths: this.clone(bp1),
             corner_radii: [8, 8, 8, 8],
           },
           {
@@ -301,6 +329,7 @@ class LocalFallbackStore {
             color_hex: l0.color_hex,
             bbox: computeBBox(e2),
             subpaths: [{ points: e2, closed: true }],
+            bezier_subpaths: this.clone(bp2),
             corner_radii: null,
           },
           {
@@ -313,6 +342,7 @@ class LocalFallbackStore {
             color_hex: l1.color_hex,
             bbox: computeBBox(e3),
             subpaths: [{ points: e3, closed: true }],
+            bezier_subpaths: this.clone(bp3),
             corner_radii: [4, 4, 4, 4],
           },
         ],
@@ -336,6 +366,11 @@ class LocalFallbackStore {
   private buildSnapshot(): WorkspaceSnapshot {
     const tab = this.active();
     const out = this.clone(tab.snap);
+    for (const ent of out.entities) {
+      if (tab.bezierPaths[ent.id]) {
+        ent.bezier_subpaths = this.clone(tab.bezierPaths[ent.id]);
+      }
+    }
     out.tabs = this.tabs.map((t) => ({
       id: t.id,
       name: t.snap.doc_name,
@@ -384,6 +419,7 @@ class LocalFallbackStore {
 
   private syncEntityFromBezier(ent: RenderEntityDto, subpaths: SubPath[]) {
     ent.subpaths = subpaths.map(sampleSubPath);
+    ent.bezier_subpaths = this.clone(subpaths);
     ent.bbox = computeBBox(ent.subpaths.flatMap((s) => s.points));
   }
 
@@ -473,6 +509,7 @@ class LocalFallbackStore {
       color_hex: layer.color_hex,
       bbox,
       subpaths: renderSubpaths,
+      bezier_subpaths: initialSubpaths ? this.clone(initialSubpaths) : undefined,
       corner_radii: cornerRadii,
     });
     if (initialSubpaths) {
@@ -1006,6 +1043,10 @@ class LocalFallbackStore {
         }
       }
     }
+    const visiblePts = tab.snap.entities
+      .filter((e) => e.visible)
+      .flatMap((e) => e.subpaths.flatMap((s) => s.points));
+    const work_bbox = computeBBox(visiblePts);
     const timeS = totalCut / 25 + totalRapid / 300;
     const plan: CamPlan = {
       issues: [],
@@ -1015,6 +1056,7 @@ class LocalFallbackStore {
         segments,
         rapid_speed_mms: 300,
         corner_overhead_s: 0.008,
+        work_bbox,
       },
       stats: {
         total_cut_mm: totalCut,
@@ -1090,17 +1132,20 @@ export const beeworksApi = {
     ry: number;
     pen_index: number;
     name?: string;
-  }): Promise<WorkspaceSnapshot> =>
-    isTauriRuntime()
-      ? invoke("add_ellipse", { req })
-      : Promise.resolve(
-          fallback.addEntity(
-            makeEllipsePoints(req.cx, req.cy, req.rx, req.ry),
-            true,
-            req.pen_index,
-            req.name ?? "Elipse"
-          )
-        ),
+  }): Promise<WorkspaceSnapshot> => {
+    if (isTauriRuntime()) return invoke("add_ellipse", { req });
+    const sp = buildEllipseSubPath(req.cx, req.cy, req.rx, req.ry);
+    return Promise.resolve(
+      fallback.addEntity(
+        sampleSubPath(sp).points,
+        true,
+        req.pen_index,
+        req.name ?? "Elipse",
+        null,
+        [sp]
+      )
+    );
+  },
 
   addPolygon: (req: {
     cx: number;
@@ -1296,17 +1341,23 @@ export const beeworksApi = {
       ? invoke("auto_fix_geometry")
       : Promise.resolve([0, fallback.getWorkspace()]),
 
-  compileCurrentJob: (): Promise<CompiledSummaryDto> =>
-    isTauriRuntime()
-      ? invoke("compile_current_job")
-      : Promise.resolve({
-          profile: "PhSoft34",
-          raw_bytes_len: 512,
-          packet_count: 1,
-          max_packet_len: 514,
-          estimated_total_time_s: 12.5,
-          header_preview_hex: "C0 01 C6 00",
-        }),
+  compileCurrentJob: (): Promise<CompiledSummaryDto> => {
+    if (isTauriRuntime()) return invoke("compile_current_job");
+    const ws = fallback.getWorkspace();
+    const work_bbox =
+      ws.cam_plan?.toolpath.work_bbox ??
+      computeBBox(ws.entities.filter((e) => e.visible).flatMap((e) => e.subpaths.flatMap((s) => s.points)));
+    const hasCut = (ws.cam_plan?.toolpath.segments.length ?? 0) > 0;
+    return Promise.resolve({
+      profile: "PhSoft34",
+      raw_bytes_len: hasCut ? 512 : 42,
+      packet_count: 1,
+      max_packet_len: hasCut ? 514 : 44,
+      estimated_total_time_s: ws.cam_plan?.stats.estimated_total_time_s ?? 0,
+      header_preview_hex: hasCut ? "C0 01 E7 03" : "C0 01 E7 03",
+      work_bbox,
+    });
+  },
 
   scanSerialPorts: (): Promise<SerialPortDto[]> =>
     isTauriRuntime() ? invoke("scan_serial_ports") : Promise.resolve([]),

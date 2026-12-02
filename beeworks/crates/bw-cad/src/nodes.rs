@@ -368,7 +368,7 @@ pub fn create_star_or_polygon(
     Path2D::polyline(&pts, true)
 }
 
-/// Creates a full ellipse, closed pie sector, or open arc between `start_deg` and `end_deg`.
+/// Creates a full ellipse, closed pie sector, or open arc between `start_deg` and `end_deg` using exact cubic Bézier arcs.
 pub fn create_ellipse_mode(
     cx: f64,
     cy: f64,
@@ -383,20 +383,52 @@ pub fn create_ellipse_mode(
             "ellipse radii must be positive".into(),
         ));
     }
+    if !start_deg.is_finite() || !end_deg.is_finite() {
+        return Err(CadError::InvalidGeometry(
+            "ellipse angles must be finite".into(),
+        ));
+    }
     if mode == EllipseMode::Full {
         return Path2D::ellipse(cx, cy, rx, ry);
     }
-    let steps = 48usize;
+    let mut sweep = (end_deg - start_deg).to_radians();
+    if sweep.abs() < 1e-6 {
+        sweep = TAU;
+    }
     let s = start_deg.to_radians();
-    let e = end_deg.to_radians();
-    let mut nodes = Vec::with_capacity(steps + 2);
-    for i in 0..=steps {
-        let t = (i as f64) / (steps as f64);
-        let a = s + (e - s) * t;
-        nodes.push(BezierNode::corner(Point2::new(
-            cx + rx * a.cos(),
-            cy + ry * a.sin(),
-        )));
+    let seg_count = ((sweep.abs() / std::f64::consts::FRAC_PI_2).ceil() as usize).clamp(1, 16);
+    let d_ang = sweep / (seg_count as f64);
+    let alpha = (4.0 / 3.0) * (d_ang / 4.0).tan();
+
+    let mut nodes: Vec<BezierNode> = Vec::with_capacity(seg_count + 2);
+    for i in 0..=seg_count {
+        let a = s + d_ang * (i as f64);
+        let cos_a = a.cos();
+        let sin_a = a.sin();
+        let pos = Point2::new(cx + rx * cos_a, cy + ry * sin_a);
+        let tx = -rx * sin_a;
+        let ty = ry * cos_a;
+        let handle_in = if i > 0 {
+            Some(Point2::new(pos.x - alpha * tx, pos.y - alpha * ty))
+        } else {
+            None
+        };
+        let handle_out = if i < seg_count {
+            Some(Point2::new(pos.x + alpha * tx, pos.y + alpha * ty))
+        } else {
+            None
+        };
+        let node_type = if i == 0 || i == seg_count {
+            NodeType::Cusp
+        } else {
+            NodeType::Smooth
+        };
+        nodes.push(BezierNode {
+            pos,
+            handle_in,
+            handle_out,
+            node_type,
+        });
     }
     let closed = mode == EllipseMode::Pie;
     if closed {

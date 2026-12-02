@@ -302,4 +302,32 @@ mod tests {
         assert_eq!(rect.subpaths[0].nodes.len(), 5);
         assert!(rect.subpaths[0].nodes[1].pos.y < -10.0);
     }
+
+    #[test]
+    fn curves_flatten_smoothly_for_laser_cutting() {
+        let circle = Path2D::ellipse(100.0, 100.0, 50.0, 50.0).expect("valid circle");
+        assert_eq!(circle.subpaths[0].nodes.len(), 4);
+        let flat = circle.flatten(0.01);
+        assert!(flat[0].0.len() >= 120);
+        for pt in &flat[0].0 {
+            let radial_err = ((pt.x - 100.0).hypot(pt.y - 100.0) - 50.0).abs();
+            assert!(radial_err < 0.05, "radial deviation too large: {radial_err}");
+        }
+
+        let arc = create_ellipse_mode(0.0, 0.0, 40.0, 40.0, 0.0, 270.0, EllipseMode::Arc)
+            .expect("valid cubic arc");
+        assert_eq!(arc.subpaths[0].nodes.len(), 4);
+        assert!(!arc.subpaths[0].closed);
+        assert!(arc.subpaths[0].nodes[0].handle_out.is_some());
+        let arc_flat = arc.flatten(0.01);
+        assert!(arc_flat[0].0.len() >= 90);
+
+        let pie = create_ellipse_mode(0.0, 0.0, 30.0, 20.0, 0.0, 90.0, EllipseMode::Pie)
+            .expect("valid cubic pie");
+        assert!(pie.subpaths[0].closed);
+        assert_eq!(pie.subpaths[0].nodes.len(), 3);
+        assert!(pie.subpaths[0].nodes[0].handle_out.is_some());
+
+        assert!(create_ellipse_mode(0.0, 0.0, 0.0, 20.0, 0.0, 90.0, EllipseMode::Arc).is_err());
+    }
 }

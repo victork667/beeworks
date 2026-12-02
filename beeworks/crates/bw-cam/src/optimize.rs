@@ -33,7 +33,7 @@ pub struct OptimizeConfig {
 impl Default for OptimizeConfig {
     fn default() -> Self {
         Self {
-            flatten_tolerance_mm: 0.05,
+            flatten_tolerance_mm: 0.01,
             inside_first: true,
             algorithm: SortAlgorithm::TwoOpt,
             auto_start_point: true,
@@ -553,8 +553,18 @@ pub fn generate_toolpath(doc: &Document, cfg: &OptimizeConfig) -> ToolpathProgra
         by_layer.entry(item.layer_order).or_default().push(item);
     }
 
+    let visible_ids: Vec<u64> = doc
+        .entities
+        .iter()
+        .filter(|e| e.visible)
+        .map(|e| e.id)
+        .chain(doc.rasters.iter().map(|r| r.id))
+        .collect();
+    let work_bbox = doc.selection_bbox(&visible_ids);
+
     let mut program = ToolpathProgram {
         name: doc.name.clone(),
+        work_bbox,
         ..Default::default()
     };
     let mut cur_pos = cfg.start_origin;
