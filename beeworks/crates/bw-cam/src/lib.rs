@@ -13,8 +13,8 @@ pub use lead::{
     generate_lead_in, generate_lead_out, signed_polygon_area, LeadConfig, LeadType,
 };
 pub use optimize::{
-    auto_start_point, generate_engrave_scanlines, generate_toolpath, point_in_polygon,
-    rotate_contour_start, OptimizeConfig, SortAlgorithm,
+    auto_start_point, compute_job_origin, generate_engrave_scanlines, generate_toolpath,
+    point_in_polygon, rotate_contour_start, JobOriginMode, OptimizeConfig, SortAlgorithm,
 };
 pub use toolpath::{
     estimate_job_cost, simulate_toolpath, CostEstimate, MoveKind, SimulationStats, ToolpathProgram,
@@ -552,5 +552,56 @@ mod tests {
             "expected > 25% savings, got {}",
             plan_two_opt.stats.two_opt_savings_pct
         );
+    }
+
+    #[test]
+    fn job_origin_top_left_relativizes_toolpath_and_phsoft34() {
+        let mut doc = Document::new("origin_rel", 600.0, 400.0);
+        let cut_layer = doc.ensure_layer_for_pen(0);
+        doc.add_entity(cut_layer, rect_path(100.0, 50.0, 200.0, 120.0), None);
+
+        let plan = build_cam_plan(
+            &doc,
+            &CheckConfig::default(),
+            &OptimizeConfig::default(),
+            100.0,
+            40.0,
+        );
+        let orig = plan.toolpath.job_origin.expect("job_origin must be set");
+        assert!((orig.x - 100.0).abs() < 1e-6);
+        assert!((orig.y - 50.0).abs() < 1e-6);
+        let first = &plan.toolpath.segments[0];
+        assert!((first.start.x - 100.0).abs() < 1e-6);
+        assert!((first.start.y - 50.0).abs() < 1e-6);
+
+        let compiled = compile_to_phsoft(
+            &plan.toolpath,
+            &doc.layers,
+            WireProfile::PhSoft34,
+            FramingMode::RawStream,
+        )
+        .unwrap();
+        // Relativized bbox min is (0, 0) um -> 0xE7 0x03 + 5 zero bytes + 5 zero bytes
+        let idx_min = compiled.raw_bytes.windows(2).position(|w| w == [0xE7, 0x03]).unwrap();
+        assert_eq!(&compiled.raw_bytes[idx_min + 2..idx_min + 12], &[0u8; 10]);
+        let idx_max = compiled.raw_bytes.windows(2).position(|w| w == [0xE7, 0x07]).unwrap();
+        let max_x_um = bw_protocol::decode_i32_um([
+            compiled.raw_bytes[idx_max + 2],
+            compiled.raw_bytes[idx_max + 3],
+            compiled.raw_bytes[idx_max + 4],
+            compiled.raw_bytes[idx_max + 5],
+            compiled.raw_bytes[idx_max + 6],
+        ])
+        .unwrap();
+        let max_y_um = bw_protocol::decode_i32_um([
+            compiled.raw_bytes[idx_max + 7],
+            compiled.raw_bytes[idx_max + 8],
+            compiled.raw_bytes[idx_max + 9],
+            compiled.raw_bytes[idx_max + 10],
+            compiled.raw_bytes[idx_max + 11],
+        ])
+        .unwrap();
+        assert_eq!(max_x_um, 100_000);
+        assert_eq!(max_y_um, 70_000);
     }
 }

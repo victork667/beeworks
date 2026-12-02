@@ -9,7 +9,9 @@ import type {
   DitherAlgorithm,
   GuardedMachineActionReq,
   HardwareProbeDto,
+  JobOriginMode,
   Layer,
+  MachineConnectReq,
   MachineStatusDto,
   RenderEntityDto,
   RenderRasterDto,
@@ -27,6 +29,11 @@ interface Props {
   ports: SerialPortDto[];
   probe: HardwareProbeDto | null;
   machineStatus?: MachineStatusDto;
+  originMode?: JobOriginMode;
+  onChangeOriginMode?: (mode: JobOriginMode) => void;
+  onConnectSafe?: (req: MachineConnectReq) => void;
+  onDisconnectSafe?: () => void;
+  onSaveRdQuick?: () => void;
   onExecuteGuarded?: (req: GuardedMachineActionReq) => void;
   onSelectLayer: (id: number) => void;
   onSelectIds: (ids: number[]) => void;
@@ -72,6 +79,11 @@ export function RightDock({
   ports,
   probe,
   machineStatus,
+  originMode = "top_left_of_job",
+  onChangeOriginMode,
+  onConnectSafe,
+  onDisconnectSafe,
+  onSaveRdQuick,
   onExecuteGuarded,
   onSelectLayer,
   onSelectIds,
@@ -103,6 +115,8 @@ export function RightDock({
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameText, setRenameText] = useState("");
   const [distToBed, setDistToBed] = useState(false);
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const [jogStepMm, setJogStepMm] = useState(10);
   const activeLayer = layers.find((l) => l.id === selectedLayerId) ?? layers[0];
   const issueCount = camPlan?.issues.length ?? 0;
   const selSet = new Set(selectedIds);
@@ -657,75 +671,152 @@ export function RightDock({
           <div className="dock-watermark" style={{ bottom: 6, right: 8 }}>
             <IconHoneycombCluster size={38} />
           </div>
-          <div className="machine-conn-row">
-            <button type="button" className="btn-secondary" onClick={onScanPorts}>
-              Buscar USB
-            </button>
-            <select
-              className="compact-select mono"
-              value={connTarget}
-              onChange={(e) => setConnTarget(e.target.value)}
-            >
-              <option value="COM5">USB: COM5 (FTDI)</option>
-              {ports
-                .filter((p) => p.port_name !== "COM5")
-                .map((p) => (
-                  <option key={p.port_name} value={p.port_name}>
-                    {p.port_name} {p.is_ftdi ? "(FTDI)" : ""}
-                  </option>
-                ))}
-              <option value="udp:192.168.1.100">UDP: 192.168.1.100</option>
-            </select>
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{ padding: 0 }}
-              onClick={onOpenMachineModal}
-              title="Telemetria, Parâmetros CAM e Calibração"
-            >
-              ...
-            </button>
-          </div>
+          {(() => {
+            const isOnline = Boolean(machineStatus && machineStatus.state !== "disconnected");
+            const isPaused = machineStatus?.work_state?.toLowerCase().includes("pausad");
+            const isSim = connTarget === "sim:offline";
+            const connectReq = (): MachineConnectReq =>
+              isSim
+                ? { mode: "usb", usb_port: "COM5", timeout_ms: 200, simulate_offline: true }
+                : connTarget.startsWith("udp:")
+                  ? { mode: "udp", udp_ip: connTarget.slice(4), timeout_ms: 500, simulate_offline: false }
+                  : { mode: "usb", usb_port: connTarget, timeout_ms: 500, simulate_offline: false };
 
-          <div className="machine-btn-grid">
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => {
-                if (connTarget.startsWith("udp:")) {
-                  onProbeHardware("udp", connTarget.slice(4));
-                } else {
-                  onProbeHardware("usb", connTarget);
+            const confirmAndRun = (label: string, req: GuardedMachineActionReq) => {
+              if (!onExecuteGuarded) return;
+              if (!isOnline) {
+                if (onConnectSafe && window.confirm("Controladora offline. Deseja conectar agora antes de executar?")) {
+                  onConnectSafe(connectReq());
                 }
-              }}
-            >
-              Ler Telemetria
-            </button>
-            <button type="button" className="btn-secondary" onClick={onOpenMachineModal}>
-              Parâmetros / Calib.
-            </button>
-          </div>
+                return;
+              }
+              if (window.confirm(`Confirmar ação física na controladora: ${label}?`)) {
+                onExecuteGuarded({ ...req, confirmed_by_operator: true });
+              }
+            };
 
-          <div className="machine-btn-grid">
-            <button type="button" className="btn-primary" onClick={onRunCam}>
-              Simular CAM
-            </button>
-            <button type="button" className="btn-secondary" onClick={onCompilePhSoft}>
-              Compilar PhSoft34
-            </button>
-          </div>
-
-          <div className="machine-btn-grid3">
-            {(() => {
-              const isOnline = Boolean(machineStatus && machineStatus.state !== "disconnected");
-              const confirmAndRun = (label: string, req: GuardedMachineActionReq) => {
-                if (!onExecuteGuarded || !isOnline) return;
-                if (window.confirm(`Confirmar ação física na controladora: ${label}?`)) {
-                  onExecuteGuarded({ ...req, confirmed_by_operator: true });
+            const triggerDownload = (andStart = false) => {
+              setDownloadMenuOpen(false);
+              if (!onExecuteGuarded) return;
+              if (!isOnline) {
+                if (onConnectSafe) {
+                  onConnectSafe(connectReq());
                 }
-              };
-              return (
-                <>
+                return;
+              }
+              const defaultName = "JOB_BW.RD";
+              const name = window.prompt("Nome do arquivo na memória da máquina (máx. 32 caracteres):", defaultName);
+              if (!name || !name.trim()) return;
+              onExecuteGuarded({
+                action: "download",
+                doc_name: name.trim().slice(0, 32),
+                confirmed_by_operator: true,
+              });
+              if (andStart && window.confirm(`Download iniciado para '${name.trim()}'. Iniciar corte agora?`)) {
+                onExecuteGuarded({ action: "start", doc_name: name.trim().slice(0, 32), confirmed_by_operator: true });
+              }
+            };
+
+            return (
+              <>
+                <div className="machine-conn-row">
+                  <button type="button" className="btn-secondary" onClick={onScanPorts} title="Buscar portas USB FTDI">
+                    Buscar USB
+                  </button>
+                  <select
+                    className="compact-select mono"
+                    value={connTarget}
+                    onChange={(e) => setConnTarget(e.target.value)}
+                  >
+                    <option value="COM5">USB: COM5 (FTDI)</option>
+                    {ports
+                      .filter((p) => p.port_name !== "COM5")
+                      .map((p) => (
+                        <option key={p.port_name} value={p.port_name}>
+                          {p.port_name} {p.is_ftdi ? "(FTDI)" : ""}
+                        </option>
+                      ))}
+                    <option value="udp:192.168.1.100">UDP: 192.168.1.100</option>
+                    <option value="sim:offline">Simulador Offline (968869)</option>
+                  </select>
+                  <button
+                    type="button"
+                    className={`btn-secondary ${isOnline ? "active" : ""}`}
+                    style={{ padding: "0 6px" }}
+                    onClick={() => {
+                      if (isOnline && onDisconnectSafe) {
+                        onDisconnectSafe();
+                      } else if (onConnectSafe) {
+                        onConnectSafe(connectReq());
+                      } else if (!isSim) {
+                        if (connTarget.startsWith("udp:")) onProbeHardware("udp", connTarget.slice(4));
+                        else onProbeHardware("usb", connTarget);
+                      }
+                    }}
+                    title={isOnline ? "Desconectar sessão segura" : "Conectar em modo somente leitura"}
+                  >
+                    {isOnline ? "Off" : "On"}
+                  </button>
+                </div>
+
+                {/* Linha principal estilo LaserSoft: Parâmetros + Split-Button Download */}
+                <div className="machine-btn-grid">
+                  <button type="button" className="btn-secondary" onClick={onOpenMachineModal}>
+                    Parâmetros
+                  </button>
+                  <div className="split-btn-wrap">
+                    <button
+                      type="button"
+                      className="btn-primary split-btn-main"
+                      onClick={() => triggerDownload(false)}
+                      title="Compilar PhSoft34 (origem canto sup. esq.) e enviar para a máquina"
+                    >
+                      ⬇ Download
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary split-btn-arrow"
+                      onClick={() => setDownloadMenuOpen((v) => !v)}
+                      title="Opções de Download e Exportação .RD"
+                    >
+                      ▾
+                    </button>
+                    {downloadMenuOpen && (
+                      <div className="split-btn-menu">
+                        <button type="button" className="menu-item" onClick={() => triggerDownload(false)}>
+                          Enviar para Controladora (COM5/UDP)
+                        </button>
+                        <button type="button" className="menu-item" onClick={() => triggerDownload(true)}>
+                          Enviar e Iniciar Corte
+                        </button>
+                        <button
+                          type="button"
+                          className="menu-item"
+                          onClick={() => {
+                            setDownloadMenuOpen(false);
+                            if (onSaveRdQuick) onSaveRdQuick();
+                            else onCompilePhSoft();
+                          }}
+                        >
+                          Salvar Arquivo de Máquina (.RD)
+                        </button>
+                        <button
+                          type="button"
+                          className="menu-item"
+                          onClick={() => {
+                            setDownloadMenuOpen(false);
+                            onOpenMachineModal();
+                          }}
+                        >
+                          Memória Interna &amp; Telemetria...
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Execução: Iniciar | Pausar/Continuar | Parar */}
+                <div className="machine-btn-grid3">
                   <button
                     type="button"
                     className="btn-secondary"
@@ -738,14 +829,61 @@ export function RightDock({
                   <button
                     type="button"
                     className="btn-secondary"
+                    disabled={!isOnline}
+                    onClick={() => confirmAndRun(isPaused ? "Continuar Trabalho" : "Pausar Trabalho", { action: "pause", confirmed_by_operator: true })}
+                  >
+                    {isPaused ? "Continuar" : "Pausar"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={onSafeStop}
+                    title="Parada imediata (sem bloqueio)"
+                    style={{ borderColor: "#F59E0B", color: "#F59E0B" }}
+                  >
+                    Parar
+                  </button>
+                </div>
+
+                {/* Enquadramento & Pulso: Run Box | Clip Box | Luz/Pulso */}
+                <div className="machine-btn-grid3">
+                  <button
+                    type="button"
+                    className="btn-secondary"
                     onClick={() => {
                       onFitBed();
                       if (isOnline && onExecuteGuarded && window.confirm("Executar RunBox (enquadramento físico) na máquina?")) {
                         onExecuteGuarded({ action: "run_box", confirmed_by_operator: true });
                       }
                     }}
+                    title="Enquadrar na tela e (se conectada) executar Run Box na máquina"
                   >
-                    Enquadrar
+                    Run Box
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={!isOnline}
+                    onClick={() => confirmAndRun("Executar Clip Box", { action: "clip_box", confirmed_by_operator: true })}
+                    title="Recortar contorno da área de trabalho"
+                  >
+                    Clip Box
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={!isOnline}
+                    onClick={() => confirmAndRun("Disparar Pulso Teste (15% / 80ms)", { action: "pulse", confirmed_by_operator: true })}
+                    title="Pulso momentâneo para alinhamento óptico"
+                  >
+                    Luz / Pulso
+                  </button>
+                </div>
+
+                {/* Origem de Corte + Simulador / Defeitos */}
+                <div className="machine-btn-grid">
+                  <button type="button" className="btn-secondary" onClick={onRunCam}>
+                    Simular CAM
                   </button>
                   <button
                     type="button"
@@ -758,80 +896,106 @@ export function RightDock({
                   >
                     Defeitos ({issueCount})
                   </button>
-                </>
-              );
-            })()}
-          </div>
+                </div>
 
-          {(camPlan || compiled) && (() => {
-            const workBb = compiled?.work_bbox ?? camPlan?.toolpath.work_bbox ?? null;
-            const onlyArea = Boolean(camPlan && camPlan.toolpath.segments.length === 0);
-            return (
-              <div className="stat-grid">
-                <div className="stat-cell">
-                  <div className="stat-label">Tempo / Custo</div>
-                  <div className="stat-val">
-                    {onlyArea
-                      ? "Somente Área (0 cortes)"
-                      : camPlan
-                        ? `${camPlan.stats.estimated_total_time_s.toFixed(1)}s · R$${camPlan.cost.total_cost.toFixed(2)}`
-                        : "--"}
-                  </div>
-                </div>
-                <div className="stat-cell">
-                  <div className="stat-label">PhSoft34</div>
-                  <div className="stat-val">
-                    {compiled ? `${compiled.raw_bytes_len}B (${compiled.packet_count}p)` : "Não compilado"}
-                  </div>
-                </div>
-                {workBb && (
-                  <div className="stat-cell" style={{ gridColumn: "1 / -1" }}>
-                    <div className="stat-label">Área Laser</div>
-                    <div className="stat-val" style={{ color: "var(--state-valid, #2DD4BF)" }}>
-                      {(workBb.max_x - workBb.min_x).toFixed(1)}×{(workBb.max_y - workBb.min_y).toFixed(1)} mm
-                    </div>
+                {onChangeOriginMode && (
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 10 }}>
+                    <span style={{ color: "var(--ink-muted)" }}>Origem Corte:</span>
+                    <select
+                      className="compact-select mono"
+                      style={{ height: 22, flex: 1, fontSize: 10 }}
+                      value={originMode}
+                      onChange={(e) => onChangeOriginMode(e.target.value as JobOriginMode)}
+                      title="Ponto zero relativo enviado no Download para a máquina"
+                    >
+                      <option value="top_left_of_job">Sup. Esq. Objeto (Padrão)</option>
+                      <option value="top_right_of_job">Sup. Dir. Objeto</option>
+                      <option value="center_of_job">Centro Objeto</option>
+                      <option value="bottom_left_of_job">Inf. Esq. Objeto</option>
+                      <option value="bottom_right_of_job">Inf. Dir. Objeto</option>
+                      <option value="absolute_bed">Absoluto Mesa (0,0)</option>
+                    </select>
                   </div>
                 )}
-              </div>
+
+                {(camPlan || compiled) && (() => {
+                  const workBb = compiled?.work_bbox ?? camPlan?.toolpath.work_bbox ?? null;
+                  const onlyArea = Boolean(camPlan && camPlan.toolpath.segments.length === 0);
+                  return (
+                    <div className="stat-grid">
+                      <div className="stat-cell">
+                        <div className="stat-label">Tempo / Custo</div>
+                        <div className="stat-val">
+                          {onlyArea
+                            ? "Somente Área (0 cortes)"
+                            : camPlan
+                              ? `${camPlan.stats.estimated_total_time_s.toFixed(1)}s · R$${camPlan.cost.total_cost.toFixed(2)}`
+                              : "--"}
+                        </div>
+                      </div>
+                      <div className="stat-cell">
+                        <div className="stat-label">PhSoft34</div>
+                        <div className="stat-val">
+                          {compiled ? `${compiled.raw_bytes_len}B (${compiled.packet_count}p)` : "Não compilado"}
+                        </div>
+                      </div>
+                      {workBb && (
+                        <div className="stat-cell" style={{ gridColumn: "1 / -1" }}>
+                          <div className="stat-label">Área Laser</div>
+                          <div className="stat-val" style={{ color: "var(--state-valid, #2DD4BF)" }}>
+                            {(workBb.max_x - workBb.min_x).toFixed(1)}×{(workBb.max_y - workBb.min_y).toFixed(1)} mm
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 10 }}>
+                  <span style={{ color: "var(--ink-muted)" }}>Passo Jog:</span>
+                  <div style={{ display: "flex", gap: 3 }}>
+                    {[1, 5, 10, 50].map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        className={`btn-secondary mono ${jogStepMm === s ? "active" : ""}`}
+                        style={{ height: 20, padding: "0 6px", fontSize: 10 }}
+                        onClick={() => setJogStepMm(s)}
+                      >
+                        {s}mm
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="jog-panel">
+                  <div
+                    className="jog-xy"
+                    title={isOnline ? `Jog ${jogStepMm}mm com confirmação` : "Conecte a controladora para mover"}
+                  >
+                    <div />
+                    <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => confirmAndRun(`Eixo Y +${jogStepMm}mm`, { action: "jog", axis: "Y", delta_mm: jogStepMm, confirmed_by_operator: true })}>Y+</button>
+                    <div />
+                    <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => confirmAndRun(`Eixo X -${jogStepMm}mm`, { action: "jog", axis: "X", delta_mm: -jogStepMm, confirmed_by_operator: true })}>X-</button>
+                    <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => confirmAndRun("Ir para Origem (Datum)", { action: "datum", confirmed_by_operator: true })}>Origem</button>
+                    <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => confirmAndRun(`Eixo X +${jogStepMm}mm`, { action: "jog", axis: "X", delta_mm: jogStepMm, confirmed_by_operator: true })}>X+</button>
+                    <div />
+                    <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => confirmAndRun(`Eixo Y -${jogStepMm}mm`, { action: "jog", axis: "Y", delta_mm: -jogStepMm, confirmed_by_operator: true })}>Y-</button>
+                    <div />
+                  </div>
+                  <div className="jog-z" title={isOnline ? "Datum com confirmação" : "Eixo Z indisponível offline"}>
+                    <button type="button" className="jog-btn" disabled>Z+</button>
+                    <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => confirmAndRun("Executar Datum (X=0, Y=0)", { action: "datum", confirmed_by_operator: true })}>Datum</button>
+                    <button type="button" className="jog-btn" disabled>Z-</button>
+                  </div>
+                </div>
+
+                <button type="button" className="safety-strip" onClick={onSafeStop}>
+                  Parada de Segurança (Esc)
+                </button>
+              </>
             );
           })()}
-
-          {(() => {
-            const isOnline = Boolean(machineStatus && machineStatus.state !== "disconnected");
-            const jogAsk = (label: string, req: GuardedMachineActionReq) => {
-              if (!isOnline || !onExecuteGuarded) return;
-              if (window.confirm(`Confirmar movimento físico: ${label}?`)) {
-                onExecuteGuarded({ ...req, confirmed_by_operator: true });
-              }
-            };
-            return (
-              <div className="jog-panel">
-                <div
-                  className="jog-xy"
-                  title={isOnline ? "Jog com confirmação de segurança" : "Movimento manual bloqueado em modo seguro offline"}
-                >
-                  <div />
-                  <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => jogAsk("Eixo Y +10mm", { action: "jog", axis: "Y", delta_mm: 10, confirmed_by_operator: true })}>Y+</button>
-                  <div />
-                  <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => jogAsk("Eixo X -10mm", { action: "jog", axis: "X", delta_mm: -10, confirmed_by_operator: true })}>X-</button>
-                  <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => jogAsk("Ir para Origem (Datum)", { action: "datum", confirmed_by_operator: true })}>Origem</button>
-                  <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => jogAsk("Eixo X +10mm", { action: "jog", axis: "X", delta_mm: 10, confirmed_by_operator: true })}>X+</button>
-                  <div />
-                  <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => jogAsk("Eixo Y -10mm", { action: "jog", axis: "Y", delta_mm: -10, confirmed_by_operator: true })}>Y-</button>
-                  <div />
-                </div>
-                <div className="jog-z" title={isOnline ? "Datum com confirmação de segurança" : "Eixo Z bloqueado em modo seguro offline"}>
-                  <button type="button" className="jog-btn" disabled>Z+</button>
-                  <button type="button" className="jog-btn" disabled={!isOnline} onClick={() => jogAsk("Executar Datum (X=0, Y=0)", { action: "datum", confirmed_by_operator: true })}>Datum</button>
-                  <button type="button" className="jog-btn" disabled>Z-</button>
-                </div>
-              </div>
-            );
-          })()}
-
-          <button type="button" className="safety-strip" onClick={onSafeStop}>
-            Parada de Segurança (Esc)
-          </button>
         </div>
       </div>
         </>

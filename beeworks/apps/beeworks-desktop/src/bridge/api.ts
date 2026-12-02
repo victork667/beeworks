@@ -11,6 +11,7 @@ import {
 import type {
   AlignOp,
   Anchor9,
+  BBox2,
   BezierNode,
   BooleanOp,
   CamPlan,
@@ -480,6 +481,23 @@ class LocalFallbackStore {
         value_mm: this.measureDimWeb(out.entities, tab.bezierPaths, d) ?? d.value_mm,
       }));
     out.global_vars = out.global_vars ?? defaultGlobalVarsWeb();
+    const usedLayers = new Set<number>([
+      ...out.entities.map((e) => e.layer_id),
+      ...(out.rasters ?? []).map((r) => r.layer_id),
+    ]);
+    out.layers = out.layers.filter((l) => usedLayers.has(l.id));
+    const layerOutMap = new Map(out.layers.map((l) => [l.id, l.params.is_output]));
+    const visEnts = out.entities.filter((e) => e.visible && !e.is_construction);
+    const outEnts = visEnts.filter((e) => layerOutMap.get(e.layer_id) ?? true);
+    const refList = outEnts.length > 0 ? outEnts : visEnts;
+    const boxes = refList.map((e) => e.bbox).filter((b): b is BBox2 => Boolean(b));
+    out.job_origin =
+      boxes.length > 0
+        ? {
+            x: Math.min(...boxes.map((b) => b.min_x)),
+            y: Math.min(...boxes.map((b) => b.min_y)),
+          }
+        : null;
     return out;
   }
 
@@ -2444,12 +2462,30 @@ class LocalFallbackStore {
       } else {
         this.machineStatusState.head_y_mm = Math.max(0, (this.machineStatusState.head_y_mm ?? 0) + delta);
       }
+      this.machineStatusState.state = "armed_confirmed";
     } else if (req.action === "datum") {
       this.machineStatusState.head_x_mm = 0;
       this.machineStatusState.head_y_mm = 0;
+      this.machineStatusState.state = "armed_confirmed";
+    } else if (req.action === "pause") {
+      const paused = this.machineStatusState.state === "executing";
+      this.machineStatusState.state = paused ? "armed_confirmed" : "executing";
+      this.machineStatusState.work_state = paused ? "Pausado" : "Executando Trabalho";
+    } else if (req.action === "run_box" || req.action === "clip_box") {
+      this.machineStatusState.state = "executing";
+      this.machineStatusState.work_state = req.action === "clip_box" ? "Clip Box" : "Enquadrando (Run Box)";
+    } else if (req.action === "pulse") {
+      this.machineStatusState.state = "armed_confirmed";
+      this.machineStatusState.work_state = "Pulso Teste (15% / 80ms)";
     } else if (req.action === "download") {
       const slot = Math.max(0, ...this.machineDocs.map((d) => d.slot)) + 1;
-      this.machineDocs.push({ slot, name: (req.doc_name || "JOB_BW.RD").slice(0, 32), size_bytes: 1024 });
+      const nm = (req.doc_name || "JOB_BW.RD").slice(0, 32);
+      this.machineDocs.push({ slot, name: nm, size_bytes: 1024 });
+      this.machineStatusState.state = "armed_confirmed";
+      this.machineStatusState.work_state = `Pronto: ${nm}`;
+    } else if (req.action === "start") {
+      this.machineStatusState.state = "executing";
+      this.machineStatusState.work_state = "Executando Trabalho";
     }
     this.machineStatusState.wire_log.push({
       ts_unix: Math.floor(Date.now() / 1000),

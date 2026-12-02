@@ -14,8 +14,8 @@ use bw_cad::{
     BEEWORKS_DEFAULT_PALETTE,
 };
 use bw_cam::{
-    auto_fix_minimal_entities, build_cam_plan, compile_to_phsoft, CamPlan, CheckConfig, LeadType,
-    OptimizeConfig, SortAlgorithm,
+    auto_fix_minimal_entities, build_cam_plan, compile_to_phsoft, compute_job_origin, CamPlan,
+    CheckConfig, CompiledJob, JobOriginMode, LeadType, OptimizeConfig, SortAlgorithm,
 };
 use bw_comm::{
     discover_ftdi_ports, list_all_serial_ports, FtdiSerialTransport, LaserSession, MockTransport,
@@ -27,14 +27,15 @@ use bw_import::{
 };
 use bw_protocol::{
     calc_pulse_unit_um, calc_rotary_pulse_unit_um, calc_rotary_pulses_per_round,
-    encode_write_register, lookup_register, registers_in_group, AccessMode, DeviceCommand,
-    DocumentOp, FramingMode, LayerParams, RegisterGroup, RegisterSnapshot, RegisterSnapshotEntry,
-    WireProfile, WorkMode,
+    encode_write_register, lookup_register, registers_in_group, AccessMode, AxisCode,
+    DeviceCommand, DocumentOp, FramingMode, LayerParams, RealtimeCommand, RegisterGroup,
+    RegisterSnapshot, RegisterSnapshotEntry, WireProfile, WorkMode,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,6 +234,8 @@ pub struct WorkspaceSnapshot {
     pub global_vars: Vec<SketchVariable>,
     #[serde(default)]
     pub rasters: Vec<RenderRasterDto>,
+    #[serde(default)]
+    pub job_origin: Option<Point2>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -676,6 +679,8 @@ pub struct CamRunReq {
     pub kerf_mm: f64,
     pub hourly_rate: f64,
     pub material_cost_m2: f64,
+    #[serde(default)]
+    pub origin_mode: JobOriginMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1625,6 +1630,33 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             })
             .collect();
 
+        let job_origin = {
+            let out_ids: Vec<u64> = doc
+                .entities
+                .iter()
+                .filter(|e| {
+                    e.visible
+                        && !e.is_construction
+                        && doc
+                            .layers
+                            .iter()
+                            .find(|l| l.id == e.layer_id)
+                            .is_some_and(|l| l.params.is_output)
+                })
+                .map(|e| e.id)
+                .collect();
+            let vis_ids: Vec<u64> = doc
+                .entities
+                .iter()
+                .filter(|e| e.visible && !e.is_construction)
+                .map(|e| e.id)
+                .collect();
+            let bb = doc.selection_bbox(&out_ids).or(doc.selection_bbox(&vis_ids));
+            bb.map(|b| {
+                compute_job_origin(Some(b), self.opt_cfg.origin_mode, self.opt_cfg.start_origin)
+            })
+        };
+
         WorkspaceSnapshot {
             tabs,
             active_tab_id: active.id,
@@ -1644,6 +1676,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             dimensions: resolved_dimensions,
             global_vars: active.global_vars.clone(),
             rasters,
+            job_origin,
         }
     }
 
@@ -1655,9 +1688,11 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             .unwrap_or_else(|| format!("Sem Título-{id}"));
         let bed_w = req.bed_width_mm.unwrap_or(1300.0).max(10.0);
         let bed_h = req.bed_height_mm.unwrap_or(900.0).max(10.0);
+        let mut empty_doc = Document::new(name, bed_w, bed_h);
+        empty_doc.prune_empty_layers();
         self.tabs.push(DocumentTab {
             id,
-            doc: Document::new(name, bed_w, bed_h),
+            doc: empty_doc,
             history: CommandHistory::default(),
             cam_plan: None,
             dirty: false,
@@ -1719,6 +1754,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         tab.dimensions.clear();
         tab.next_dim_id = 1;
         tab.global_vars = default_global_vars();
+        tab.doc.prune_empty_layers();
         self.snapshot()
     }
 
@@ -1796,6 +1832,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         for &id in ids {
             tab.doc.remove_entity(id);
         }
+        tab.doc.prune_empty_layers();
         self.recompute_cam_if_present();
         self.snapshot()
     }
@@ -1880,6 +1917,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         self.checkpoint_active();
         let tab = self.active_tab_mut();
         combine_entities(&mut tab.doc, ids).map_err(|e| e.to_string())?;
+        tab.doc.prune_empty_layers();
         self.recompute_cam_if_present();
         Ok(self.snapshot())
     }
@@ -2201,6 +2239,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         tab.doc.remove_entity(req.tool_id);
         tab.doc
             .add_entity(target.layer_id, result_path, target.name);
+        tab.doc.prune_empty_layers();
         self.recompute_cam_if_present();
         Ok(self.snapshot())
     }
@@ -2245,6 +2284,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
                 ent.layer_id = layer_id;
             }
         }
+        tab.doc.prune_empty_layers();
         self.recompute_cam_if_present();
         self.snapshot()
     }
@@ -2274,11 +2314,23 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         if let Some(l) = tab.doc.layers.iter_mut().find(|l| l.id == req.layer_id) {
             l.params = req.params;
         }
+        if let Some(saved) = tab
+            .doc
+            .layers
+            .iter()
+            .find(|l| l.id == req.layer_id)
+            .map(|l| l.params.clone())
+        {
+            tab.doc.save_layer_preset(&saved);
+        }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
     }
 
     pub fn move_layer_order(&mut self, req: MoveLayerReq) -> Result<WorkspaceSnapshot, String> {
+        if self.active_tab().doc.layers.len() < 2 {
+            return Ok(self.snapshot());
+        }
         let idx = self
             .active_tab()
             .doc
@@ -2345,6 +2397,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             let did = tab.history.undo(&mut tab.doc);
             if did {
                 tab.dirty = true;
+                tab.doc.prune_empty_layers();
             }
             did
         };
@@ -2360,6 +2413,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             let did = tab.history.redo(&mut tab.doc);
             if did {
                 tab.dirty = true;
+                tab.doc.prune_empty_layers();
             }
             did
         };
@@ -2390,6 +2444,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         self.checkpoint_active();
         let tab = self.active_tab_mut();
         tab.doc = imported.document;
+        tab.doc.prune_empty_layers();
         tab.cam_plan = None;
         Ok(self.snapshot())
     }
@@ -2406,6 +2461,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         self.checkpoint_active();
         let tab = self.active_tab_mut();
         tab.doc = imported.document;
+        tab.doc.prune_empty_layers();
         tab.cam_plan = None;
         Ok(self.snapshot())
     }
@@ -2495,6 +2551,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             lead_in_mm: req.lead_in_mm,
             lead_out_mm: req.lead_out_mm,
             kerf_mm: req.kerf_mm,
+            origin_mode: req.origin_mode,
             ..self.opt_cfg
         };
         self.hourly_rate = req.hourly_rate;
@@ -2517,13 +2574,14 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         let removed = {
             let tab = self.active_tab_mut();
             let count = auto_fix_minimal_entities(&mut tab.doc, &check_cfg);
+            tab.doc.prune_empty_layers();
             tab.cam_plan = Some(build_cam_plan(&tab.doc, &check_cfg, &opt_cfg, hourly, mat));
             count
         };
         Ok((removed, self.snapshot()))
     }
 
-    pub fn compile_current_job(&mut self) -> Result<CompiledSummaryDto, String> {
+    fn compile_current_job_full(&mut self) -> Result<(CompiledJob, CompiledSummaryDto), String> {
         let check_cfg = self.check_cfg;
         let opt_cfg = self.opt_cfg;
         let hourly = self.hourly_rate;
@@ -2564,7 +2622,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             .collect::<Vec<_>>()
             .join(" ");
 
-        Ok(CompiledSummaryDto {
+        let summary = CompiledSummaryDto {
             profile: compiled.profile,
             raw_bytes_len: compiled.raw_bytes.len(),
             packet_count: compiled.packets.len(),
@@ -2572,7 +2630,12 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             estimated_total_time_s: compiled.stats.estimated_total_time_s,
             header_preview_hex,
             work_bbox: compiled.work_bbox,
-        })
+        };
+        Ok((compiled, summary))
+    }
+
+    pub fn compile_current_job(&mut self) -> Result<CompiledSummaryDto, String> {
+        self.compile_current_job_full().map(|(_, summary)| summary)
     }
 
     pub fn scan_serial_ports() -> Result<Vec<SerialPortDto>, String> {
@@ -3949,12 +4012,84 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         Ok(self.machine_status.clone())
     }
 
+    fn dispatch_real_device_command(&self, cmd: &DeviceCommand) -> Result<(), String> {
+        let conn = self
+            .machine_conn
+            .as_ref()
+            .ok_or_else(|| "Configuração de conexão ausente".to_string())?;
+        let timeout = Duration::from_millis(conn.timeout_ms.unwrap_or(500).max(100));
+        if conn.mode.eq_ignore_ascii_case("udp") {
+            let ip_str = conn.udp_ip.as_deref().unwrap_or("192.168.1.100");
+            let ip: Ipv4Addr = ip_str.parse().map_err(|e| format!("IP UDP inválido: {e}"))?;
+            let cfg = UdpConfig::new(
+                ip,
+                DEFAULT_DEVICE_UDP_PORT,
+                Ipv4Addr::new(0, 0, 0, 0),
+                DEFAULT_LOCAL_UDP_PORT,
+                timeout,
+                1,
+            )
+            .map_err(|e| e.to_string())?;
+            let mut session = LaserSession::new(UdpNetworkTransport::new(cfg), WireProfile::PhSoft34);
+            session.connect().map_err(|e| e.to_string())?;
+            let _ = session.send_command(cmd).map_err(|e| e.to_string())?;
+        } else {
+            let port_name = conn.usb_port.as_deref().unwrap_or("COM5");
+            let mut cfg = SerialConfig::lasersoft_default(port_name);
+            cfg.timeout = timeout;
+            let mut session = LaserSession::new(FtdiSerialTransport::new(cfg), WireProfile::PhSoft34);
+            session.connect().map_err(|e| e.to_string())?;
+            let _ = session.send_command(cmd).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn dispatch_real_download(&self, filename: &str, raw_bytes: &[u8]) -> Result<(), String> {
+        let conn = self
+            .machine_conn
+            .as_ref()
+            .ok_or_else(|| "Configuração de conexão ausente".to_string())?;
+        let timeout = Duration::from_millis(conn.timeout_ms.unwrap_or(800).max(150));
+        let cancel = AtomicBool::new(false);
+        if conn.mode.eq_ignore_ascii_case("udp") {
+            let ip_str = conn.udp_ip.as_deref().unwrap_or("192.168.1.100");
+            let ip: Ipv4Addr = ip_str.parse().map_err(|e| format!("IP UDP inválido: {e}"))?;
+            let cfg = UdpConfig::new(
+                ip,
+                DEFAULT_DEVICE_UDP_PORT,
+                Ipv4Addr::new(0, 0, 0, 0),
+                DEFAULT_LOCAL_UDP_PORT,
+                timeout,
+                1,
+            )
+            .map_err(|e| e.to_string())?;
+            let mut session = LaserSession::new(UdpNetworkTransport::new(cfg), WireProfile::PhSoft34);
+            session.connect().map_err(|e| e.to_string())?;
+            session
+                .download_document(filename, raw_bytes, &cancel, |_| {})
+                .map_err(|e| e.to_string())?;
+        } else {
+            let port_name = conn.usb_port.as_deref().unwrap_or("COM5");
+            let mut cfg = SerialConfig::lasersoft_default(port_name);
+            cfg.timeout = timeout;
+            let mut session = LaserSession::new(FtdiSerialTransport::new(cfg), WireProfile::PhSoft34);
+            session.connect().map_err(|e| e.to_string())?;
+            session
+                .download_document(filename, raw_bytes, &cancel, |_| {})
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     pub fn machine_execute_guarded(
         &mut self,
         req: GuardedMachineActionReq,
     ) -> Result<MachineStatusDto, String> {
         let act = req.action.trim().to_ascii_lowercase();
         if act == "stop" {
+            if !self.simulate_mode && self.machine_status.state != MachineLifecycleState::Disconnected {
+                let _ = self.dispatch_real_device_command(&DeviceCommand::Realtime(RealtimeCommand::Stop));
+            }
             if self.machine_status.state != MachineLifecycleState::Disconnected {
                 self.machine_status.state = MachineLifecycleState::ConnectedReadOnly;
                 self.machine_status.work_state = Some("Parado (Segurança)".to_string());
@@ -3979,49 +4114,112 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
 
         match act.as_str() {
             "jog" => {
-                let axis = req.axis.as_deref().unwrap_or("X").to_ascii_uppercase();
+                let axis_str = req.axis.as_deref().unwrap_or("X").to_ascii_uppercase();
                 let delta = req.delta_mm.unwrap_or(10.0);
+                let axis_code = match axis_str.as_str() {
+                    "Y" => AxisCode::Y,
+                    "Z" => AxisCode::Z,
+                    "U" => AxisCode::U,
+                    _ => AxisCode::X,
+                };
+                if !self.simulate_mode {
+                    self.dispatch_real_device_command(&DeviceCommand::Realtime(RealtimeCommand::Jog {
+                        axis: axis_code,
+                        delta_mm: delta,
+                        speed_mms: 100.0,
+                    }))?;
+                }
                 let bed_w = self.active_tab().doc.bed_width_mm;
                 let bed_h = self.active_tab().doc.bed_height_mm;
                 let cur_x = self.machine_status.head_x_mm.unwrap_or(0.0);
                 let cur_y = self.machine_status.head_y_mm.unwrap_or(0.0);
-                if axis == "X" {
+                if axis_str == "X" {
                     self.machine_status.head_x_mm = Some((cur_x + delta).clamp(0.0, bed_w));
-                } else if axis == "Y" {
+                } else if axis_str == "Y" {
                     self.machine_status.head_y_mm = Some((cur_y + delta).clamp(0.0, bed_h));
                 }
                 self.machine_status.state = MachineLifecycleState::ArmedConfirmed;
-                self.push_wire_log("TX", "JogAxis", format!("Eixo {axis} {delta:+.2} mm"));
+                self.push_wire_log("TX", "JogAxis", format!("Eixo {axis_str} {delta:+.2} mm"));
             }
             "datum" => {
+                if !self.simulate_mode {
+                    self.dispatch_real_device_command(&DeviceCommand::Realtime(RealtimeCommand::Datum))?;
+                }
                 self.machine_status.head_x_mm = Some(0.0);
                 self.machine_status.head_y_mm = Some(0.0);
                 self.machine_status.state = MachineLifecycleState::ArmedConfirmed;
                 self.push_wire_log("TX", "Datum", "Retorno à origem X=0, Y=0 confirmado".to_string());
             }
             "run_box" => {
-                let compiled = self.compile_current_job()?;
+                let (_, compiled) = self.compile_current_job_full()?;
+                if !self.simulate_mode {
+                    self.dispatch_real_device_command(&DeviceCommand::Realtime(RealtimeCommand::RunBox))?;
+                }
                 let msg = compiled
                     .work_bbox
                     .map(|b| format!("Box [{:.1},{:.1}]->[{:.1},{:.1}] mm", b.min_x, b.min_y, b.max_x, b.max_y))
                     .unwrap_or_else(|| "Box vazio na mesa".to_string());
                 self.machine_status.state = MachineLifecycleState::Executing;
-                self.machine_status.work_state = Some("Enquadrando".to_string());
+                self.machine_status.work_state = Some("Enquadrando (Run Box)".to_string());
                 self.push_wire_log("TX", "RunBox", msg);
             }
+            "clip_box" => {
+                let (_, compiled) = self.compile_current_job_full()?;
+                if !self.simulate_mode {
+                    self.dispatch_real_device_command(&DeviceCommand::Realtime(RealtimeCommand::ClipBox))?;
+                }
+                let msg = compiled
+                    .work_bbox
+                    .map(|b| format!("ClipBox [{:.1}×{:.1}] mm", b.width(), b.height()))
+                    .unwrap_or_else(|| "ClipBox vazio".to_string());
+                self.machine_status.state = MachineLifecycleState::Executing;
+                self.machine_status.work_state = Some("Recortando Box (Clip)".to_string());
+                self.push_wire_log("TX", "ClipBox", msg);
+            }
+            "pause" => {
+                if !self.simulate_mode {
+                    self.dispatch_real_device_command(&DeviceCommand::Realtime(RealtimeCommand::PauseContinue))?;
+                }
+                let next_paused = self.machine_status.state == MachineLifecycleState::Executing;
+                self.machine_status.state = if next_paused {
+                    MachineLifecycleState::ArmedConfirmed
+                } else {
+                    MachineLifecycleState::Executing
+                };
+                self.machine_status.work_state = Some(if next_paused {
+                    "Pausado".to_string()
+                } else {
+                    "Executando Trabalho".to_string()
+                });
+                self.push_wire_log("TX", "PauseContinue", self.machine_status.work_state.clone().unwrap_or_default());
+            }
+            "pulse" => {
+                if !self.simulate_mode {
+                    self.dispatch_real_device_command(&DeviceCommand::Realtime(RealtimeCommand::Pulse {
+                        power_pct: 15.0,
+                        duration_ms: 80,
+                    }))?;
+                }
+                self.machine_status.state = MachineLifecycleState::ArmedConfirmed;
+                self.machine_status.work_state = Some("Pulso Teste (15% / 80ms)".to_string());
+                self.push_wire_log("TX", "LaserPulse", "Pulso de alinhamento 15% · 80ms".to_string());
+            }
             "download" => {
-                let doc_name = req
+                let raw_name = req
                     .doc_name
                     .as_deref()
                     .unwrap_or(&self.active_tab().doc.name)
                     .trim()
                     .to_string();
-                let short_name: String = if doc_name.is_empty() {
+                let short_name: String = if raw_name.is_empty() {
                     "JOB_BW.RD".to_string()
                 } else {
-                    doc_name.chars().take(32).collect()
+                    raw_name.chars().take(32).collect()
                 };
-                let compiled = self.compile_current_job()?;
+                let (compiled, summary) = self.compile_current_job_full()?;
+                if !self.simulate_mode {
+                    self.dispatch_real_download(&short_name, &compiled.raw_bytes)?;
+                }
                 let next_slot = self
                     .machine_docs
                     .iter()
@@ -4032,23 +4230,30 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
                 self.machine_docs.push(InternalDocDto {
                     slot: next_slot,
                     name: short_name.clone(),
-                    size_bytes: compiled.raw_bytes_len,
+                    size_bytes: summary.raw_bytes_len,
                 });
                 self.machine_status.state = MachineLifecycleState::ArmedConfirmed;
+                self.machine_status.work_state = Some(format!("Pronto: {short_name}"));
                 self.push_wire_log(
                     "TX",
                     "DownloadDocument",
-                    format!("{short_name}: {} bytes em {} pacotes (<=1024 B)", compiled.raw_bytes_len, compiled.packet_count),
+                    format!("{short_name}: {} bytes em {} pacotes (<=1024 B)", summary.raw_bytes_len, summary.packet_count),
                 );
             }
             "start" => {
-                let compiled = self.compile_current_job()?;
+                let (_, summary) = self.compile_current_job_full()?;
+                if !self.simulate_mode {
+                    self.dispatch_real_device_command(&DeviceCommand::DocumentControl {
+                        op: DocumentOp::Start,
+                        filename: req.doc_name.clone(),
+                    })?;
+                }
                 self.machine_status.state = MachineLifecycleState::Executing;
                 self.machine_status.work_state = Some("Executando Trabalho".to_string());
                 self.push_wire_log(
                     "TX",
                     "StartJob",
-                    format!("Execução autorizada ({} bytes)", compiled.raw_bytes_len),
+                    format!("Execução autorizada ({} bytes)", summary.raw_bytes_len),
                 );
             }
             other => {
@@ -4243,6 +4448,7 @@ mod tests {
             kerf_mm: 0.2,
             hourly_rate: 120.0,
             material_cost_m2: 45.0,
+            origin_mode: JobOriginMode::TopLeftOfJob,
         });
         let cam = planned.cam_plan.expect("cam plan generated");
         assert_eq!(cam.blocking_error_count, 0);
@@ -5075,6 +5281,7 @@ mod tests {
             kerf_mm: 0.0,
             hourly_rate: 100.0,
             material_cost_m2: 40.0,
+            origin_mode: JobOriginMode::TopLeftOfJob,
         });
         let plan = cam_ws.cam_plan.unwrap();
         assert!(plan.stats.two_opt_savings_pct >= 0.0);
@@ -5200,6 +5407,69 @@ mod tests {
             })
             .unwrap();
         assert_eq!(after_del.len(), before_docs);
+    }
+
+    #[test]
+    fn desktop_state_entrega7a_prune_layers_job_origin_and_download() {
+        let mut state = AppState::new_demo();
+        let empty = state.new_document("Vazio".into(), 1000.0, 600.0);
+        assert!(empty.layers.is_empty());
+        assert!(empty.job_origin.is_none());
+
+        let with_rect = state
+            .add_rectangle(AddRectReq {
+                x: 120.0,
+                y: 80.0,
+                width: 60.0,
+                height: 40.0,
+                corner_radius_mm: 0.0,
+                pen_index: 0,
+                name: Some("Peca7A".into()),
+            })
+            .unwrap();
+        assert_eq!(with_rect.layers.len(), 1);
+        assert_eq!(with_rect.layers[0].id, 0);
+        let orig = with_rect.job_origin.expect("job_origin deve ser calculada");
+        assert!((orig.x - 120.0).abs() < 1e-6);
+        assert!((orig.y - 80.0).abs() < 1e-6);
+
+        // Trocar para pen 2 (Teal): camada 0 fantasma deve sumir e restar apenas camada 2
+        let reassigned = state.assign_layer(AssignLayerReq {
+            ids: vec![with_rect.entities[0].id],
+            pen_index: 2,
+        });
+        assert_eq!(reassigned.layers.len(), 1);
+        assert_eq!(reassigned.layers[0].id, 2);
+
+        state
+            .machine_connect_readonly(MachineConnectReq {
+                mode: "usb".into(),
+                usb_port: Some("COM5".into()),
+                udp_ip: None,
+                timeout_ms: Some(200),
+                simulate_offline: Some(true),
+            })
+            .unwrap();
+        let paused = state
+            .machine_execute_guarded(GuardedMachineActionReq {
+                action: "pause".into(),
+                axis: None,
+                delta_mm: None,
+                doc_name: None,
+                confirmed_by_operator: true,
+            })
+            .unwrap();
+        assert_eq!(paused.state, MachineLifecycleState::Executing);
+        let pulsed = state
+            .machine_execute_guarded(GuardedMachineActionReq {
+                action: "pulse".into(),
+                axis: None,
+                delta_mm: None,
+                doc_name: None,
+                confirmed_by_operator: true,
+            })
+            .unwrap();
+        assert_eq!(pulsed.state, MachineLifecycleState::ArmedConfirmed);
     }
 }
 

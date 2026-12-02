@@ -2,6 +2,7 @@ use crate::geometry::{BBox2, Path2D, Point2};
 use crate::palette::swatch_for_pen;
 use bw_protocol::{EngraveDirection, LaserError, LayerParams, WorkMode};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum BedOrigin {
@@ -100,6 +101,8 @@ pub struct Document {
     pub layers: Vec<Layer>,
     pub entities: Vec<Entity>,
     pub rasters: Vec<RasterEntity>,
+    #[serde(default)]
+    pub layer_presets: BTreeMap<u8, LayerParams>,
     next_entity_id: u64,
     next_group_id: u64,
 }
@@ -136,6 +139,7 @@ impl Document {
             layers: Vec::new(),
             entities: Vec::new(),
             rasters: Vec::new(),
+            layer_presets: BTreeMap::new(),
             next_entity_id: 1,
             next_group_id: 1,
         };
@@ -144,17 +148,43 @@ impl Document {
         doc
     }
 
+    pub fn save_layer_preset(&mut self, params: &LayerParams) {
+        self.layer_presets.insert(params.pen_index, params.clone());
+    }
+
+    /// Removes layers that have zero entities and zero rasters, saving their parameters in `layer_presets`.
+    pub fn prune_empty_layers(&mut self) {
+        let mut used: HashSet<u32> = self.entities.iter().map(|e| e.layer_id).collect();
+        for r in &self.rasters {
+            used.insert(r.layer_id);
+        }
+        let presets = &mut self.layer_presets;
+        self.layers.retain(|layer| {
+            if used.contains(&layer.id) {
+                true
+            } else {
+                presets.insert(layer.params.pen_index, layer.params.clone());
+                false
+            }
+        });
+    }
+
     pub fn ensure_layer_for_pen(&mut self, pen_index: u8) -> u32 {
         let id = pen_index as u32;
         if self.layers.iter().any(|l| l.id == id) {
             return id;
         }
         let sw = swatch_for_pen(pen_index);
+        let params = self
+            .layer_presets
+            .get(&sw.pen_index)
+            .cloned()
+            .unwrap_or_else(|| default_layer_params(sw.pen_index, sw.default_mode));
         self.layers.push(Layer {
             id,
             name: format!("C{:02} · {}", sw.pen_index, sw.name),
             color_hex: sw.hex.to_string(),
-            params: default_layer_params(sw.pen_index, sw.default_mode),
+            params,
         });
         id
     }

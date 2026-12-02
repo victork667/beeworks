@@ -63,12 +63,14 @@ pub fn compile_to_phsoft(
     // Job start marker.
     raw.extend_from_slice(&[0xC0, 0x01]);
 
-    // Envelope framing bounding box covers all visible entities (including Saída = OFF).
+    let origin = program.job_origin.unwrap_or_else(|| bw_cad::Point2::new(0.0, 0.0));
+
+    // Envelope framing bounding box relativized to `job_origin` (covers all visible entities, including Saída = OFF).
     if let Some(bb) = program.work_bbox {
-        let min_x = mm_to_um_i32(bb.min_x)?;
-        let min_y = mm_to_um_i32(bb.min_y)?;
-        let max_x = mm_to_um_i32(bb.max_x)?;
-        let max_y = mm_to_um_i32(bb.max_y)?;
+        let min_x = mm_to_um_i32(bb.min_x - origin.x)?;
+        let min_y = mm_to_um_i32(bb.min_y - origin.y)?;
+        let max_x = mm_to_um_i32(bb.max_x - origin.x)?;
+        let max_y = mm_to_um_i32(bb.max_y - origin.y)?;
         raw.extend_from_slice(&[0xE7, 0x03]);
         raw.extend_from_slice(&encode_i32_um(min_x));
         raw.extend_from_slice(&encode_i32_um(min_y));
@@ -95,10 +97,10 @@ pub fn compile_to_phsoft(
     let mut cur_pos: Option<(i32, i32)> = None;
 
     for seg in &program.segments {
-        let sx = mm_to_um_i32(seg.start.x)?;
-        let sy = mm_to_um_i32(seg.start.y)?;
-        let ex = mm_to_um_i32(seg.end.x)?;
-        let ey = mm_to_um_i32(seg.end.y)?;
+        let sx = mm_to_um_i32(seg.start.x - origin.x)?;
+        let sy = mm_to_um_i32(seg.start.y - origin.y)?;
+        let ex = mm_to_um_i32(seg.end.x - origin.x)?;
+        let ey = mm_to_um_i32(seg.end.y - origin.y)?;
 
         if cur_pos != Some((sx, sy)) {
             raw.push(0x88);

@@ -286,7 +286,20 @@ export interface WorkspaceSnapshot {
   dimensions?: CanvasDimension[];
   global_vars?: SketchVariable[];
   rasters?: RenderRasterDto[];
+  job_origin?: Point2 | null;
 }
+
+export type JobOriginMode =
+  | "top_left_of_job"
+  | "top_center_of_job"
+  | "top_right_of_job"
+  | "mid_left_of_job"
+  | "center_of_job"
+  | "mid_right_of_job"
+  | "bottom_left_of_job"
+  | "bottom_center_of_job"
+  | "bottom_right_of_job"
+  | "absolute_bed";
 
 export interface CamRunReq {
   inside_first: boolean;
@@ -298,6 +311,7 @@ export interface CamRunReq {
   kerf_mm: number;
   hourly_rate: number;
   material_cost_m2: number;
+  origin_mode?: JobOriginMode;
 }
 
 export interface CompiledSummaryDto {
@@ -566,7 +580,7 @@ export interface SafeWriteRegisterReq {
 }
 
 export interface GuardedMachineActionReq {
-  action: "stop" | "jog" | "datum" | "run_box" | "download" | "start";
+  action: "stop" | "jog" | "datum" | "run_box" | "clip_box" | "pause" | "pulse" | "download" | "start";
   axis?: "X" | "Y";
   delta_mm?: number;
   doc_name?: string;

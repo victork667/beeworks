@@ -70,6 +70,7 @@ interface Props {
   camPlan: CamPlan | null;
   showCamOverlay?: boolean;
   headPosMm?: Point2 | null;
+  jobOriginMm?: Point2 | null;
   onAutoFix?: () => void;
   simPlaying: boolean;
   simProgress: number;
@@ -3108,6 +3109,27 @@ export function VectorCanvas(props: Props) {
       }
     }
 
+    if (props.jobOriginMm) {
+      const ox = toX(props.jobOriginMm.x);
+      const oy = toY(props.jobOriginMm.y);
+      ctx.save();
+      // Marcador permanente da Origem de Corte do Objeto (ZERO vermelho: Ouro + Ciano)
+      ctx.fillStyle = "#FFD038";
+      ctx.strokeStyle = "#0D0E10";
+      ctx.lineWidth = 1.6;
+      ctx.fillRect(ox - 5, oy - 5, 10, 10);
+      ctx.strokeRect(ox - 5, oy - 5, 10, 10);
+      ctx.strokeStyle = "#2DD4BF";
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(ox - 7, oy - 7, 14, 14);
+      ctx.fillStyle = "rgba(13, 14, 16, 0.85)";
+      ctx.fillRect(ox - 46, oy - 22, 42, 13);
+      ctx.fillStyle = "#FFD038";
+      ctx.font = "9px 'JetBrains Mono', monospace";
+      ctx.fillText("ORIGEM", ox - 42, oy - 12);
+      ctx.restore();
+    }
+
     if (props.headPosMm) {
       const hx = toX(props.headPosMm.x);
       const hy = toY(props.headPosMm.y);
@@ -3324,6 +3346,7 @@ export function VectorCanvas(props: Props) {
     props.camPlan,
     props.showCamOverlay,
     props.headPosMm,
+    props.jobOriginMm,
     props.entities,
     props.rasters,
     rasterRev,

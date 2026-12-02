@@ -37,6 +37,8 @@ pub struct ToolpathProgram {
     pub corner_overhead_s: f64,
     #[serde(default)]
     pub work_bbox: Option<BBox2>,
+    #[serde(default)]
+    pub job_origin: Option<Point2>,
 }
 
 impl Default for ToolpathProgram {
@@ -47,6 +49,7 @@ impl Default for ToolpathProgram {
             rapid_speed_mms: 300.0,
             corner_overhead_s: 0.008,
             work_bbox: None,
+            job_origin: None,
         }
     }
 }

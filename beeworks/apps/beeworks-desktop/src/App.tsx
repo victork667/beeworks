@@ -28,6 +28,7 @@ import type {
   GuideLine,
   HardwareProbeDto,
   InternalDocDto,
+  JobOriginMode,
   Layer,
   LayerParams,
   MachineBackupDto,
@@ -112,6 +113,7 @@ export function App() {
     kerf_mm: 0.2,
     hourly_rate: 120,
     material_cost_m2: 45,
+    origin_mode: "top_left_of_job",
   });
   const [compiled, setCompiled] = useState<CompiledSummaryDto | null>(null);
   const [simPlaying, setSimPlaying] = useState(false);
@@ -1163,6 +1165,7 @@ export function App() {
             selectedNodeRef={selectedNodeRef}
             selectedSegment={selectedSegment}
             camPlan={snap.cam_plan}
+            jobOriginMm={snap.job_origin ?? null}
             headPosMm={
               machineStatus.state !== "disconnected" &&
               machineStatus.head_x_mm !== null &&
@@ -1466,6 +1469,29 @@ export function App() {
           ports={ports}
           probe={probe}
           machineStatus={machineStatus}
+          originMode={camConfig.origin_mode ?? "top_left_of_job"}
+          onChangeOriginMode={(origin_mode: JobOriginMode) => {
+            const nextCfg = { ...camConfig, origin_mode };
+            setCamConfig(nextCfg);
+            beeworksApi.runCamPlan(nextCfg).then(applySnap).catch((e) => notify(String(e), true));
+          }}
+          onConnectSafe={(req) => {
+            beeworksApi
+              .machineConnectReadonly(req)
+              .then((st) => {
+                setMachineStatus(st);
+                beeworksApi.machineListInternalDocs().then(setInternalDocs).catch(() => {});
+                notify(`Controladora conectada (somente leitura): ${st.endpoint ?? "OK"}`);
+              })
+              .catch((e) => notify(String(e), true));
+          }}
+          onDisconnectSafe={() => {
+            beeworksApi.machineDisconnect().then((st) => {
+              setMachineStatus(st);
+              notify("Controladora desconectada com segurança.");
+            });
+          }}
+          onSaveRdQuick={() => setShowExportModal(true)}
           onExecuteGuarded={(req: GuardedMachineActionReq) => {
             beeworksApi
               .machineExecuteGuarded(req)

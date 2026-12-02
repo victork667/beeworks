@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   IconAlign,
   IconBeeHex,
@@ -156,6 +156,20 @@ export function PropertyBar(props: Props) {
   const [rotStr, setRotStr] = useState("0.0");
   const [radii4, setRadii4] = useState<[number, number, number, number]>([0, 0, 0, 0]);
   const [lockCorners, setLockCorners] = useState(true);
+  const [constraintsOpen, setConstraintsOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [barCompact, setBarCompact] = useState(false);
+  const barRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = barRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const check = () => setBarCompact(el.clientWidth < 1340);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     setBedWStr((props.bedWidthMm * factor).toFixed(1));
@@ -725,7 +739,7 @@ export function PropertyBar(props: Props) {
   }
 
   return (
-    <div className="property-bar">
+    <div ref={barRef} className="property-bar">
       <div className="anchor9-grid" title="Ponto de referência 9-pontos">
         {ANCHOR_ORDER.map((a) => (
           <button
@@ -967,24 +981,69 @@ export function PropertyBar(props: Props) {
       {props.selectedIds.length >= 2 && props.onApplyQuickConstraint && (
         <>
           <div className="bar-sep" />
-          <div className="prop-group" title="Restrições Rápidas Estilo Fusion 360 (em relação ao 1º objeto)">
-            <button type="button" className="btn-secondary" style={{ height: 22, padding: "0 6px", fontSize: 10 }} onClick={() => props.onApplyQuickConstraint!("concentric")} title="Tornar Concêntricos (alinha centros)">
-              ◎ Concêntrico
+          <div className="prop-group" style={{ position: "relative" }}>
+            <button
+              type="button"
+              className={`btn-secondary ${constraintsOpen ? "active" : ""}`}
+              style={{ height: 22, padding: "0 7px", fontSize: 10 }}
+              onClick={() => setConstraintsOpen((v) => !v)}
+              title="Restrições Rápidas Estilo Fusion 360"
+            >
+              ◎ Restrições ▾
             </button>
-            <button type="button" className="btn-secondary" style={{ height: 22, padding: "0 6px", fontSize: 10 }} onClick={() => props.onApplyQuickConstraint!("equal_size")} title="Igualar Dimensão ao 1º objeto">
-              = Igual
-            </button>
-            <button type="button" className="btn-secondary" style={{ height: 22, padding: "0 6px", fontSize: 10 }} onClick={() => props.onApplyQuickConstraint!("horizontal")} title="Alinhar Centros Horizontalmente (H)">
-              H
-            </button>
-            <button type="button" className="btn-secondary" style={{ height: 22, padding: "0 6px", fontSize: 10 }} onClick={() => props.onApplyQuickConstraint!("vertical")} title="Alinhar Centros Verticalmente (V)">
-              V
-            </button>
+            {constraintsOpen && (
+              <div className="prop-popover" style={{ top: 96, left: "58%" }}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                  onClick={() => {
+                    props.onApplyQuickConstraint!("concentric");
+                    setConstraintsOpen(false);
+                  }}
+                >
+                  ◎ Concêntrico
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                  onClick={() => {
+                    props.onApplyQuickConstraint!("equal_size");
+                    setConstraintsOpen(false);
+                  }}
+                >
+                  = Igualar
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                  onClick={() => {
+                    props.onApplyQuickConstraint!("horizontal");
+                    setConstraintsOpen(false);
+                  }}
+                >
+                  H · Alinhar H
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                  onClick={() => {
+                    props.onApplyQuickConstraint!("vertical");
+                    setConstraintsOpen(false);
+                  }}
+                >
+                  V · Alinhar V
+                </button>
+              </div>
+            )}
           </div>
         </>
       )}
 
-      {props.selectedIds.length === 2 && (
+      {props.selectedIds.length === 2 && !barCompact && (
         <>
           <div className="bar-sep" />
           <div className="prop-group">
@@ -1001,37 +1060,87 @@ export function PropertyBar(props: Props) {
         </>
       )}
 
-      <div className="bar-sep" />
-      <div className="prop-group">
-        <button type="button" className="icon-btn" onClick={() => props.onOffset(0.15)} title="Expandir Kerf +0.15mm">
-          <IconKerf sign="+" />
-        </button>
-        <button type="button" className="icon-btn" onClick={() => props.onOffset(-0.15)} title="Contrair Kerf -0.15mm">
-          <IconKerf sign="-" />
-        </button>
-        {props.onToggleConstruction && (
+      {!barCompact && (
+        <>
+          <div className="bar-sep" />
+          <div className="prop-group">
+            <button type="button" className="icon-btn" onClick={() => props.onOffset(0.15)} title="Expandir Kerf +0.15mm">
+              <IconKerf sign="+" />
+            </button>
+            <button type="button" className="icon-btn" onClick={() => props.onOffset(-0.15)} title="Contrair Kerf -0.15mm">
+              <IconKerf sign="-" />
+            </button>
+            {props.onToggleConstruction && (
+              <button
+                type="button"
+                className={`btn-secondary ${selEntity?.is_construction ? "active" : ""}`}
+                style={{ height: 22, padding: "0 7px", fontSize: 10 }}
+                onClick={props.onToggleConstruction}
+                title="Alternar Geometria de Construção (Tecla X — não vai para o corte laser)"
+              >
+                Constr (X)
+              </button>
+            )}
+            {props.onOpenSketchModal && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ height: 22, padding: "0 7px", fontSize: 10 }}
+                onClick={props.onOpenSketchModal}
+                title="Esboço Paramétrico & Variáveis Globais"
+              >
+                fx
+              </button>
+            )}
+          </div>
+        </>
+      )}
+
+      {barCompact && (
+        <>
           <button
             type="button"
-            className={`btn-secondary ${selEntity?.is_construction ? "active" : ""}`}
-            style={{ height: 22, padding: "0 7px", fontSize: 10 }}
-            onClick={props.onToggleConstruction}
-            title="Alternar Geometria de Construção (Tecla X — não vai para o corte laser)"
+            className="prop-overflow-btn"
+            onClick={() => setMoreOpen((v) => !v)}
+            title="Mais propriedades e ferramentas de objeto"
           >
-            Constr (X)
+            »
           </button>
-        )}
-        {props.onOpenSketchModal && (
-          <button
-            type="button"
-            className="btn-secondary"
-            style={{ height: 22, padding: "0 7px", fontSize: 10 }}
-            onClick={props.onOpenSketchModal}
-            title="Esboço Paramétrico & Variáveis Globais"
-          >
-            fx
-          </button>
-        )}
-      </div>
+          {moreOpen && (
+            <div className="prop-popover" style={{ top: 96, right: 12 }}>
+              {props.selectedIds.length === 2 && (
+                <>
+                  <button type="button" className="icon-btn" onClick={() => { props.onBoolean("weld"); setMoreOpen(false); }} title="Soldar (Weld)"><IconWeld /></button>
+                  <button type="button" className="icon-btn" onClick={() => { props.onBoolean("trim"); setMoreOpen(false); }} title="Aparar (Trim)"><IconTrim /></button>
+                  <button type="button" className="icon-btn" onClick={() => { props.onBoolean("intersect"); setMoreOpen(false); }} title="Interseção"><IconIntersect /></button>
+                </>
+              )}
+              <button type="button" className="icon-btn" onClick={() => { props.onOffset(0.15); setMoreOpen(false); }} title="Expandir Kerf +0.15mm"><IconKerf sign="+" /></button>
+              <button type="button" className="icon-btn" onClick={() => { props.onOffset(-0.15); setMoreOpen(false); }} title="Contrair Kerf -0.15mm"><IconKerf sign="-" /></button>
+              {props.onToggleConstruction && (
+                <button
+                  type="button"
+                  className={`btn-secondary ${selEntity?.is_construction ? "active" : ""}`}
+                  style={{ height: 22, padding: "0 7px", fontSize: 10 }}
+                  onClick={() => { props.onToggleConstruction!(); setMoreOpen(false); }}
+                >
+                  Constr (X)
+                </button>
+              )}
+              {props.onOpenSketchModal && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ height: 22, padding: "0 7px", fontSize: 10 }}
+                  onClick={() => { props.onOpenSketchModal!(); setMoreOpen(false); }}
+                >
+                  fx Variáveis
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

@@ -16,6 +16,22 @@ pub enum SortAlgorithm {
     ByLayer,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobOriginMode {
+    #[default]
+    TopLeftOfJob,
+    TopCenterOfJob,
+    TopRightOfJob,
+    MidLeftOfJob,
+    CenterOfJob,
+    MidRightOfJob,
+    BottomLeftOfJob,
+    BottomCenterOfJob,
+    BottomRightOfJob,
+    AbsoluteBed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct OptimizeConfig {
     pub flatten_tolerance_mm: f64,
@@ -28,6 +44,8 @@ pub struct OptimizeConfig {
     pub lead_angle_deg: f64,
     pub kerf_mm: f64,
     pub start_origin: Point2,
+    #[serde(default)]
+    pub origin_mode: JobOriginMode,
 }
 
 impl Default for OptimizeConfig {
@@ -43,7 +61,31 @@ impl Default for OptimizeConfig {
             lead_angle_deg: 45.0,
             kerf_mm: 0.0,
             start_origin: Point2::new(0.0, 0.0),
+            origin_mode: JobOriginMode::TopLeftOfJob,
         }
+    }
+}
+
+pub fn compute_job_origin(bb: Option<BBox2>, mode: JobOriginMode, fallback: Point2) -> Point2 {
+    if mode == JobOriginMode::AbsoluteBed {
+        return fallback;
+    }
+    let Some(b) = bb else {
+        return fallback;
+    };
+    let cx = (b.min_x + b.max_x) * 0.5;
+    let cy = (b.min_y + b.max_y) * 0.5;
+    match mode {
+        JobOriginMode::TopLeftOfJob => Point2::new(b.min_x, b.min_y),
+        JobOriginMode::TopCenterOfJob => Point2::new(cx, b.min_y),
+        JobOriginMode::TopRightOfJob => Point2::new(b.max_x, b.min_y),
+        JobOriginMode::MidLeftOfJob => Point2::new(b.min_x, cy),
+        JobOriginMode::CenterOfJob => Point2::new(cx, cy),
+        JobOriginMode::MidRightOfJob => Point2::new(b.max_x, cy),
+        JobOriginMode::BottomLeftOfJob => Point2::new(b.min_x, b.max_y),
+        JobOriginMode::BottomCenterOfJob => Point2::new(cx, b.max_y),
+        JobOriginMode::BottomRightOfJob => Point2::new(b.max_x, b.max_y),
+        JobOriginMode::AbsoluteBed => fallback,
     }
 }
 
@@ -561,13 +603,41 @@ pub fn generate_toolpath(doc: &Document, cfg: &OptimizeConfig) -> ToolpathProgra
         .chain(doc.rasters.iter().map(|r| r.id))
         .collect();
     let work_bbox = doc.selection_bbox(&visible_ids);
+    let output_ids: Vec<u64> = doc
+        .entities
+        .iter()
+        .filter(|e| {
+            e.visible
+                && !e.is_construction
+                && doc
+                    .layers
+                    .iter()
+                    .find(|l| l.id == e.layer_id)
+                    .is_some_and(|l| l.params.is_output)
+        })
+        .map(|e| e.id)
+        .chain(
+            doc.rasters
+                .iter()
+                .filter(|r| {
+                    doc.layers
+                        .iter()
+                        .find(|l| l.id == r.layer_id)
+                        .is_some_and(|l| l.params.is_output)
+                })
+                .map(|r| r.id),
+        )
+        .collect();
+    let output_bbox = doc.selection_bbox(&output_ids);
+    let job_origin = compute_job_origin(output_bbox.or(work_bbox), cfg.origin_mode, cfg.start_origin);
 
     let mut program = ToolpathProgram {
         name: doc.name.clone(),
         work_bbox,
+        job_origin: Some(job_origin),
         ..Default::default()
     };
-    let mut cur_pos = cfg.start_origin;
+    let mut cur_pos = job_origin;
     let rapid_speed = program.rapid_speed_mms;
 
     for (_layer_order, mut layer_items) in by_layer {

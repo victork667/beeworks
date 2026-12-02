@@ -526,4 +526,28 @@ mod tests {
             boolean_paths(&r1, &r2, BooleanOpKind::FrontMinusBack, 0.05).unwrap();
         assert!((front_minus_back.bbox(0.05).unwrap().min_x - 60.0).abs() < 0.2);
     }
+
+    #[test]
+    fn prune_empty_layers_removes_unused_and_preserves_presets() {
+        let mut doc = Document::new("prune", 400.0, 300.0);
+        let c0 = doc.ensure_layer_for_pen(0);
+        let c1 = doc.ensure_layer_for_pen(1);
+        if let Some(l1) = doc.layers.iter_mut().find(|l| l.id == c1) {
+            l1.params.speed_mms = 420.0;
+            l1.params.laser1_work_power_pct = 55.0;
+        }
+        doc.add_entity(
+            c0,
+            Path2D::rectangle(10.0, 10.0, 40.0, 30.0, 0.0).unwrap(),
+            Some("Ouro".into()),
+        );
+        doc.prune_empty_layers();
+        assert_eq!(doc.layers.len(), 1);
+        assert_eq!(doc.layers[0].id, c0);
+
+        let restored = doc.ensure_layer_for_pen(1);
+        let layer1 = doc.layers.iter().find(|l| l.id == restored).unwrap();
+        assert!((layer1.params.speed_mms - 420.0).abs() < 1e-6);
+        assert!((layer1.params.laser1_work_power_pct - 55.0).abs() < 1e-6);
+    }
 }
