@@ -192,6 +192,18 @@ impl Transform2D {
         Self::scale_around(1.0, -1.0, pivot)
     }
 
+    /// Affine skew transformation centered on `pivot` (`x' = x + y * tan(sx)`, `y' = y + x * tan(sy)`).
+    #[inline]
+    pub fn skew_around(skew_x_rad: f64, skew_y_rad: f64, pivot: Point2) -> Self {
+        let tx = skew_x_rad.tan();
+        let ty = skew_y_rad.tan();
+        Self::translate(-pivot.x, -pivot.y)
+            .then(Self {
+                m: [1.0, ty, tx, 1.0, 0.0, 0.0],
+            })
+            .then(Self::translate(pivot.x, pivot.y))
+    }
+
     /// Composes `self` followed by `next` (`next(self(p))`).
     #[inline]
     pub fn then(self, next: Transform2D) -> Transform2D {

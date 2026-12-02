@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AlignOp,
+  Anchor9,
   BooleanOp,
   CamPlan,
   CamRunReq,
@@ -11,6 +12,7 @@ import type {
   PaletteItemDto,
   Point2,
   PulseCalibrationDto,
+  RenderEntityDto,
   RotaryCalibrationDto,
   SerialPortDto,
   ToolpathSegment,
@@ -104,111 +106,186 @@ function makeEllipsePoints(cx: number, cy: number, rx: number, ry: number, steps
   return pts;
 }
 
-function createWebPreviewState(): WorkspaceSnapshot {
-  const l0 = makeDefaultLayer(0);
-  const l1 = makeDefaultLayer(1);
-  const e1Pts = makeRectPoints(500, 350, 300, 200);
-  const e2Pts = makeEllipsePoints(565, 450, 26, 26);
-  const e3Pts = makeRectPoints(620, 405, 140, 90);
-  return {
-    doc_name: "Projeto BeeWorks (Web Preview)",
-    bed_width_mm: 1300,
-    bed_height_mm: 900,
-    layers: [l0, l1],
-    entities: [
-      {
-        id: 1,
-        layer_id: 0,
-        group_id: null,
-        name: "Placa Externa",
-        visible: true,
-        locked: false,
-        color_hex: l0.color_hex,
-        bbox: computeBBox(e1Pts),
-        subpaths: [{ points: e1Pts, closed: true }],
-      },
-      {
-        id: 2,
-        layer_id: 0,
-        group_id: null,
-        name: "Furo Fixação",
-        visible: true,
-        locked: false,
-        color_hex: l0.color_hex,
-        bbox: computeBBox(e2Pts),
-        subpaths: [{ points: e2Pts, closed: true }],
-      },
-      {
-        id: 3,
-        layer_id: 1,
-        group_id: null,
-        name: "Selo Gravação",
-        visible: true,
-        locked: false,
-        color_hex: l1.color_hex,
-        bbox: computeBBox(e3Pts),
-        subpaths: [{ points: e3Pts, closed: true }],
-      },
-    ],
-    palette: WEB_PALETTE,
-    can_undo: false,
-    can_redo: false,
-    layer_errors: [],
-    cam_plan: null,
-  };
+interface PreviewTab {
+  id: number;
+  snap: WorkspaceSnapshot;
+  undoStack: WorkspaceSnapshot[];
+  redoStack: WorkspaceSnapshot[];
+  nextEntityId: number;
 }
 
-class WebPreviewFallback {
-  private snap: WorkspaceSnapshot = createWebPreviewState();
-  private undoStack: WorkspaceSnapshot[] = [];
-  private redoStack: WorkspaceSnapshot[] = [];
-  private nextId = 4;
+class LocalFallbackStore {
+  private tabs: PreviewTab[] = [];
+  private activeTabId = 1;
+  private nextTabId = 2;
+  private clipboard: RenderEntityDto[] = [];
 
-  private clone(s: WorkspaceSnapshot): WorkspaceSnapshot {
-    return JSON.parse(JSON.stringify(s)) as WorkspaceSnapshot;
+  constructor() {
+    const l0 = makeDefaultLayer(0);
+    const l1 = makeDefaultLayer(1);
+    const e1 = makeRectPoints(500, 350, 300, 200);
+    const e2 = makeEllipsePoints(565, 450, 26, 26);
+    const e3 = makeRectPoints(620, 405, 140, 90);
+    this.tabs.push({
+      id: 1,
+      nextEntityId: 4,
+      undoStack: [],
+      redoStack: [],
+      snap: {
+        tabs: [{ id: 1, name: "Projeto BeeWorks 01", dirty: false }],
+        active_tab_id: 1,
+        has_clipboard: false,
+        doc_name: "Projeto BeeWorks 01",
+        bed_width_mm: 1300,
+        bed_height_mm: 900,
+        layers: [l0, l1],
+        entities: [
+          {
+            id: 1,
+            layer_id: 0,
+            group_id: null,
+            name: "Placa Externa",
+            visible: true,
+            locked: false,
+            color_hex: l0.color_hex,
+            bbox: computeBBox(e1),
+            subpaths: [{ points: e1, closed: true }],
+          },
+          {
+            id: 2,
+            layer_id: 0,
+            group_id: null,
+            name: "Furo Fixação",
+            visible: true,
+            locked: false,
+            color_hex: l0.color_hex,
+            bbox: computeBBox(e2),
+            subpaths: [{ points: e2, closed: true }],
+          },
+          {
+            id: 3,
+            layer_id: 1,
+            group_id: null,
+            name: "Selo Gravação",
+            visible: true,
+            locked: false,
+            color_hex: l1.color_hex,
+            bbox: computeBBox(e3),
+            subpaths: [{ points: e3, closed: true }],
+          },
+        ],
+        palette: WEB_PALETTE,
+        can_undo: false,
+        can_redo: false,
+        layer_errors: [],
+        cam_plan: null,
+      },
+    });
+  }
+
+  private clone<T>(v: T): T {
+    return JSON.parse(JSON.stringify(v)) as T;
+  }
+
+  private active(): PreviewTab {
+    return this.tabs.find((t) => t.id === this.activeTabId) ?? this.tabs[0];
+  }
+
+  private buildSnapshot(): WorkspaceSnapshot {
+    const tab = this.active();
+    const out = this.clone(tab.snap);
+    out.tabs = this.tabs.map((t) => ({
+      id: t.id,
+      name: t.snap.doc_name,
+      dirty: t.undoStack.length > 0,
+    }));
+    out.active_tab_id = tab.id;
+    out.has_clipboard = this.clipboard.length > 0;
+    out.can_undo = tab.undoStack.length > 0;
+    out.can_redo = tab.redoStack.length > 0;
+    return out;
   }
 
   private checkpoint() {
-    this.undoStack.push(this.clone(this.snap));
-    this.redoStack = [];
-    this.snap.can_undo = this.undoStack.length > 0;
-    this.snap.can_redo = false;
+    const tab = this.active();
+    tab.undoStack.push(this.clone(tab.snap));
+    tab.redoStack = [];
   }
 
   private ensureLayer(pen: number): Layer {
-    const existing = this.snap.layers.find((l) => l.id === pen);
-    if (existing) return existing;
+    const tab = this.active();
+    const found = tab.snap.layers.find((l) => l.id === pen);
+    if (found) return found;
     const created = makeDefaultLayer(pen);
-    this.snap.layers.push(created);
+    tab.snap.layers.push(created);
     return created;
   }
 
-  getWorkspace(): WorkspaceSnapshot {
-    return this.clone(this.snap);
+  getWorkspace() {
+    return this.buildSnapshot();
   }
 
-  newDocument(name: string, bed_w: number, bed_h: number): WorkspaceSnapshot {
+  createTab(name?: string, w = 1300, h = 900) {
+    const id = this.nextTabId++;
+    this.tabs.push({
+      id,
+      nextEntityId: 1,
+      undoStack: [],
+      redoStack: [],
+      snap: {
+        tabs: [],
+        active_tab_id: id,
+        has_clipboard: false,
+        doc_name: name ?? `Sem Título-${id}`,
+        bed_width_mm: w,
+        bed_height_mm: h,
+        layers: [makeDefaultLayer(0), makeDefaultLayer(1)],
+        entities: [],
+        palette: WEB_PALETTE,
+        can_undo: false,
+        can_redo: false,
+        layer_errors: [],
+        cam_plan: null,
+      },
+    });
+    this.activeTabId = id;
+    return this.buildSnapshot();
+  }
+
+  switchTab(id: number) {
+    if (this.tabs.some((t) => t.id === id)) this.activeTabId = id;
+    return this.buildSnapshot();
+  }
+
+  closeTab(id: number) {
+    if (this.tabs.length <= 1) {
+      return this.createTab();
+    }
+    const idx = this.tabs.findIndex((t) => t.id === id);
+    if (idx >= 0) {
+      this.tabs.splice(idx, 1);
+      if (this.activeTabId === id) {
+        this.activeTabId = this.tabs[Math.min(idx, this.tabs.length - 1)].id;
+      }
+    }
+    return this.buildSnapshot();
+  }
+
+  setBedSize(w: number, h: number, name?: string) {
     this.checkpoint();
-    this.snap = {
-      ...this.snap,
-      doc_name: name,
-      bed_width_mm: bed_w,
-      bed_height_mm: bed_h,
-      layers: [makeDefaultLayer(0), makeDefaultLayer(1)],
-      entities: [],
-      cam_plan: null,
-      can_undo: true,
-      can_redo: false,
-    };
-    return this.getWorkspace();
+    const tab = this.active();
+    tab.snap.bed_width_mm = w;
+    tab.snap.bed_height_mm = h;
+    if (name) tab.snap.doc_name = name;
+    return this.buildSnapshot();
   }
 
-  addEntity(pts: Point2[], closed: boolean, pen: number, name: string): WorkspaceSnapshot {
+  addEntity(pts: Point2[], closed: boolean, pen: number, name: string) {
     this.checkpoint();
     const layer = this.ensureLayer(pen);
-    const id = this.nextId++;
-    this.snap.entities.push({
-      id,
+    const tab = this.active();
+    tab.snap.entities.push({
+      id: tab.nextEntityId++,
       layer_id: layer.id,
       group_id: null,
       name,
@@ -218,47 +295,130 @@ class WebPreviewFallback {
       bbox: computeBBox(pts),
       subpaths: [{ points: pts, closed }],
     });
-    return this.getWorkspace();
+    return this.buildSnapshot();
   }
 
-  deleteEntities(ids: number[]): WorkspaceSnapshot {
-    if (ids.length === 0) return this.getWorkspace();
+  deleteEntities(ids: number[]) {
     this.checkpoint();
     const set = new Set(ids);
-    this.snap.entities = this.snap.entities.filter((e) => !set.has(e.id));
-    return this.getWorkspace();
+    this.active().snap.entities = this.active().snap.entities.filter((e) => !set.has(e.id));
+    return this.buildSnapshot();
   }
 
-  transformSelection(ids: number[], dx: number, dy: number): WorkspaceSnapshot {
-    if (ids.length === 0) return this.getWorkspace();
-    this.checkpoint();
+  copySelection(ids: number[]) {
     const set = new Set(ids);
-    for (const ent of this.snap.entities) {
-      if (!set.has(ent.id)) continue;
-      for (const sp of ent.subpaths) {
+    this.clipboard = this.clone(this.active().snap.entities.filter((e) => set.has(e.id)));
+    return this.buildSnapshot();
+  }
+
+  pasteClipboard(dx: number, dy: number) {
+    if (this.clipboard.length === 0) return this.buildSnapshot();
+    this.checkpoint();
+    const tab = this.active();
+    for (const item of this.clipboard) {
+      const cloned = this.clone(item);
+      cloned.id = tab.nextEntityId++;
+      for (const sp of cloned.subpaths) {
         sp.points = sp.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+      }
+      cloned.bbox = computeBBox(cloned.subpaths.flatMap((s) => s.points));
+      tab.snap.entities.push(cloned);
+    }
+    return this.buildSnapshot();
+  }
+
+  duplicateSelection(ids: number[], dx: number, dy: number) {
+    this.copySelection(ids);
+    return this.pasteClipboard(dx, dy);
+  }
+
+  transformSelection(req: {
+    ids: number[];
+    dx: number;
+    dy: number;
+    scale_x?: number;
+    scale_y?: number;
+    rotate_deg?: number;
+    pivot_x?: number;
+    pivot_y?: number;
+    skew_x_deg?: number;
+    skew_y_deg?: number;
+  }) {
+    const tab = this.active();
+    const targets = tab.snap.entities.filter((e) => req.ids.includes(e.id));
+    if (targets.length === 0) return this.buildSnapshot();
+    this.checkpoint();
+    const allBb = computeBBox(targets.flatMap((t) => t.subpaths.flatMap((s) => s.points)));
+    const px = req.pivot_x ?? (allBb ? (allBb.min_x + allBb.max_x) * 0.5 : 0);
+    const py = req.pivot_y ?? (allBb ? (allBb.min_y + allBb.max_y) * 0.5 : 0);
+    const sx = req.scale_x ?? 1;
+    const sy = req.scale_y ?? 1;
+    const rad = ((req.rotate_deg ?? 0) * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const tSkewX = Math.tan(((req.skew_x_deg ?? 0) * Math.PI) / 180);
+    const tSkewY = Math.tan(((req.skew_y_deg ?? 0) * Math.PI) / 180);
+
+    for (const ent of targets) {
+      for (const sp of ent.subpaths) {
+        sp.points = sp.points.map((pt) => {
+          const lx = (pt.x - px) * sx;
+          const ly = (pt.y - py) * sy;
+          const kx = lx + ly * tSkewX;
+          const ky = ly + lx * tSkewY;
+          const rx = kx * cos - ky * sin;
+          const ry = kx * sin + ky * cos;
+          return { x: px + rx + req.dx, y: py + ry + req.dy };
+        });
       }
       ent.bbox = computeBBox(ent.subpaths.flatMap((s) => s.points));
     }
-    return this.getWorkspace();
+    return this.buildSnapshot();
   }
 
-  alignSelection(ids: number[], op: AlignOp): WorkspaceSnapshot {
-    if (ids.length === 0) return this.getWorkspace();
-    const targets = this.snap.entities.filter((e) => ids.includes(e.id) && e.bbox);
-    if (targets.length === 0) return this.getWorkspace();
-    this.checkpoint();
-    const allPts = targets.flatMap((t) => t.subpaths.flatMap((s) => s.points));
-    const selBb = computeBBox(allPts);
-    if (!selBb) return this.getWorkspace();
+  setSelectionBounds(req: {
+    ids: number[];
+    anchor: Anchor9;
+    x_mm?: number;
+    y_mm?: number;
+    width_mm?: number;
+    height_mm?: number;
+    keep_aspect: boolean;
+  }) {
+    const tab = this.active();
+    const targets = tab.snap.entities.filter((e) => req.ids.includes(e.id));
+    const bb = computeBBox(targets.flatMap((t) => t.subpaths.flatMap((s) => s.points)));
+    if (!bb) return this.buildSnapshot();
+    const w = Math.max(0.1, bb.max_x - bb.min_x);
+    const h = Math.max(0.1, bb.max_y - bb.min_y);
+    const sx = req.width_mm ? req.width_mm / w : req.height_mm && req.keep_aspect ? req.height_mm / h : 1;
+    const sy = req.height_mm ? req.height_mm / h : req.width_mm && req.keep_aspect ? req.width_mm / w : 1;
+    const cx = (bb.min_x + bb.max_x) * 0.5;
+    const cy = (bb.min_y + bb.max_y) * 0.5;
+    const ax = req.anchor.includes("left") ? bb.min_x : req.anchor.includes("right") ? bb.max_x : cx;
+    const ay = req.anchor.includes("top") ? bb.min_y : req.anchor.includes("bottom") ? bb.max_y : cy;
+    return this.transformSelection({
+      ids: req.ids,
+      dx: (req.x_mm ?? ax) - ax,
+      dy: (req.y_mm ?? ay) - ay,
+      scale_x: sx,
+      scale_y: sy,
+      pivot_x: ax,
+      pivot_y: ay,
+    });
+  }
 
+  alignSelection(ids: number[], op: AlignOp) {
+    const tab = this.active();
+    const targets = tab.snap.entities.filter((e) => ids.includes(e.id) && e.bbox);
+    const selBb = computeBBox(targets.flatMap((t) => t.subpaths.flatMap((s) => s.points)));
+    if (!selBb) return this.buildSnapshot();
+    this.checkpoint();
     if (op === "center_on_bed") {
-      const dx = this.snap.bed_width_mm * 0.5 - (selBb.min_x + selBb.max_x) * 0.5;
-      const dy = this.snap.bed_height_mm * 0.5 - (selBb.min_y + selBb.max_y) * 0.5;
+      const dx = tab.snap.bed_width_mm * 0.5 - (selBb.min_x + selBb.max_x) * 0.5;
+      const dy = tab.snap.bed_height_mm * 0.5 - (selBb.min_y + selBb.max_y) * 0.5;
       for (const ent of targets) {
-        for (const sp of ent.subpaths) {
-          sp.points = sp.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
-        }
+        for (const sp of ent.subpaths) sp.points = sp.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
         ent.bbox = computeBBox(ent.subpaths.flatMap((s) => s.points));
       }
     } else {
@@ -274,65 +434,74 @@ class WebPreviewFallback {
           dx = (selBb.min_x + selBb.max_x) * 0.5 - (ent.bbox.min_x + ent.bbox.max_x) * 0.5;
         if (op === "center_vertical")
           dy = (selBb.min_y + selBb.max_y) * 0.5 - (ent.bbox.min_y + ent.bbox.max_y) * 0.5;
-        for (const sp of ent.subpaths) {
-          sp.points = sp.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
-        }
+        for (const sp of ent.subpaths) sp.points = sp.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
         ent.bbox = computeBBox(ent.subpaths.flatMap((s) => s.points));
       }
     }
-    return this.getWorkspace();
+    return this.buildSnapshot();
   }
 
-  assignLayer(ids: number[], pen: number): WorkspaceSnapshot {
-    if (ids.length === 0) return this.getWorkspace();
+  assignLayer(ids: number[], pen: number) {
     this.checkpoint();
     const layer = this.ensureLayer(pen);
     const set = new Set(ids);
-    for (const ent of this.snap.entities) {
+    for (const ent of this.active().snap.entities) {
       if (set.has(ent.id)) {
         ent.layer_id = layer.id;
         ent.color_hex = layer.color_hex;
       }
     }
-    return this.getWorkspace();
+    return this.buildSnapshot();
   }
 
-  updateLayer(layerId: number, params: LayerParams): WorkspaceSnapshot {
+  updateLayer(layerId: number, params: LayerParams) {
     this.checkpoint();
-    const layer = this.snap.layers.find((l) => l.id === layerId);
+    const layer = this.active().snap.layers.find((l) => l.id === layerId);
     if (layer) layer.params = params;
-    return this.getWorkspace();
+    return this.buildSnapshot();
   }
 
-  undo(): WorkspaceSnapshot {
-    const prev = this.undoStack.pop();
-    if (!prev) return this.getWorkspace();
-    this.redoStack.push(this.clone(this.snap));
-    this.snap = prev;
-    this.snap.can_undo = this.undoStack.length > 0;
-    this.snap.can_redo = this.redoStack.length > 0;
-    return this.getWorkspace();
+  moveLayerOrder(layerId: number, delta: number) {
+    const layers = this.active().snap.layers;
+    const idx = layers.findIndex((l) => l.id === layerId);
+    if (idx < 0) return this.buildSnapshot();
+    const next = Math.max(0, Math.min(layers.length - 1, idx + delta));
+    if (next !== idx) {
+      this.checkpoint();
+      const [item] = layers.splice(idx, 1);
+      layers.splice(next, 0, item);
+    }
+    return this.buildSnapshot();
   }
 
-  redo(): WorkspaceSnapshot {
-    const next = this.redoStack.pop();
-    if (!next) return this.getWorkspace();
-    this.undoStack.push(this.clone(this.snap));
-    this.snap = next;
-    this.snap.can_undo = this.undoStack.length > 0;
-    this.snap.can_redo = this.redoStack.length > 0;
-    return this.getWorkspace();
+  undo() {
+    const tab = this.active();
+    const prev = tab.undoStack.pop();
+    if (!prev) return this.buildSnapshot();
+    tab.redoStack.push(this.clone(tab.snap));
+    tab.snap = prev;
+    return this.buildSnapshot();
   }
 
-  runCamPlan(req: CamRunReq): WorkspaceSnapshot {
+  redo() {
+    const tab = this.active();
+    const next = tab.redoStack.pop();
+    if (!next) return this.buildSnapshot();
+    tab.undoStack.push(this.clone(tab.snap));
+    tab.snap = next;
+    return this.buildSnapshot();
+  }
+
+  runCamPlan(req: CamRunReq) {
+    const tab = this.active();
     const segments: ToolpathSegment[] = [];
     let cur: Point2 = { x: 0, y: 0 };
     let totalCut = 0;
     let totalRapid = 0;
     let jumps = 0;
-    for (const ent of this.snap.entities) {
+    for (const ent of tab.snap.entities) {
       if (!ent.visible) continue;
-      const layer = this.snap.layers.find((l) => l.id === ent.layer_id);
+      const layer = tab.snap.layers.find((l) => l.id === ent.layer_id);
       if (!layer || !layer.params.is_output) continue;
       for (const sp of ent.subpaths) {
         if (sp.points.length < 2) continue;
@@ -378,7 +547,7 @@ class WebPreviewFallback {
       issues: [],
       blocking_error_count: 0,
       toolpath: {
-        name: this.snap.doc_name,
+        name: tab.snap.doc_name,
         segments,
         rapid_speed_mms: 300,
         corner_overhead_s: 0.008,
@@ -401,23 +570,36 @@ class WebPreviewFallback {
         total_cost: (timeS / 3600) * req.hourly_rate + 0.25 * req.material_cost_m2,
       },
     };
-    this.snap.cam_plan = plan;
-    return this.getWorkspace();
+    tab.snap.cam_plan = plan;
+    return this.buildSnapshot();
   }
 }
 
-const webFallback = new WebPreviewFallback();
+const fallback = new LocalFallbackStore();
 
 export const beeworksApi = {
   getWorkspace: (): Promise<WorkspaceSnapshot> =>
-    isTauriRuntime()
-      ? invoke("get_workspace")
-      : Promise.resolve(webFallback.getWorkspace()),
+    isTauriRuntime() ? invoke("get_workspace") : Promise.resolve(fallback.getWorkspace()),
 
-  newDocument: (name: string, bed_w: number, bed_h: number): Promise<WorkspaceSnapshot> =>
+  createTab: (req: { name?: string; bed_width_mm?: number; bed_height_mm?: number } = {}): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
-      ? invoke("new_document", { name, bedW: bed_w, bedH: bed_h })
-      : Promise.resolve(webFallback.newDocument(name, bed_w, bed_h)),
+      ? invoke("create_tab", { req })
+      : Promise.resolve(fallback.createTab(req.name, req.bed_width_mm, req.bed_height_mm)),
+
+  switchTab: (tab_id: number): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("switch_tab", { tabId: tab_id })
+      : Promise.resolve(fallback.switchTab(tab_id)),
+
+  closeTab: (tab_id: number): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("close_tab", { tabId: tab_id })
+      : Promise.resolve(fallback.closeTab(tab_id)),
+
+  setBedSize: (req: { width_mm: number; height_mm: number; name?: string }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_bed_size", { req })
+      : Promise.resolve(fallback.setBedSize(req.width_mm, req.height_mm, req.name)),
 
   addRectangle: (req: {
     x: number;
@@ -431,7 +613,7 @@ export const beeworksApi = {
     isTauriRuntime()
       ? invoke("add_rectangle", { req })
       : Promise.resolve(
-          webFallback.addEntity(
+          fallback.addEntity(
             makeRectPoints(req.x, req.y, req.width, req.height),
             true,
             req.pen_index,
@@ -450,7 +632,7 @@ export const beeworksApi = {
     isTauriRuntime()
       ? invoke("add_ellipse", { req })
       : Promise.resolve(
-          webFallback.addEntity(
+          fallback.addEntity(
             makeEllipsePoints(req.cx, req.cy, req.rx, req.ry),
             true,
             req.pen_index,
@@ -473,9 +655,7 @@ export const beeworksApi = {
       const a = (i / n) * Math.PI * 2 - Math.PI / 2;
       pts.push({ x: req.cx + Math.cos(a) * req.radius, y: req.cy + Math.sin(a) * req.radius });
     }
-    return Promise.resolve(
-      webFallback.addEntity(pts, true, req.pen_index, req.name ?? "Polígono")
-    );
+    return Promise.resolve(fallback.addEntity(pts, true, req.pen_index, req.name ?? "Polígono"));
   },
 
   addLine: (req: {
@@ -489,7 +669,7 @@ export const beeworksApi = {
     isTauriRuntime()
       ? invoke("add_line", { req })
       : Promise.resolve(
-          webFallback.addEntity(
+          fallback.addEntity(
             [
               { x: req.x1, y: req.y1 },
               { x: req.x2, y: req.y2 },
@@ -503,7 +683,42 @@ export const beeworksApi = {
   deleteEntities: (ids: number[]): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("delete_entities", { ids })
-      : Promise.resolve(webFallback.deleteEntities(ids)),
+      : Promise.resolve(fallback.deleteEntities(ids)),
+
+  copySelection: (ids: number[]): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("copy_selection", { ids })
+      : Promise.resolve(fallback.copySelection(ids)),
+
+  pasteClipboard: (dx: number, dy: number): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("paste_clipboard", { req: { dx, dy } })
+      : Promise.resolve(fallback.pasteClipboard(dx, dy)),
+
+  duplicateSelection: (ids: number[], dx: number, dy: number): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("duplicate_selection", { req: { ids, dx, dy } })
+      : Promise.resolve(fallback.duplicateSelection(ids, dx, dy)),
+
+  groupSelection: (ids: number[]): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("group_selection", { ids })
+      : Promise.resolve(fallback.getWorkspace()),
+
+  ungroupSelection: (ids: number[]): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("ungroup_selection", { ids })
+      : Promise.resolve(fallback.getWorkspace()),
+
+  combineSelection: (ids: number[]): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("combine_selection", { ids })
+      : Promise.reject(new Error("Combinar disponível no executável desktop Tauri.")),
+
+  breakApartSelection: (id: number): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("break_apart_selection", { id })
+      : Promise.reject(new Error("Separar disponível no executável desktop Tauri.")),
 
   transformSelection: (req: {
     ids: number[];
@@ -512,41 +727,86 @@ export const beeworksApi = {
     scale_x?: number;
     scale_y?: number;
     rotate_deg?: number;
+    pivot_x?: number;
+    pivot_y?: number;
+    skew_x_deg?: number;
+    skew_y_deg?: number;
   }): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("transform_selection", { req })
-      : Promise.resolve(webFallback.transformSelection(req.ids, req.dx, req.dy)),
+      : Promise.resolve(fallback.transformSelection(req)),
+
+  setSelectionBounds: (req: {
+    ids: number[];
+    anchor: Anchor9;
+    x_mm?: number;
+    y_mm?: number;
+    width_mm?: number;
+    height_mm?: number;
+    keep_aspect: boolean;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_selection_bounds", { req })
+      : Promise.resolve(fallback.setSelectionBounds(req)),
+
+  mirrorSelection: (ids: number[], horizontal: boolean): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("mirror_selection", { req: { ids, horizontal } })
+      : Promise.resolve(
+          fallback.transformSelection({
+            ids,
+            dx: 0,
+            dy: 0,
+            scale_x: horizontal ? -1 : 1,
+            scale_y: horizontal ? 1 : -1,
+          })
+        ),
+
+  applyCornerRadius: (ids: number[], radius_mm: number): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("apply_corner_radius", { req: { ids, radius_mm } })
+      : Promise.reject(new Error("Arredondamento Bézier preciso disponível no runtime Tauri.")),
 
   alignSelection: (ids: number[], op: AlignOp): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("align_selection", { req: { ids, op } })
-      : Promise.resolve(webFallback.alignSelection(ids, op)),
+      : Promise.resolve(fallback.alignSelection(ids, op)),
 
   booleanSelection: (target_id: number, tool_id: number, op: BooleanOp): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("boolean_selection", { req: { target_id, tool_id, op } })
-      : Promise.reject(new Error("Operações booleanas completas requerem runtime Tauri nativo.")),
+      : Promise.reject(new Error("Operações booleanas requerem runtime desktop Tauri.")),
 
   offsetSelection: (ids: number[], delta_mm: number): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("offset_selection", { req: { ids, delta_mm } })
-      : Promise.reject(new Error("Kerf offset precisa do motor cavalier_contours no Tauri nativo.")),
+      : Promise.reject(new Error("Kerf offset requer runtime desktop Tauri.")),
 
   assignLayer: (ids: number[], pen_index: number): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("assign_layer", { req: { ids, pen_index } })
-      : Promise.resolve(webFallback.assignLayer(ids, pen_index)),
+      : Promise.resolve(fallback.assignLayer(ids, pen_index)),
 
   updateLayerParams: (layer_id: number, params: LayerParams): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("update_layer_params", { req: { layer_id, params } })
-      : Promise.resolve(webFallback.updateLayer(layer_id, params)),
+      : Promise.resolve(fallback.updateLayer(layer_id, params)),
+
+  moveLayerOrder: (layer_id: number, delta: number): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("move_layer_order", { req: { layer_id, delta } })
+      : Promise.resolve(fallback.moveLayerOrder(layer_id, delta)),
+
+  toggleLayerOutput: (layer_id: number, is_output: boolean): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("toggle_layer_output", { req: { layer_id, is_output } })
+      : Promise.resolve(fallback.getWorkspace()),
 
   undo: (): Promise<WorkspaceSnapshot> =>
-    isTauriRuntime() ? invoke("undo_action") : Promise.resolve(webFallback.undo()),
+    isTauriRuntime() ? invoke("undo_action") : Promise.resolve(fallback.undo()),
 
   redo: (): Promise<WorkspaceSnapshot> =>
-    isTauriRuntime() ? invoke("redo_action") : Promise.resolve(webFallback.redo()),
+    isTauriRuntime() ? invoke("redo_action") : Promise.resolve(fallback.redo()),
 
   importBytes: (req: {
     filename: string;
@@ -557,17 +817,22 @@ export const beeworksApi = {
   }): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("import_bytes_doc", { req })
-      : Promise.reject(new Error("Importação multi-formato executa via backend Rust Tauri.")),
+      : Promise.reject(new Error("Importação multi-formato executa no runtime desktop Tauri.")),
+
+  exportSvgString: (): Promise<string> =>
+    isTauriRuntime()
+      ? invoke("export_svg_string")
+      : Promise.resolve(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`),
 
   runCamPlan: (req: CamRunReq): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("run_cam_plan", { req })
-      : Promise.resolve(webFallback.runCamPlan(req)),
+      : Promise.resolve(fallback.runCamPlan(req)),
 
   autoFixGeometry: (): Promise<[number, WorkspaceSnapshot]> =>
     isTauriRuntime()
       ? invoke("auto_fix_geometry")
-      : Promise.resolve([0, webFallback.getWorkspace()]),
+      : Promise.resolve([0, fallback.getWorkspace()]),
 
   compileCurrentJob: (): Promise<CompiledSummaryDto> =>
     isTauriRuntime()
@@ -582,9 +847,7 @@ export const beeworksApi = {
         }),
 
   scanSerialPorts: (): Promise<SerialPortDto[]> =>
-    isTauriRuntime()
-      ? invoke("scan_serial_ports")
-      : Promise.resolve([]),
+    isTauriRuntime() ? invoke("scan_serial_ports") : Promise.resolve([]),
 
   probeHardware: (req: {
     mode: string;
@@ -594,7 +857,7 @@ export const beeworksApi = {
   }): Promise<HardwareProbeDto> =>
     isTauriRuntime()
       ? invoke("probe_hardware", { req })
-      : Promise.reject(new Error("Conexão USB/UDP física disponível apenas no app desktop Tauri.")),
+      : Promise.reject(new Error("Leitura USB/UDP física disponível no app desktop Tauri.")),
 
   calcPulse: (req: {
     current_um: number;

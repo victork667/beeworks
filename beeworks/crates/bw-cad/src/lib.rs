@@ -148,4 +148,16 @@ mod tests {
         doc.layers[1].params.work_mode = WorkMode::Cut;
         assert!(doc.validate_layers().is_empty());
     }
+
+    #[test]
+    fn skew_around_transforms_around_pivot() {
+        let pivot = Point2::new(50.0, 50.0);
+        let xf = Transform2D::skew_around(std::f64::consts::FRAC_PI_4, 0.0, pivot);
+        let top_right = xf.apply(Point2::new(100.0, 60.0));
+        assert!((top_right.x - 110.0).abs() < 1e-6);
+        assert!((top_right.y - 60.0).abs() < 1e-6);
+        let stays = xf.apply(pivot);
+        assert!((stays.x - pivot.x).abs() < 1e-6);
+        assert!((stays.y - pivot.y).abs() < 1e-6);
+    }
 }

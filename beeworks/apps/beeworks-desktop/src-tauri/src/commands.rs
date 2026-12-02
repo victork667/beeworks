@@ -1,8 +1,10 @@
 use crate::state::{
     AddEllipseReq, AddLineReq, AddPolygonReq, AddRectReq, AlignReq, AppState, AssignLayerReq,
-    BooleanReq, CalPulseReq, CalRotaryReq, CamRunReq, CompiledSummaryDto, HardwareProbeDto,
-    HardwareProbeReq, ImportBytesReq, ImportPathReq, OffsetReq, PulseCalibrationDto,
-    RotaryCalibrationDto, SerialPortDto, TransformReq, UpdateLayerReq, WorkspaceSnapshot,
+    BooleanReq, CalPulseReq, CalRotaryReq, CamRunReq, CompiledSummaryDto, CornerRadiusReq,
+    CreateTabReq, DuplicateReq, EntityFlagsReq, HardwareProbeDto, HardwareProbeReq,
+    ImportBytesReq, ImportPathReq, MirrorReq, MoveLayerReq, OffsetReq, PasteReq,
+    PulseCalibrationDto, RotaryCalibrationDto, SerialPortDto, SetBedSizeReq, SetBoundsReq,
+    ToggleLayerOutputReq, TransformReq, UpdateLayerReq, WorkspaceSnapshot,
 };
 use std::sync::Mutex;
 use tauri::State;
@@ -14,6 +16,33 @@ pub fn get_workspace(state: State<'_, Mutex<AppState>>) -> Result<WorkspaceSnaps
 }
 
 #[tauri::command]
+pub fn create_tab(
+    state: State<'_, Mutex<AppState>>,
+    req: CreateTabReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.create_tab(req))
+}
+
+#[tauri::command]
+pub fn switch_tab(
+    state: State<'_, Mutex<AppState>>,
+    tab_id: u64,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.switch_tab(tab_id)
+}
+
+#[tauri::command]
+pub fn close_tab(
+    state: State<'_, Mutex<AppState>>,
+    tab_id: u64,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.close_tab(tab_id)
+}
+
+#[tauri::command]
 pub fn new_document(
     state: State<'_, Mutex<AppState>>,
     name: String,
@@ -22,6 +51,15 @@ pub fn new_document(
 ) -> Result<WorkspaceSnapshot, String> {
     let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
     Ok(guard.new_document(name, bed_w, bed_h))
+}
+
+#[tauri::command]
+pub fn set_bed_size(
+    state: State<'_, Mutex<AppState>>,
+    req: SetBedSizeReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.set_bed_size(req)
 }
 
 #[tauri::command]
@@ -70,12 +108,102 @@ pub fn delete_entities(
 }
 
 #[tauri::command]
+pub fn copy_selection(
+    state: State<'_, Mutex<AppState>>,
+    ids: Vec<u64>,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.copy_selection(&ids)
+}
+
+#[tauri::command]
+pub fn paste_clipboard(
+    state: State<'_, Mutex<AppState>>,
+    req: PasteReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.paste_clipboard(req)
+}
+
+#[tauri::command]
+pub fn duplicate_selection(
+    state: State<'_, Mutex<AppState>>,
+    req: DuplicateReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.duplicate_selection(req)
+}
+
+#[tauri::command]
+pub fn group_selection(
+    state: State<'_, Mutex<AppState>>,
+    ids: Vec<u64>,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.group_selection(&ids)
+}
+
+#[tauri::command]
+pub fn ungroup_selection(
+    state: State<'_, Mutex<AppState>>,
+    ids: Vec<u64>,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.ungroup_selection(&ids))
+}
+
+#[tauri::command]
+pub fn combine_selection(
+    state: State<'_, Mutex<AppState>>,
+    ids: Vec<u64>,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.combine_selection(&ids)
+}
+
+#[tauri::command]
+pub fn break_apart_selection(
+    state: State<'_, Mutex<AppState>>,
+    id: u64,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.break_apart_selection(id)
+}
+
+#[tauri::command]
 pub fn transform_selection(
     state: State<'_, Mutex<AppState>>,
     req: TransformReq,
 ) -> Result<WorkspaceSnapshot, String> {
     let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
     guard.transform_selection(req)
+}
+
+#[tauri::command]
+pub fn set_selection_bounds(
+    state: State<'_, Mutex<AppState>>,
+    req: SetBoundsReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.set_selection_bounds(req)
+}
+
+#[tauri::command]
+pub fn mirror_selection(
+    state: State<'_, Mutex<AppState>>,
+    req: MirrorReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.mirror_selection(req)
+}
+
+#[tauri::command]
+pub fn apply_corner_radius(
+    state: State<'_, Mutex<AppState>>,
+    req: CornerRadiusReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.apply_corner_radius(req)
 }
 
 #[tauri::command]
@@ -124,6 +252,33 @@ pub fn update_layer_params(
 }
 
 #[tauri::command]
+pub fn move_layer_order(
+    state: State<'_, Mutex<AppState>>,
+    req: MoveLayerReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.move_layer_order(req)
+}
+
+#[tauri::command]
+pub fn toggle_layer_output(
+    state: State<'_, Mutex<AppState>>,
+    req: ToggleLayerOutputReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.toggle_layer_output(req)
+}
+
+#[tauri::command]
+pub fn set_entity_flags(
+    state: State<'_, Mutex<AppState>>,
+    req: EntityFlagsReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.set_entity_flags(req)
+}
+
+#[tauri::command]
 pub fn undo_action(state: State<'_, Mutex<AppState>>) -> Result<WorkspaceSnapshot, String> {
     let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
     Ok(guard.undo())
@@ -151,6 +306,12 @@ pub fn import_file_doc(
 ) -> Result<WorkspaceSnapshot, String> {
     let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
     guard.import_file_doc(req)
+}
+
+#[tauri::command]
+pub fn export_svg_string(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
+    let guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.export_svg_string()
 }
 
 #[tauri::command]

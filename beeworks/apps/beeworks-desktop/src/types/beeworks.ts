@@ -32,13 +32,29 @@ export type AlignOp =
 
 export type BooleanOp = "weld" | "trim" | "intersect" | "xor";
 
+export type Anchor9 =
+  | "top_left"
+  | "top_center"
+  | "top_right"
+  | "mid_left"
+  | "center"
+  | "mid_right"
+  | "bottom_left"
+  | "bottom_center"
+  | "bottom_right";
+
 export type ToolKind =
   | "select"
+  | "shape"
+  | "zoom"
+  | "pan"
+  | "line"
   | "rect"
   | "ellipse"
   | "polygon"
-  | "line"
   | "simulate";
+
+export type UnitMode = "mm" | "cm";
 
 export interface Point2 {
   x: number;
@@ -50,6 +66,23 @@ export interface BBox2 {
   min_y: number;
   max_x: number;
   max_y: number;
+}
+
+export interface GuideLine {
+  id: string;
+  axis: "x" | "y";
+  posMm: number;
+}
+
+export interface SnapSettings {
+  enabled: boolean;
+  nodes: boolean;
+  centers: boolean;
+  midpoints: boolean;
+  edges: boolean;
+  grid: boolean;
+  guides: boolean;
+  origin: boolean;
 }
 
 export interface LayerParams {
@@ -101,6 +134,12 @@ export interface RenderEntityDto {
   color_hex: string;
   bbox: BBox2 | null;
   subpaths: RenderSubpathDto[];
+}
+
+export interface TabSummaryDto {
+  id: number;
+  name: string;
+  dirty: boolean;
 }
 
 export interface GeometryIssue {
@@ -158,6 +197,9 @@ export interface CamPlan {
 }
 
 export interface WorkspaceSnapshot {
+  tabs: TabSummaryDto[];
+  active_tab_id: number;
+  has_clipboard: boolean;
   doc_name: string;
   bed_width_mm: number;
   bed_height_mm: number;

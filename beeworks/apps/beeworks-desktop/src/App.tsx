@@ -1,29 +1,36 @@
-import { useCallback, useEffect, useState } from "react";
-import { beeworksApi, isTauriRuntime } from "./bridge/api";
-import { CamInspector } from "./components/CamInspector";
-import { HardwarePanel } from "./components/HardwarePanel";
-import { LayerInspector } from "./components/LayerInspector";
-import { PaletteBar } from "./components/PaletteBar";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { beeworksApi } from "./bridge/api";
+import { DocumentTabs } from "./components/DocumentTabs";
+import { LayerEditModal } from "./components/LayerEditModal";
+import { MachineModal } from "./components/MachineModal";
+import { MenuBar } from "./components/MenuBar";
+import { PropertyBar } from "./components/PropertyBar";
+import { RightDock } from "./components/RightDock";
 import { SplashOverlay } from "./components/SplashOverlay";
+import { StandardBar } from "./components/StandardBar";
+import { StatusBar } from "./components/StatusBar";
 import { Toolbar } from "./components/Toolbar";
-import { TopBar } from "./components/TopBar";
 import { VectorCanvas } from "./components/VectorCanvas";
+import { VerticalPalette } from "./components/VerticalPalette";
 import type {
   AlignOp,
+  Anchor9,
   BooleanOp,
   CamRunReq,
   CompiledSummaryDto,
+  GuideLine,
   HardwareProbeDto,
+  Layer,
   LayerParams,
   Point2,
   PulseCalibrationDto,
   RotaryCalibrationDto,
   SerialPortDto,
+  SnapSettings,
   ToolKind,
+  UnitMode,
   WorkspaceSnapshot,
 } from "./types/beeworks";
-
-type InspectorTab = "layers" | "cam" | "hardware";
 
 export function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -32,11 +39,35 @@ export function App() {
   const [activeTool, setActiveTool] = useState<ToolKind>("select");
   const [activePen, setActivePen] = useState(0);
   const [selectedLayerId, setSelectedLayerId] = useState(0);
-  const [activeTab, setActiveTab] = useState<InspectorTab>("layers");
+
+  const [unitMode, setUnitMode] = useState<UnitMode>("mm");
+  const [nudgeMm, setNudgeMm] = useState(1.0);
+  const [dupDxMm, setDupDxMm] = useState(10.0);
+  const [dupDyMm, setDupDyMm] = useState(10.0);
+  const [gridStepMm, setGridStepMm] = useState(50);
+
+  const [anchor9, setAnchor9] = useState<Anchor9>("center");
+  const [keepAspect, setKeepAspect] = useState(true);
+  const [showRulers, setShowRulers] = useState(true);
+  const [showGrid, setShowGrid] = useState(true);
+  const [showGuides, setShowGuides] = useState(true);
+  const [guides, setGuides] = useState<GuideLine[]>([]);
+  const [snapSettings, setSnapSettings] = useState<SnapSettings>({
+    enabled: true,
+    nodes: true,
+    centers: true,
+    midpoints: true,
+    edges: true,
+    grid: true,
+    guides: true,
+    origin: true,
+  });
 
   const [cursorMm, setCursorMm] = useState<Point2>({ x: 0, y: 0 });
   const [zoomPct, setZoomPct] = useState(65);
   const [fitTrigger, setFitTrigger] = useState(0);
+  const [zoomPresetTrigger, setZoomPresetTrigger] = useState<{ scalePct: number; seq: number } | null>(null);
+  const [zoomSelectionTrigger, setZoomSelectionTrigger] = useState(0);
 
   const [camConfig, setCamConfig] = useState<CamRunReq>({
     inside_first: true,
@@ -58,7 +89,12 @@ export function App() {
   const [pulseRes, setPulseRes] = useState<PulseCalibrationDto | null>(null);
   const [rotaryRes, setRotaryRes] = useState<RotaryCalibrationDto | null>(null);
 
+  const [editingLayer, setEditingLayer] = useState<Layer | null>(null);
+  const [showMachineModal, setShowMachineModal] = useState(false);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+
   const [toast, setToast] = useState<{ msg: string; alert?: boolean } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const notify = useCallback((msg: string, alert = false) => {
     setToast({ msg, alert });
@@ -90,7 +126,7 @@ export function App() {
         }
         return Math.min(100, prev + 2);
       });
-    }, 60);
+    }, 55);
     return () => window.clearInterval(timer);
   }, [simPlaying]);
 
@@ -103,10 +139,7 @@ export function App() {
   const handleAlign = useCallback(
     (op: AlignOp) => {
       if (selectedIds.length === 0) return;
-      beeworksApi
-        .alignSelection(selectedIds, op)
-        .then(applySnap)
-        .catch((e) => notify(String(e), true));
+      beeworksApi.alignSelection(selectedIds, op).then(applySnap).catch((e) => notify(String(e), true));
     },
     [applySnap, notify, selectedIds]
   );
@@ -130,7 +163,66 @@ export function App() {
       .catch((e) => notify(String(e), true));
   }, [applySnap, notify, selectedIds]);
 
-  // Corel-style keyboard shortcuts
+  const handleCopy = useCallback(() => {
+    if (selectedIds.length === 0) return;
+    beeworksApi
+      .copySelection(selectedIds)
+      .then((ws) => {
+        applySnap(ws);
+        notify("Seleção copiada.");
+      })
+      .catch((e) => notify(String(e), true));
+  }, [applySnap, notify, selectedIds]);
+
+  const handlePaste = useCallback(() => {
+    beeworksApi
+      .pasteClipboard(dupDxMm, dupDyMm)
+      .then(applySnap)
+      .catch((e) => notify(String(e), true));
+  }, [applySnap, dupDxMm, dupDyMm, notify]);
+
+  const handleDuplicate = useCallback(
+    (dx = dupDxMm, dy = dupDyMm) => {
+      if (selectedIds.length === 0) return;
+      beeworksApi
+        .duplicateSelection(selectedIds, dx, dy)
+        .then(applySnap)
+        .catch((e) => notify(String(e), true));
+    },
+    [applySnap, dupDxMm, dupDyMm, notify, selectedIds]
+  );
+
+  const handleRunCam = useCallback(() => {
+    beeworksApi
+      .runCamPlan(camConfig)
+      .then((ws) => {
+        applySnap(ws);
+        setCompiled(null);
+        setActiveTool("simulate");
+        setSimProgress(0);
+        setSimPlaying(true);
+        notify("Simulação CAM calculada.");
+      })
+      .catch((e) => notify(String(e), true));
+  }, [applySnap, camConfig, notify]);
+
+  const handleExportSvg = useCallback(() => {
+    beeworksApi
+      .exportSvgString()
+      .then((svgText) => {
+        const blob = new Blob([svgText], { type: "image/svg+xml" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${snap?.doc_name ?? "beeworks"}.svg`;
+        a.click();
+        URL.revokeObjectURL(url);
+        notify("SVG exportado em milímetros.");
+      })
+      .catch((e) => notify(String(e), true));
+  }, [notify, snap?.doc_name]);
+
+  // Comprehensive CorelDRAW keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -138,19 +230,9 @@ export function App() {
         return;
       }
 
-      if (e.ctrlKey && e.key.toLowerCase() === "z") {
+      if (e.key === "F1") {
         e.preventDefault();
-        handleUndo();
-        return;
-      }
-      if (e.ctrlKey && (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z"))) {
-        e.preventDefault();
-        handleRedo();
-        return;
-      }
-      if (e.key === "Delete" || e.key === "Backspace") {
-        e.preventDefault();
-        handleDelete();
+        setShowShortcutsModal((s) => !s);
         return;
       }
       if (e.key === "F4") {
@@ -158,21 +240,134 @@ export function App() {
         setFitTrigger((n) => n + 1);
         return;
       }
+      if (e.shiftKey && e.key === "F2") {
+        e.preventDefault();
+        setZoomSelectionTrigger((n) => n + 1);
+        return;
+      }
+      if (e.key === "F6") {
+        e.preventDefault();
+        setActiveTool("rect");
+        return;
+      }
+      if (e.key === "F7") {
+        e.preventDefault();
+        setActiveTool("ellipse");
+        return;
+      }
+      if (e.key === "F10") {
+        e.preventDefault();
+        setActiveTool("shape");
+        return;
+      }
       if (e.key === "Escape") {
         setActiveTool("select");
         setSimPlaying(false);
-        setSelectedIds([]);
+        setEditingLayer(null);
+        setShowMachineModal(false);
+        setShowShortcutsModal(false);
         return;
       }
 
-      const k = e.key.toLowerCase();
-      if (selectedIds.length >= 1 && k === "p") {
+      const lower = e.key.toLowerCase();
+      if (e.ctrlKey && lower === "z") {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if (e.ctrlKey && (lower === "y" || (e.shiftKey && lower === "z"))) {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (e.ctrlKey && lower === "c") {
+        e.preventDefault();
+        handleCopy();
+        return;
+      }
+      if (e.ctrlKey && lower === "v") {
+        e.preventDefault();
+        handlePaste();
+        return;
+      }
+      if (e.ctrlKey && lower === "d") {
+        e.preventDefault();
+        handleDuplicate();
+        return;
+      }
+      if (e.ctrlKey && lower === "n") {
+        e.preventDefault();
+        beeworksApi.createTab({}).then(applySnap);
+        return;
+      }
+      if (e.ctrlKey && lower === "i") {
+        e.preventDefault();
+        fileInputRef.current?.click();
+        return;
+      }
+      if (e.ctrlKey && lower === "e") {
+        e.preventDefault();
+        handleExportSvg();
+        return;
+      }
+      if (e.ctrlKey && lower === "a" && snap) {
+        e.preventDefault();
+        setSelectedIds(snap.entities.filter((en) => en.visible).map((en) => en.id));
+        return;
+      }
+      if (e.ctrlKey && lower === "g" && selectedIds.length >= 2) {
+        e.preventDefault();
+        beeworksApi.groupSelection(selectedIds).then(applySnap).catch((err) => notify(String(err), true));
+        return;
+      }
+      if (e.ctrlKey && lower === "u" && selectedIds.length >= 1) {
+        e.preventDefault();
+        beeworksApi.ungroupSelection(selectedIds).then(applySnap);
+        return;
+      }
+      if (e.ctrlKey && lower === "l" && selectedIds.length >= 2) {
+        e.preventDefault();
+        beeworksApi.combineSelection(selectedIds).then(applySnap).catch((err) => notify(String(err), true));
+        return;
+      }
+      if (e.ctrlKey && lower === "k" && selectedIds.length === 1) {
+        e.preventDefault();
+        beeworksApi.breakApartSelection(selectedIds[0]).then(applySnap).catch((err) => notify(String(err), true));
+        return;
+      }
+
+      if (e.key === "+" || e.code === "NumpadAdd") {
+        if (selectedIds.length >= 1) {
+          e.preventDefault();
+          handleDuplicate(0, 0);
+        }
+        return;
+      }
+
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        handleDelete();
+        return;
+      }
+
+      // Arrow key Nudge
+      if (selectedIds.length >= 1 && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+        e.preventDefault();
+        const mult = e.shiftKey ? 5 : 1;
+        const step = nudgeMm * mult;
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        beeworksApi.transformSelection({ ids: selectedIds, dx, dy }).then(applySnap);
+        return;
+      }
+
+      if (selectedIds.length >= 1 && lower === "p") {
         e.preventDefault();
         handleAlign("center_on_bed");
         return;
       }
       if (selectedIds.length >= 2) {
-        const map: Record<string, AlignOp> = {
+        const alignMap: Record<string, AlignOp> = {
           l: "left",
           r: "right",
           t: "top",
@@ -180,42 +375,50 @@ export function App() {
           c: "center_horizontal",
           e: "center_vertical",
         };
-        if (map[k]) {
+        if (alignMap[lower]) {
           e.preventDefault();
-          handleAlign(map[k]);
+          handleAlign(alignMap[lower]);
           return;
         }
       }
 
-      if (k === "v") setActiveTool("select");
-      if (k === "r") setActiveTool("rect");
-      if (k === "e") setActiveTool("ellipse");
-      if (k === "y") setActiveTool("polygon");
-      if (k === "l") setActiveTool("line");
-      if (k === "s") {
-        setActiveTool("simulate");
-        setActiveTab("cam");
-      }
+      if (lower === "v") setActiveTool("select");
+      if (lower === "z") setActiveTool("zoom");
+      if (lower === "h") setActiveTool("pan");
+      if (lower === "l") setActiveTool("line");
+      if (lower === "y") setActiveTool("polygon");
+      if (lower === "s") handleRunCam();
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleAlign, handleDelete, handleRedo, handleUndo, selectedIds.length]);
+  }, [
+    applySnap,
+    handleAlign,
+    handleCopy,
+    handleDelete,
+    handleDuplicate,
+    handleExportSvg,
+    handlePaste,
+    handleRedo,
+    handleRunCam,
+    handleUndo,
+    notify,
+    nudgeMm,
+    selectedIds,
+    snap,
+  ]);
 
   const handleImportFile = (file: File) => {
     const reader = new FileReader();
     reader.onload = () => {
-      const buf = reader.result as ArrayBuffer;
-      const bytes = new Uint8Array(buf);
+      const bytes = new Uint8Array(reader.result as ArrayBuffer);
       let bin = "";
-      for (let i = 0; i < bytes.length; i++) {
-        bin += String.fromCharCode(bytes[i]);
-      }
-      const b64 = btoa(bin);
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
       beeworksApi
         .importBytes({
           filename: file.name,
-          content_base64: b64,
+          content_base64: btoa(bin),
           center_on_bed: true,
           merge_tol_mm: 0.05,
           dedup_tol_mm: 0.01,
@@ -230,299 +433,346 @@ export function App() {
     reader.readAsArrayBuffer(file);
   };
 
-  const handleRunCam = () => {
-    beeworksApi
-      .runCamPlan(camConfig)
-      .then((ws) => {
-        applySnap(ws);
-        setCompiled(null);
-        setActiveTab("cam");
-        setActiveTool("simulate");
-        setSimProgress(100);
-        notify("Trajetória CAM calculada com sucesso.");
-      })
-      .catch((e) => notify(String(e), true));
-  };
-
-  const handleSaveLayerParams = (layerId: number, params: LayerParams) => {
-    beeworksApi
-      .updateLayerParams(layerId, params)
-      .then((ws) => {
-        applySnap(ws);
-        notify("Parâmetros da camada aplicados.");
-      })
-      .catch((e) => notify(String(e), true));
-  };
-
   if (!snap) {
     return (
-      <div className="app-shell" style={{ placeItems: "center", color: "var(--ink-secondary)" }}>
-        Carregando workspace BeeWorks...
+      <div className="desktop-shell" style={{ placeItems: "center" }}>
+        Inicializando BeeWorks Desktop...
       </div>
     );
   }
 
   return (
-    <div className="app-shell">
+    <div className="desktop-shell">
       {showSplash && <SplashOverlay onDismiss={() => setShowSplash(false)} />}
 
-      <TopBar
-        docName={snap.doc_name}
-        bedW={snap.bed_width_mm}
-        bedH={snap.bed_height_mm}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".svg,.dxf,.plt,.hpgl,.pdf,.ai,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) handleImportFile(file);
+          e.target.value = "";
+        }}
+      />
+
+      <MenuBar
         selectedCount={selectedIds.length}
         canUndo={snap.can_undo}
         canRedo={snap.can_redo}
-        hardwareStatus={probe ? `Conectada: ${probe.machine_key || probe.endpoint_label}` : "Controladora Offline (Seguro)"}
-        hardwareConnected={Boolean(probe)}
-        onNewDoc={() => {
-          beeworksApi
-            .newDocument("Novo Corte", 1300, 900)
-            .then((ws) => {
-              applySnap(ws);
-              setSelectedIds([]);
-              setCompiled(null);
-              notify("Novo documento 1300×900 mm criado.");
-            })
-            .catch((e) => notify(String(e), true));
-        }}
-        onImportFile={handleImportFile}
+        hasClipboard={snap.has_clipboard}
+        hasGuides={guides.length > 0}
+        docName={snap.doc_name}
+        onNewTab={() => beeworksApi.createTab({}).then(applySnap)}
+        onImportClick={() => fileInputRef.current?.click()}
+        onExportSvg={handleExportSvg}
         onUndo={handleUndo}
         onRedo={handleRedo}
+        onCopy={handleCopy}
+        onPaste={handlePaste}
+        onDuplicate={() => handleDuplicate()}
+        onDelete={handleDelete}
+        onSelectAll={() => setSelectedIds(snap.entities.filter((e) => e.visible).map((e) => e.id))}
+        onToggleRulers={() => setShowRulers((v) => !v)}
+        onToggleGrid={() => setShowGrid((v) => !v)}
+        onToggleGuides={() => setShowGuides((v) => !v)}
+        onClearGuides={() => setGuides([])}
+        onFitBed={() => setFitTrigger((n) => n + 1)}
+        onZoomSelection={() => setZoomSelectionTrigger((n) => n + 1)}
         onAlign={handleAlign}
         onBoolean={(op: BooleanOp) => {
-          if (selectedIds.length !== 2) return;
-          beeworksApi
-            .booleanSelection(selectedIds[0], selectedIds[1], op)
-            .then((ws) => {
-              applySnap(ws);
-              notify(`Operação booleana ${op.toUpperCase()} aplicada.`);
-            })
-            .catch((e) => notify(String(e), true));
+          if (selectedIds.length === 2) {
+            beeworksApi.booleanSelection(selectedIds[0], selectedIds[1], op).then(applySnap).catch((e) => notify(String(e), true));
+          }
         }}
-        onOffset={(deltaMm: number) => {
-          if (selectedIds.length === 0) return;
-          beeworksApi
-            .offsetSelection(selectedIds, deltaMm)
-            .then((ws) => {
-              applySnap(ws);
-              notify(`Offset ${deltaMm > 0 ? "+" : ""}${deltaMm.toFixed(2)} mm aplicado.`);
-            })
-            .catch((e) => notify(String(e), true));
+        onGroup={() => beeworksApi.groupSelection(selectedIds).then(applySnap).catch((e) => notify(String(e), true))}
+        onUngroup={() => beeworksApi.ungroupSelection(selectedIds).then(applySnap)}
+        onCombine={() => beeworksApi.combineSelection(selectedIds).then(applySnap).catch((e) => notify(String(e), true))}
+        onBreakApart={() => beeworksApi.breakApartSelection(selectedIds[0]).then(applySnap).catch((e) => notify(String(e), true))}
+        onMirror={(h) => beeworksApi.mirrorSelection(selectedIds, h).then(applySnap).catch((e) => notify(String(e), true))}
+        onOffset={(d) => beeworksApi.offsetSelection(selectedIds, d).then(applySnap).catch((e) => notify(String(e), true))}
+        onRunCam={handleRunCam}
+        onAutoFix={() => {
+          beeworksApi.autoFixGeometry().then(([n, ws]) => { applySnap(ws); notify(`${n} defeito(s) removido(s).`); });
         }}
-        onDelete={handleDelete}
+        onCompilePhSoft={() => {
+          beeworksApi.compileCurrentJob().then((c) => { setCompiled(c); notify(`PhSoft34: ${c.raw_bytes_len} B (${c.packet_count} pcts)`); }).catch((e) => notify(String(e), true));
+        }}
+        onOpenMachineModal={() => setShowMachineModal(true)}
+        onShowShortcuts={() => setShowShortcutsModal(true)}
+      />
+
+      <StandardBar
+        canUndo={snap.can_undo}
+        canRedo={snap.can_redo}
+        selectedCount={selectedIds.length}
+        hasClipboard={snap.has_clipboard}
+        zoomPct={zoomPct}
+        showRulers={showRulers}
+        showGrid={showGrid}
+        showGuides={showGuides}
+        snap={snapSettings}
+        onNewTab={() => beeworksApi.createTab({}).then(applySnap)}
+        onImportClick={() => fileInputRef.current?.click()}
+        onExportSvg={handleExportSvg}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onCopy={handleCopy}
+        onPaste={handlePaste}
+        onDuplicate={() => handleDuplicate()}
+        onZoomPreset={(pct) => setZoomPresetTrigger((prev) => ({ scalePct: pct, seq: (prev?.seq ?? 0) + 1 }))}
         onFitBed={() => setFitTrigger((n) => n + 1)}
+        onZoomSelection={() => setZoomSelectionTrigger((n) => n + 1)}
+        onToggleRulers={() => setShowRulers((v) => !v)}
+        onToggleGrid={() => setShowGrid((v) => !v)}
+        onToggleGuides={() => setShowGuides((v) => !v)}
+        onChangeSnap={setSnapSettings}
+      />
+
+      <PropertyBar
+        bedWidthMm={snap.bed_width_mm}
+        bedHeightMm={snap.bed_height_mm}
+        unitMode={unitMode}
+        nudgeMm={nudgeMm}
+        dupDxMm={dupDxMm}
+        dupDyMm={dupDyMm}
+        gridStepMm={gridStepMm}
+        entities={snap.entities}
+        selectedIds={selectedIds}
+        anchor9={anchor9}
+        keepAspect={keepAspect}
+        onChangeAnchor9={setAnchor9}
+        onToggleKeepAspect={() => setKeepAspect((k) => !k)}
+        onSetBedSize={(w, h) => beeworksApi.setBedSize({ width_mm: w, height_mm: h }).then(applySnap).catch((e) => notify(String(e), true))}
+        onChangeUnitMode={setUnitMode}
+        onChangeNudgeMm={setNudgeMm}
+        onChangeDupOffset={(dx, dy) => { setDupDxMm(dx); setDupDyMm(dy); }}
+        onChangeGridStepMm={setGridStepMm}
+        onSetBounds={(x_mm, y_mm, width_mm, height_mm) => {
+          beeworksApi
+            .setSelectionBounds({ ids: selectedIds, anchor: anchor9, x_mm, y_mm, width_mm, height_mm, keep_aspect: keepAspect })
+            .then(applySnap)
+            .catch((e) => notify(String(e), true));
+        }}
+        onRotateDeg={(deg) => {
+          beeworksApi.transformSelection({ ids: selectedIds, dx: 0, dy: 0, rotate_deg: deg }).then(applySnap).catch((e) => notify(String(e), true));
+        }}
+        onMirror={(h) => beeworksApi.mirrorSelection(selectedIds, h).then(applySnap).catch((e) => notify(String(e), true))}
+        onCornerRadius={(radius_mm) => beeworksApi.applyCornerRadius(selectedIds, radius_mm).then(applySnap).catch((e) => notify(String(e), true))}
+        onGroup={() => beeworksApi.groupSelection(selectedIds).then(applySnap).catch((e) => notify(String(e), true))}
+        onUngroup={() => beeworksApi.ungroupSelection(selectedIds).then(applySnap)}
+        onCombine={() => beeworksApi.combineSelection(selectedIds).then(applySnap).catch((e) => notify(String(e), true))}
+        onBreakApart={() => beeworksApi.breakApartSelection(selectedIds[0]).then(applySnap).catch((e) => notify(String(e), true))}
+        onAlign={handleAlign}
+        onBoolean={(op) => beeworksApi.booleanSelection(selectedIds[0], selectedIds[1], op).then(applySnap).catch((e) => notify(String(e), true))}
+        onOffset={(d) => beeworksApi.offsetSelection(selectedIds, d).then(applySnap).catch((e) => notify(String(e), true))}
       />
 
       <main className="workbench">
-        <Toolbar
-          activeTool={activeTool}
-          onSelectTool={(t) => {
-            setActiveTool(t);
-            if (t === "simulate") setActiveTab("cam");
-          }}
-        />
+        <Toolbar activeTool={activeTool} onSelectTool={setActiveTool} />
 
-        <VectorCanvas
-          bedWidthMm={snap.bed_width_mm}
-          bedHeightMm={snap.bed_height_mm}
-          entities={snap.entities}
-          selectedIds={selectedIds}
-          activeTool={activeTool}
+        <section className="center-workspace">
+          <DocumentTabs
+            tabs={snap.tabs}
+            activeTabId={snap.active_tab_id}
+            onSelectTab={(id) => beeworksApi.switchTab(id).then(applySnap)}
+            onCloseTab={(id) => beeworksApi.closeTab(id).then(applySnap)}
+            onNewTab={() => beeworksApi.createTab({}).then(applySnap)}
+          />
+
+          <VectorCanvas
+            bedWidthMm={snap.bed_width_mm}
+            bedHeightMm={snap.bed_height_mm}
+            entities={snap.entities}
+            selectedIds={selectedIds}
+            activeTool={activeTool}
+            camPlan={snap.cam_plan}
+            simPlaying={simPlaying}
+            simProgress={simProgress}
+            showRulers={showRulers}
+            showGrid={showGrid}
+            showGuides={showGuides}
+            gridStepMm={gridStepMm}
+            guides={guides}
+            snap={snapSettings}
+            keepAspect={keepAspect}
+            zoomPct={zoomPct}
+            fitTrigger={fitTrigger}
+            zoomPresetTrigger={zoomPresetTrigger}
+            zoomSelectionTrigger={zoomSelectionTrigger}
+            onSelectIds={setSelectedIds}
+            onCommitMove={(dx, dy) => beeworksApi.transformSelection({ ids: selectedIds, dx, dy }).then(applySnap)}
+            onCommitScale={(b) =>
+              beeworksApi
+                .setSelectionBounds({
+                  ids: selectedIds,
+                  anchor: "top_left",
+                  x_mm: b.x_mm,
+                  y_mm: b.y_mm,
+                  width_mm: b.width_mm,
+                  height_mm: b.height_mm,
+                  keep_aspect: false,
+                })
+                .then(applySnap)
+            }
+            onCommitRotate={(rotate_deg, pivot) =>
+              beeworksApi
+                .transformSelection({ ids: selectedIds, dx: 0, dy: 0, rotate_deg, pivot_x: pivot.x, pivot_y: pivot.y })
+                .then(applySnap)
+            }
+            onCommitSkew={(skew_x_deg, skew_y_deg, pivot) =>
+              beeworksApi
+                .transformSelection({ ids: selectedIds, dx: 0, dy: 0, skew_x_deg, skew_y_deg, pivot_x: pivot.x, pivot_y: pivot.y })
+                .then(applySnap)
+            }
+            onCreateRect={(x, y, width, height) => {
+              beeworksApi.addRectangle({ x, y, width, height, corner_radius_mm: 0, pen_index: activePen }).then((ws) => { applySnap(ws); setActiveTool("select"); });
+            }}
+            onCreateEllipse={(cx, cy, rx, ry) => {
+              beeworksApi.addEllipse({ cx, cy, rx, ry, pen_index: activePen }).then((ws) => { applySnap(ws); setActiveTool("select"); });
+            }}
+            onCreatePolygon={(cx, cy, radius) => {
+              beeworksApi.addPolygon({ cx, cy, radius, sides: 6, pen_index: activePen }).then((ws) => { applySnap(ws); setActiveTool("select"); });
+            }}
+            onCreateLine={(x1, y1, x2, y2) => {
+              beeworksApi.addLine({ x1, y1, x2, y2, pen_index: activePen }).then((ws) => { applySnap(ws); setActiveTool("select"); });
+            }}
+            onAddGuide={(axis, posMm) => setGuides((prev) => [...prev, { id: `${Date.now()}-${Math.random()}`, axis, posMm }])}
+            onRemoveGuide={(id) => setGuides((prev) => prev.filter((g) => g.id !== id))}
+            onCursorMoveMm={setCursorMm}
+            onZoomPctChange={setZoomPct}
+            onToggleSimPlay={() => {
+              if (!simPlaying && simProgress >= 100) setSimProgress(0);
+              setSimPlaying((p) => !p);
+            }}
+            onChangeSimProgress={(pct) => {
+              setSimPlaying(false);
+              setSimProgress(pct);
+            }}
+            onContextAction={(act) => {
+              if (act === "copy") handleCopy();
+              if (act === "paste") handlePaste();
+              if (act === "duplicate") handleDuplicate();
+              if (act === "center") handleAlign("center_on_bed");
+              if (act === "group") beeworksApi.groupSelection(selectedIds).then(applySnap);
+              if (act === "ungroup") beeworksApi.ungroupSelection(selectedIds).then(applySnap);
+              if (act === "mirror_h") beeworksApi.mirrorSelection(selectedIds, true).then(applySnap);
+              if (act === "delete") handleDelete();
+            }}
+          />
+        </section>
+
+        <RightDock
+          layers={snap.layers}
+          selectedLayerId={selectedLayerId}
           camPlan={snap.cam_plan}
-          simProgress={simProgress}
-          fitTrigger={fitTrigger}
-          onSelectIds={setSelectedIds}
-          onMoveSelection={(dx, dy) => {
+          compiled={compiled}
+          ports={ports}
+          probe={probe}
+          onSelectLayer={setSelectedLayerId}
+          onEditLayer={setEditingLayer}
+          onMoveLayer={(layerId, delta) => beeworksApi.moveLayerOrder(layerId, delta).then(applySnap)}
+          onToggleOutput={(layerId, nextOut) => beeworksApi.toggleLayerOutput(layerId, nextOut).then(applySnap).catch((e) => notify(String(e), true))}
+          onScanPorts={() => {
+            beeworksApi.scanSerialPorts().then((list) => { setPorts(list); notify(`${list.length} porta(s) detectada(s).`); }).catch((e) => notify(String(e), true));
+          }}
+          onProbeHardware={(mode, target) => {
             beeworksApi
-              .transformSelection({ ids: selectedIds, dx, dy })
-              .then(applySnap)
+              .probeHardware({ mode, usb_port: mode === "usb" ? target : undefined, udp_ip: mode === "udp" ? target : undefined, timeout_ms: 500 })
+              .then((res) => { setProbe(res); notify(`Leitura concluída: ${res.endpoint_label}`); })
               .catch((e) => notify(String(e), true));
           }}
-          onCreateRect={(x, y, width, height) => {
-            beeworksApi
-              .addRectangle({ x, y, width, height, corner_radius_mm: 0, pen_index: activePen })
-              .then((ws) => {
-                applySnap(ws);
-                setActiveTool("select");
-              })
-              .catch((e) => notify(String(e), true));
+          onOpenMachineModal={() => setShowMachineModal(true)}
+          onRunCam={handleRunCam}
+          onAutoFix={() => {
+            beeworksApi.autoFixGeometry().then(([n, ws]) => { applySnap(ws); notify(`${n} defeito(s) removido(s).`); });
           }}
-          onCreateEllipse={(cx, cy, rx, ry) => {
-            beeworksApi
-              .addEllipse({ cx, cy, rx, ry, pen_index: activePen })
-              .then((ws) => {
-                applySnap(ws);
-                setActiveTool("select");
-              })
-              .catch((e) => notify(String(e), true));
+          onCompilePhSoft={() => {
+            beeworksApi.compileCurrentJob().then((c) => { setCompiled(c); notify(`PhSoft34 compilado: ${c.raw_bytes_len} bytes`); }).catch((e) => notify(String(e), true));
           }}
-          onCreatePolygon={(cx, cy, radius) => {
-            beeworksApi
-              .addPolygon({ cx, cy, radius, sides: 6, pen_index: activePen })
-              .then((ws) => {
-                applySnap(ws);
-                setActiveTool("select");
-              })
-              .catch((e) => notify(String(e), true));
+          onFitBed={() => setFitTrigger((n) => n + 1)}
+          onSafeStop={() => {
+            setSimPlaying(false);
+            setActiveTool("select");
+            notify("Parada de Segurança acionada.");
           }}
-          onCreateLine={(x1, y1, x2, y2) => {
-            beeworksApi
-              .addLine({ x1, y1, x2, y2, pen_index: activePen })
-              .then((ws) => {
-                applySnap(ws);
-                setActiveTool("select");
-              })
-              .catch((e) => notify(String(e), true));
-          }}
-          onCursorMoveMm={setCursorMm}
-          onZoomPctChange={setZoomPct}
         />
 
-        <aside className="inspector">
-          <div className="inspector-tabs">
-            <button
-              type="button"
-              className={`tab-btn ${activeTab === "layers" ? "active" : ""}`}
-              onClick={() => setActiveTab("layers")}
-            >
-              Camadas
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${activeTab === "cam" ? "active" : ""}`}
-              onClick={() => setActiveTab("cam")}
-            >
-              CAM
-            </button>
-            <button
-              type="button"
-              className={`tab-btn ${activeTab === "hardware" ? "active" : ""}`}
-              onClick={() => setActiveTab("hardware")}
-            >
-              Hardware
-            </button>
-          </div>
-
-          <div className="inspector-body">
-            {activeTab === "layers" && (
-              <LayerInspector
-                layers={snap.layers}
-                selectedLayerId={selectedLayerId}
-                layerErrors={snap.layer_errors}
-                onSelectLayer={setSelectedLayerId}
-                onSaveLayerParams={handleSaveLayerParams}
-              />
-            )}
-
-            {activeTab === "cam" && (
-              <CamInspector
-                config={camConfig}
-                plan={snap.cam_plan}
-                compiled={compiled}
-                simPlaying={simPlaying}
-                simProgress={simProgress}
-                onChangeConfig={setCamConfig}
-                onRunCam={handleRunCam}
-                onAutoFix={() => {
-                  beeworksApi
-                    .autoFixGeometry()
-                    .then(([removed, ws]) => {
-                      applySnap(ws);
-                      notify(`${removed} defeito(s) removido(s) automaticamente.`);
-                    })
-                    .catch((e) => notify(String(e), true));
-                }}
-                onCompilePhSoft={() => {
-                  beeworksApi
-                    .compileCurrentJob()
-                    .then((res) => {
-                      setCompiled(res);
-                      notify(`Job PhSoft34 compilado (${res.raw_bytes_len} bytes).`);
-                    })
-                    .catch((e) => notify(String(e), true));
-                }}
-                onToggleSimPlay={() => {
-                  if (!simPlaying && simProgress >= 100) setSimProgress(0);
-                  setSimPlaying((p) => !p);
-                }}
-                onChangeSimProgress={(pct) => {
-                  setSimPlaying(false);
-                  setSimProgress(pct);
-                }}
-              />
-            )}
-
-            {activeTab === "hardware" && (
-              <HardwarePanel
-                ports={ports}
-                probe={probe}
-                pulseResult={pulseRes}
-                rotaryResult={rotaryRes}
-                onScanPorts={() => {
-                  beeworksApi
-                    .scanSerialPorts()
-                    .then((list) => {
-                      setPorts(list);
-                      notify(`${list.length} porta(s) COM encontrada(s).`);
-                    })
-                    .catch((e) => notify(String(e), true));
-                }}
-                onProbeHardware={(mode, target) => {
-                  beeworksApi
-                    .probeHardware({
-                      mode,
-                      usb_port: mode === "usb" ? target : undefined,
-                      udp_ip: mode === "udp" ? target : undefined,
-                      timeout_ms: 500,
-                    })
-                    .then((res) => {
-                      setProbe(res);
-                      notify(`Leitura concluída: ${res.endpoint_label}`);
-                    })
-                    .catch((e) => notify(String(e), true));
-                }}
-                onCalcPulse={(current_um, expected_mm, measured_mm) => {
-                  beeworksApi
-                    .calcPulse({ current_um, expected_mm, measured_mm })
-                    .then(setPulseRes)
-                    .catch((e) => notify(String(e), true));
-                }}
-                onCalcRotary={(microsteps, driven_teeth, motor_teeth, diameter_mm) => {
-                  beeworksApi
-                    .calcRotary({ microsteps, driven_teeth, motor_teeth, diameter_mm })
-                    .then(setRotaryRes)
-                    .catch((e) => notify(String(e), true));
-                }}
-                onResetSafeMode={() => {
-                  setSimPlaying(false);
-                  setActiveTool("select");
-                  notify("Parada de Segurança acionada: simulação interrompida.");
-                }}
-              />
-            )}
-          </div>
-        </aside>
+        <VerticalPalette
+          palette={snap.palette}
+          activePen={activePen}
+          onPickPen={(pen) => {
+            setActivePen(pen);
+            setSelectedLayerId(pen);
+            if (selectedIds.length > 0) {
+              beeworksApi.assignLayer(selectedIds, pen).then(applySnap);
+            }
+          }}
+        />
       </main>
 
-      <PaletteBar
-        palette={snap.palette}
-        activePen={activePen}
+      <StatusBar
+        entities={snap.entities}
+        selectedIds={selectedIds}
         cursorMm={cursorMm}
         zoomPct={zoomPct}
-        selectedCount={selectedIds.length}
-        isTauri={isTauriRuntime()}
-        onPickPen={(pen) => {
-          setActivePen(pen);
-          setSelectedLayerId(pen);
-          if (selectedIds.length > 0) {
-            beeworksApi
-              .assignLayer(selectedIds, pen)
-              .then(applySnap)
-              .catch((e) => notify(String(e), true));
-          }
-        }}
+        unitMode={unitMode}
+        snap={snapSettings}
+        hardwareLabel={probe ? `${probe.endpoint_label} (${probe.machine_key})` : "Controladora Offline"}
+        hardwareConnected={Boolean(probe)}
       />
+
+      {editingLayer && (
+        <LayerEditModal
+          layer={editingLayer}
+          onClose={() => setEditingLayer(null)}
+          onSave={(layerId, params: LayerParams) => {
+            beeworksApi.updateLayerParams(layerId, params).then((ws) => {
+              applySnap(ws);
+              notify("Parâmetros da camada salvos.");
+            }).catch((e) => notify(String(e), true));
+          }}
+        />
+      )}
+
+      {showMachineModal && (
+        <MachineModal
+          probe={probe}
+          camConfig={camConfig}
+          pulseRes={pulseRes}
+          rotaryRes={rotaryRes}
+          onChangeCamConfig={setCamConfig}
+          onCalcPulse={(current_um, expected_mm, measured_mm) => {
+            beeworksApi.calcPulse({ current_um, expected_mm, measured_mm }).then(setPulseRes).catch((e) => notify(String(e), true));
+          }}
+          onCalcRotary={(microsteps, driven_teeth, motor_teeth, diameter_mm) => {
+            beeworksApi.calcRotary({ microsteps, driven_teeth, motor_teeth, diameter_mm }).then(setRotaryRes).catch((e) => notify(String(e), true));
+          }}
+          onClose={() => setShowMachineModal(false)}
+        />
+      )}
+
+      {showShortcutsModal && (
+        <div className="modal-backdrop" onClick={() => setShowShortcutsModal(false)}>
+          <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <span>Atalhos Rápidos BeeWorks (Corel + Laser)</span>
+              <button type="button" className="btn-secondary" onClick={() => setShowShortcutsModal(false)}>Fechar</button>
+            </div>
+            <div className="stat-grid mono" style={{ fontSize: 11 }}>
+              <div className="stat-cell">V / F10 / Z / H : Seleção / Nós / Zoom / Pan</div>
+              <div className="stat-cell">F6 / F7 / Y / L : Retângulo / Elipse / Polígono / Linha</div>
+              <div className="stat-cell">2º Clique no Objeto : Alças Rotação / Skew + Pivô</div>
+              <div className="stat-cell">P / L / R / T / B / C / E : Alinhamentos Corel</div>
+              <div className="stat-cell">Ctrl+D / + : Duplicar (com passo / no lugar)</div>
+              <div className="stat-cell">Ctrl+G / U / L / K : Agrupar / Desagrupar / Combinar</div>
+              <div className="stat-cell">F4 / Shift+F2 : Enquadrar Mesa / Seleção</div>
+              <div className="stat-cell">Setas (+Shift) : Nudge preciso em mm</div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className={`toast ${toast.alert ? "alert" : ""}`} role="status">
