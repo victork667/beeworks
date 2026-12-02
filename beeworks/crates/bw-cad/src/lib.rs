@@ -22,8 +22,9 @@ pub use nodes::{
     EllipseMode,
 };
 pub use ops::{
-    align_entities, array_clone, boolean_paths, break_apart_entity, combine_entities,
-    group_entities, offset_path, transform_entities, ungroup_entities, AlignOp, BooleanOpKind,
+    align_entities, array_clone, array_clone_circular, auto_boundary, boolean_paths,
+    break_apart_entity, combine_entities, distribute_entities, group_entities, offset_copies,
+    offset_path, transform_entities, ungroup_entities, AlignOp, BooleanOpKind, DistributeOp,
 };
 pub use palette::{
     nearest_palette_pen, swatch_for_pen, tokens, PaletteSwatch, BEEWORKS_DEFAULT_PALETTE,
@@ -482,5 +483,47 @@ mod tests {
         } else {
             panic!("expected circle");
         }
+    }
+
+    #[test]
+    fn entrega4_distribute_circular_array_offset_copies_and_boundary() {
+        let mut doc = Document::new("Entrega4", 1000.0, 600.0);
+        let a = doc.add_entity(
+            0,
+            Path2D::rectangle(0.0, 0.0, 40.0, 40.0, 0.0).unwrap(),
+            Some("A".into()),
+        );
+        let b = doc.add_entity(
+            0,
+            Path2D::rectangle(60.0, 0.0, 40.0, 40.0, 0.0).unwrap(),
+            Some("B".into()),
+        );
+        let c = doc.add_entity(
+            0,
+            Path2D::rectangle(200.0, 0.0, 40.0, 40.0, 0.0).unwrap(),
+            Some("C".into()),
+        );
+
+        distribute_entities(&mut doc, &[a, b, c], DistributeOp::CentersH, false).unwrap();
+        let bb_b = doc.selection_bbox(&[b]).unwrap();
+        assert!((bb_b.center().x - 120.0).abs() < 1e-4);
+
+        let circ = array_clone_circular(&mut doc, &[a], 4, 50.0, 360.0, false, None).unwrap();
+        assert_eq!(circ.len(), 3);
+
+        let offs = offset_copies(&mut doc, &[a], 2.0, 2, true).unwrap();
+        assert_eq!(offs.len(), 2);
+        let outer_off = doc.selection_bbox(&[offs[1]]).unwrap();
+        assert!((outer_off.width() - 48.0).abs() < 0.2);
+
+        let r1 = Path2D::rectangle(10.0, 10.0, 50.0, 50.0, 0.0).unwrap();
+        let r2 = Path2D::rectangle(35.0, 10.0, 50.0, 50.0, 0.0).unwrap();
+        let bnd = auto_boundary(&[r1.clone(), r2.clone()], 0.05).unwrap();
+        let bnd_bb = bnd.bbox(0.05).unwrap();
+        assert!((bnd_bb.width() - 75.0).abs() < 0.2);
+
+        let front_minus_back =
+            boolean_paths(&r1, &r2, BooleanOpKind::FrontMinusBack, 0.05).unwrap();
+        assert!((front_minus_back.bbox(0.05).unwrap().min_x - 60.0).abs() < 0.2);
     }
 }

@@ -1376,6 +1376,11 @@ export function VectorCanvas(props: Props) {
   const [hoverDimId, setHoverDimId] = useState<number | null>(null);
   const [dimCursorMm, setDimCursorMm] = useState<Point2 | null>(null);
   const [dimBanner, setDimBanner] = useState<string | null>(null);
+  const [measurePts, setMeasurePts] = useState<{ p1: Point2 | null; p2: Point2 | null; locked: boolean }>({
+    p1: null,
+    p2: null,
+    locked: false,
+  });
   const [inlineDimEdit, setInlineDimEdit] = useState<{
     dimId: number | null;
     kind: CanvasDimKind | null;
@@ -1426,6 +1431,9 @@ export function VectorCanvas(props: Props) {
       setDimHoverTarget(null);
       setDimCursorMm(null);
       setHoverDimId(null);
+    }
+    if (props.activeTool !== "measure") {
+      setMeasurePts({ p1: null, p2: null, locked: false });
     }
   }, [props.activeTool]);
 
@@ -2872,6 +2880,54 @@ export function VectorCanvas(props: Props) {
     }
 
     // CAM Overlay
+    if (props.activeTool === "measure" && measurePts.p1 && measurePts.p2) {
+      const a = measurePts.p1;
+      const b = measurePts.p2;
+      const ax = toX(a.x);
+      const ay = toY(a.y);
+      const bx = toX(b.x);
+      const by = toY(b.y);
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy);
+      const angDeg = ((Math.atan2(dy, dx) * 180) / Math.PI).toFixed(1);
+      ctx.save();
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "#2DD4BF";
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+      for (const [pxp, pyp] of [[ax, ay], [bx, by]]) {
+        ctx.fillStyle = "#FFD038";
+        ctx.beginPath();
+        ctx.arc(pxp, pyp, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const lbl = `L: ${dist.toFixed(2)} mm · ΔX: ${Math.abs(dx).toFixed(2)} · ΔY: ${Math.abs(dy).toFixed(2)} · ${angDeg}°`;
+      ctx.font = "10.5px 'JetBrains Mono', monospace";
+      const lw = ctx.measureText(lbl).width + 14;
+      const mx = Math.max(RULER_SIZE + 8, Math.min(width - lw - 8, (ax + bx) * 0.5 - lw * 0.5));
+      const my = Math.max(RULER_SIZE + 8, (ay + by) * 0.5 - 26);
+      ctx.fillStyle = "rgba(13, 14, 16, 0.94)";
+      ctx.fillRect(mx, my, lw, 20);
+      ctx.strokeStyle = "#2DD4BF";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(mx, my, lw, 20);
+      ctx.fillStyle = "#F4F5F7";
+      ctx.fillText(lbl, mx + 7, my + 14);
+      ctx.restore();
+    }
+
     if (props.camPlan && (props.activeTool === "simulate" || props.simPlaying || props.simProgress < 100)) {
       const workBb = props.camPlan.toolpath.work_bbox;
       if (workBb) {
@@ -3180,6 +3236,7 @@ export function VectorCanvas(props: Props) {
     dimHoverTarget,
     dimCursorMm,
     inlineDimEdit,
+    measurePts,
     selectedDimId,
     hoverDimId,
     dimFirstPt,
@@ -3374,6 +3431,16 @@ export function VectorCanvas(props: Props) {
 
     if (props.activeTool === "text") {
       props.onPlaceTextAt(liveSnap ? liveSnap.point : mm);
+      return;
+    }
+
+    if (props.activeTool === "measure") {
+      const target = liveSnap ? liveSnap.point : mm;
+      if (!measurePts.p1 || measurePts.locked) {
+        setMeasurePts({ p1: target, p2: target, locked: false });
+      } else {
+        setMeasurePts({ p1: measurePts.p1, p2: target, locked: true });
+      }
       return;
     }
 
@@ -3801,7 +3868,8 @@ export function VectorCanvas(props: Props) {
         props.activeTool === "polygon" ||
         props.activeTool === "line" ||
         props.activeTool === "bezier" ||
-        props.activeTool === "text"
+        props.activeTool === "text" ||
+        props.activeTool === "measure"
       ) {
         const s = computeSinglePointSnap(
           mm,
@@ -3817,6 +3885,9 @@ export function VectorCanvas(props: Props) {
         setLiveSnap(s);
         if (props.activeTool === "bezier") {
           setBezierCursorMm(s ? s.point : mm);
+        }
+        if (props.activeTool === "measure" && measurePts.p1 && !measurePts.locked) {
+          setMeasurePts((prev) => ({ ...prev, p2: s ? s.point : mm }));
         }
       } else {
         setLiveSnap(null);

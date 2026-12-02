@@ -20,6 +20,7 @@ import type {
   CompiledSummaryDto,
   DimAnchor,
   DistanceAxis,
+  DistributeOp,
   EllipseMode,
   EntityNodesDto,
   ExportedFileDto,
@@ -2030,6 +2031,234 @@ class LocalFallbackStore {
       cam_config: parsed.cam_config ?? null,
     };
   }
+
+  distributeSelection(ids: number[], op: DistributeOp, toBed: boolean): WorkspaceSnapshot {
+    const tab = this.active();
+    const items = tab.snap.entities
+      .filter((e) => ids.includes(e.id) && e.bbox)
+      .map((e) => ({ ent: e, bb: e.bbox! }));
+    if (items.length < 2) throw new Error("Selecione pelo menos 2 objetos para distribuir");
+    if (items.length === 2 && !toBed) return this.buildSnapshot();
+    this.checkpoint();
+    const isH = op === "centers_h" || op === "spacing_h";
+    items.sort((a, b) =>
+      isH
+        ? (a.bb.min_x + a.bb.max_x) * 0.5 - (b.bb.min_x + b.bb.max_x) * 0.5
+        : (a.bb.min_y + a.bb.max_y) * 0.5 - (b.bb.min_y + b.bb.max_y) * 0.5
+    );
+    const n = items.length;
+    if (op === "centers_h") {
+      const minC = toBed ? (items[0].bb.max_x - items[0].bb.min_x) * 0.5 : (items[0].bb.min_x + items[0].bb.max_x) * 0.5;
+      const maxC = toBed ? tab.snap.bed_width_mm - (items[n - 1].bb.max_x - items[n - 1].bb.min_x) * 0.5 : (items[n - 1].bb.min_x + items[n - 1].bb.max_x) * 0.5;
+      const step = (maxC - minC) / Math.max(1, n - 1);
+      items.forEach((it, idx) => {
+        const dx = minC + idx * step - (it.bb.min_x + it.bb.max_x) * 0.5;
+        this.applyTransformToEntityNoCheckpoint(it.ent, dx, 0, 1, 1, 0, 0);
+      });
+    } else if (op === "centers_v") {
+      const minC = toBed ? (items[0].bb.max_y - items[0].bb.min_y) * 0.5 : (items[0].bb.min_y + items[0].bb.max_y) * 0.5;
+      const maxC = toBed ? tab.snap.bed_height_mm - (items[n - 1].bb.max_y - items[n - 1].bb.min_y) * 0.5 : (items[n - 1].bb.min_y + items[n - 1].bb.max_y) * 0.5;
+      const step = (maxC - minC) / Math.max(1, n - 1);
+      items.forEach((it, idx) => {
+        const dy = minC + idx * step - (it.bb.min_y + it.bb.max_y) * 0.5;
+        this.applyTransformToEntityNoCheckpoint(it.ent, 0, dy, 1, 1, 0, 0);
+      });
+    } else if (op === "spacing_h") {
+      const sumW = items.reduce((s, it) => s + (it.bb.max_x - it.bb.min_x), 0);
+      const startX = toBed ? 0 : items[0].bb.min_x;
+      const endX = toBed ? tab.snap.bed_width_mm : items[n - 1].bb.max_x;
+      const gap = (endX - startX - sumW) / (toBed ? n + 1 : Math.max(1, n - 1));
+      let cursor = toBed ? startX + gap : startX;
+      for (const it of items) {
+        const w = it.bb.max_x - it.bb.min_x;
+        this.applyTransformToEntityNoCheckpoint(it.ent, cursor - it.bb.min_x, 0, 1, 1, 0, 0);
+        cursor += w + gap;
+      }
+    } else {
+      const sumH = items.reduce((s, it) => s + (it.bb.max_y - it.bb.min_y), 0);
+      const startY = toBed ? 0 : items[0].bb.min_y;
+      const endY = toBed ? tab.snap.bed_height_mm : items[n - 1].bb.max_y;
+      const gap = (endY - startY - sumH) / (toBed ? n + 1 : Math.max(1, n - 1));
+      let cursor = toBed ? startY + gap : startY;
+      for (const it of items) {
+        const h = it.bb.max_y - it.bb.min_y;
+        this.applyTransformToEntityNoCheckpoint(it.ent, 0, cursor - it.bb.min_y, 1, 1, 0, 0);
+        cursor += h + gap;
+      }
+    }
+    return this.buildSnapshot();
+  }
+
+  autoBoundarySelection(ids: number[]): WorkspaceSnapshot {
+    const tab = this.active();
+    const targets = tab.snap.entities.filter((e) => ids.includes(e.id) && e.bbox);
+    if (targets.length === 0) throw new Error("Selecione pelo menos 1 objeto");
+    const bb = computeBBox(targets.flatMap((t) => t.subpaths.flatMap((s) => s.points)));
+    if (!bb) throw new Error("Seleção sem geometria");
+    const sp = buildRoundedRectSubPath(
+      bb.min_x,
+      bb.min_y,
+      bb.max_x - bb.min_x,
+      bb.max_y - bb.min_y,
+      [0, 0, 0, 0]
+    );
+    return this.addEntity([], true, targets[0].layer_id, "Limite Externo", null, [sp]);
+  }
+
+  arrayRectSelection(req: {
+    ids: number[];
+    count_x: number;
+    count_y: number;
+    offset_x_mm: number;
+    offset_y_mm: number;
+    dislocation_x_mm: number;
+    dislocation_y_mm: number;
+  }): WorkspaceSnapshot {
+    const tab = this.active();
+    const originals = tab.snap.entities.filter((e) => req.ids.includes(e.id) && e.bbox);
+    if (originals.length === 0) throw new Error("Nenhuma entidade selecionada");
+    const bb = computeBBox(originals.flatMap((t) => t.subpaths.flatMap((s) => s.points)))!;
+    const stepX = bb.max_x - bb.min_x + req.offset_x_mm;
+    const stepY = bb.max_y - bb.min_y + req.offset_y_mm;
+    this.checkpoint();
+    for (let iy = 0; iy < Math.max(1, req.count_y); iy++) {
+      for (let ix = 0; ix < Math.max(1, req.count_x); ix++) {
+        if (ix === 0 && iy === 0) continue;
+        const dx = ix * stepX + iy * req.dislocation_x_mm;
+        const dy = iy * stepY + ix * req.dislocation_y_mm;
+        for (const orig of originals) {
+          const clone = this.clone(orig);
+          clone.id = tab.nextEntityId++;
+          const bps = tab.bezierPaths[orig.id] ?? orig.bezier_subpaths;
+          if (bps) {
+            tab.bezierPaths[clone.id] = this.clone(bps);
+          }
+          this.applyTransformToEntityNoCheckpoint(clone, dx, dy, 1, 1, 0, 0);
+          tab.snap.entities.push(clone);
+        }
+      }
+    }
+    return this.buildSnapshot();
+  }
+
+  arrayCircularSelection(req: {
+    ids: number[];
+    count: number;
+    radius_mm: number;
+    total_angle_deg: number;
+    rotate_copies: boolean;
+  }): WorkspaceSnapshot {
+    const tab = this.active();
+    const originals = tab.snap.entities.filter((e) => req.ids.includes(e.id) && e.bbox);
+    if (originals.length === 0) throw new Error("Nenhuma entidade selecionada");
+    const count = Math.max(2, req.count);
+    const bb = computeBBox(originals.flatMap((t) => t.subpaths.flatMap((s) => s.points)))!;
+    const selC = { x: (bb.min_x + bb.max_x) * 0.5, y: (bb.min_y + bb.max_y) * 0.5 };
+    const piv = { x: selC.x, y: selC.y + req.radius_mm };
+    const baseVec = { x: selC.x - piv.x, y: selC.y - piv.y };
+    const stepDeg =
+      Math.abs(req.total_angle_deg) >= 359.9
+        ? req.total_angle_deg / count
+        : req.total_angle_deg / Math.max(1, count - 1);
+    this.checkpoint();
+    for (let i = 1; i < count; i++) {
+      const angRad = ((stepDeg * i) * Math.PI) / 180;
+      const cosA = Math.cos(angRad);
+      const sinA = Math.sin(angRad);
+      const tx = piv.x + baseVec.x * cosA - baseVec.y * sinA;
+      const ty = piv.y + baseVec.x * sinA + baseVec.y * cosA;
+      const dx = tx - selC.x;
+      const dy = ty - selC.y;
+      const mapPt = (pt: Point2): Point2 => {
+        if (!req.rotate_copies) return { x: pt.x + dx, y: pt.y + dy };
+        const lx = pt.x - selC.x;
+        const ly = pt.y - selC.y;
+        return {
+          x: selC.x + lx * cosA - ly * sinA + dx,
+          y: selC.y + lx * sinA + ly * cosA + dy,
+        };
+      };
+      for (const orig of originals) {
+        const clone = this.clone(orig);
+        clone.id = tab.nextEntityId++;
+        const bps = tab.bezierPaths[orig.id] ?? orig.bezier_subpaths;
+        if (bps) {
+          const nextBps = this.clone(bps);
+          for (const sp of nextBps) {
+            sp.nodes = sp.nodes.map((n) => ({
+              ...n,
+              pos: mapPt(n.pos),
+              handle_in: n.handle_in ? mapPt(n.handle_in) : null,
+              handle_out: n.handle_out ? mapPt(n.handle_out) : null,
+            }));
+          }
+          tab.bezierPaths[clone.id] = nextBps;
+          this.syncEntityFromBezier(clone, nextBps);
+        } else {
+          clone.subpaths.forEach((sp) => (sp.points = sp.points.map(mapPt)));
+          clone.bbox = computeBBox(clone.subpaths.flatMap((s) => s.points));
+        }
+        tab.snap.entities.push(clone);
+      }
+    }
+    return this.buildSnapshot();
+  }
+
+  offsetCopiesSelection(req: {
+    ids: number[];
+    step_mm: number;
+    copies: number;
+    keep_original: boolean;
+  }): WorkspaceSnapshot {
+    const tab = this.active();
+    const originals = tab.snap.entities.filter((e) => req.ids.includes(e.id) && e.bbox);
+    if (originals.length === 0) throw new Error("Nenhuma entidade selecionada");
+    this.checkpoint();
+    const created: number[] = [];
+    for (const orig of originals) {
+      const bb = orig.bbox!;
+      const w = Math.max(1e-6, bb.max_x - bb.min_x);
+      const h = Math.max(1e-6, bb.max_y - bb.min_y);
+      const px = (bb.min_x + bb.max_x) * 0.5;
+      const py = (bb.min_y + bb.max_y) * 0.5;
+      for (let c = 1; c <= Math.max(1, req.copies); c++) {
+        const delta = req.step_mm * c;
+        const nw = Math.max(0.5, w + delta * 2);
+        const nh = Math.max(0.5, h + delta * 2);
+        const clone = this.clone(orig);
+        clone.id = tab.nextEntityId++;
+        clone.name = orig.name ? `${orig.name} (Contorno ${c})` : `Contorno ${c}`;
+        const bps = tab.bezierPaths[orig.id] ?? orig.bezier_subpaths;
+        if (bps) tab.bezierPaths[clone.id] = this.clone(bps);
+        this.applyTransformToEntityNoCheckpoint(clone, 0, 0, nw / w, nh / h, px, py);
+        tab.snap.entities.push(clone);
+        created.push(clone.id);
+      }
+    }
+    if (!req.keep_original && created.length > 0) {
+      const rem = new Set(req.ids);
+      tab.snap.entities = tab.snap.entities.filter((e) => !rem.has(e.id));
+    }
+    return this.buildSnapshot();
+  }
+
+  renameEntity(id: number, name: string): WorkspaceSnapshot {
+    this.checkpoint();
+    const ent = this.active().snap.entities.find((e) => e.id === id);
+    if (ent) ent.name = name.trim() || null;
+    return this.buildSnapshot();
+  }
+
+  setEntityFlags(req: { id: number; visible?: boolean; locked?: boolean; name?: string }): WorkspaceSnapshot {
+    this.checkpoint();
+    const ent = this.active().snap.entities.find((e) => e.id === req.id);
+    if (ent) {
+      if (req.visible !== undefined) ent.visible = req.visible;
+      if (req.locked !== undefined) ent.locked = req.locked;
+      if (req.name !== undefined) ent.name = req.name.trim() || null;
+    }
+    return this.buildSnapshot();
+  }
 }
 
 const fallback = new LocalFallbackStore();
@@ -2650,4 +2879,62 @@ export const beeworksApi = {
     isTauriRuntime()
       ? invoke("load_project_bw", { req: { bytes_base64, filename: filename ?? null } })
       : Promise.resolve(fallback.loadProjectBw(bytes_base64, filename)),
+
+  distributeSelection: (
+    ids: number[],
+    op: DistributeOp,
+    to_bed: boolean
+  ): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("distribute_selection", { req: { ids, op, to_bed } })
+      : Promise.resolve(fallback.distributeSelection(ids, op, to_bed)),
+
+  autoBoundarySelection: (ids: number[]): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("auto_boundary_selection", { ids })
+      : Promise.resolve(fallback.autoBoundarySelection(ids)),
+
+  arrayRectSelection: (req: {
+    ids: number[];
+    count_x: number;
+    count_y: number;
+    offset_x_mm: number;
+    offset_y_mm: number;
+    dislocation_x_mm: number;
+    dislocation_y_mm: number;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("array_rect_selection", { req })
+      : Promise.resolve(fallback.arrayRectSelection(req)),
+
+  arrayCircularSelection: (req: {
+    ids: number[];
+    count: number;
+    radius_mm: number;
+    total_angle_deg: number;
+    rotate_copies: boolean;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("array_circular_selection", { req })
+      : Promise.resolve(fallback.arrayCircularSelection(req)),
+
+  offsetCopiesSelection: (req: {
+    ids: number[];
+    step_mm: number;
+    copies: number;
+    keep_original: boolean;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("offset_copies_selection", { req })
+      : Promise.resolve(fallback.offsetCopiesSelection(req)),
+
+  renameEntity: (id: number, name: string): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("rename_entity", { req: { id, name } })
+      : Promise.resolve(fallback.renameEntity(id, name)),
+
+  setEntityFlags: (req: { id: number; visible?: boolean; locked?: boolean; name?: string }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_entity_flags", { req })
+      : Promise.resolve(fallback.setEntityFlags(req)),
 };

@@ -1,24 +1,39 @@
 import { useState } from "react";
 import { IconBeeHex, IconHoneycombCluster } from "./Icons";
 import type {
+  AlignOp,
+  BooleanOp,
   CamPlan,
   CompiledSummaryDto,
+  DistributeOp,
   HardwareProbeDto,
   Layer,
+  RenderEntityDto,
   SerialPortDto,
 } from "../types/beeworks";
 
 interface Props {
   layers: Layer[];
+  entities: RenderEntityDto[];
+  selectedIds: number[];
   selectedLayerId: number;
   camPlan: CamPlan | null;
   compiled: CompiledSummaryDto | null;
   ports: SerialPortDto[];
   probe: HardwareProbeDto | null;
   onSelectLayer: (id: number) => void;
+  onSelectIds: (ids: number[]) => void;
   onEditLayer: (layer: Layer) => void;
   onMoveLayer: (layerId: number, delta: number) => void;
   onToggleOutput: (layerId: number, nextOut: boolean) => void;
+  onToggleEntityFlags: (id: number, patch: { visible?: boolean; locked?: boolean }) => void;
+  onRenameEntity: (id: number, name: string) => void;
+  onAssignLayer: (ids: number[], pen: number) => void;
+  onAlign: (op: AlignOp) => void;
+  onDistribute: (op: DistributeOp, toBed: boolean) => void;
+  onBoolean: (op: BooleanOp) => void;
+  onAutoBoundary: () => void;
+  onOpenArrayModal: (tab: "rect" | "circular" | "offset") => void;
   onScanPorts: () => void;
   onProbeHardware: (mode: "usb" | "udp", target: string) => void;
   onOpenMachineModal: () => void;
@@ -33,15 +48,26 @@ interface Props {
 
 export function RightDock({
   layers,
+  entities,
+  selectedIds,
   selectedLayerId,
   camPlan,
   compiled,
   ports,
   probe,
   onSelectLayer,
+  onSelectIds,
   onEditLayer,
   onMoveLayer,
   onToggleOutput,
+  onToggleEntityFlags,
+  onRenameEntity,
+  onAssignLayer,
+  onAlign,
+  onDistribute,
+  onBoolean,
+  onAutoBoundary,
+  onOpenArrayModal,
   onScanPorts,
   onProbeHardware,
   onOpenMachineModal,
@@ -54,8 +80,13 @@ export function RightDock({
   onToggleCollapse,
 }: Props) {
   const [connTarget, setConnTarget] = useState("COM5");
+  const [dockTab, setDockTab] = useState<"laser" | "objects" | "align">("laser");
+  const [renamingId, setRenamingId] = useState<number | null>(null);
+  const [renameText, setRenameText] = useState("");
+  const [distToBed, setDistToBed] = useState(false);
   const activeLayer = layers.find((l) => l.id === selectedLayerId) ?? layers[0];
   const issueCount = camPlan?.issues.length ?? 0;
+  const selSet = new Set(selectedIds);
 
   if (collapsed) {
     return (
@@ -80,29 +111,286 @@ export function RightDock({
   }
 
   return (
-    <aside className="right-dock" aria-label="Camadas e Controle da Máquina">
-      {/* Upper: LaserSoft-style Layer Options table */}
-      <div className="dock-section">
-        <div className="dock-header">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <IconBeeHex size={13} />
-            Camadas (Ordem de Corte)
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <span className="mono" style={{ color: "var(--ink-muted)", fontSize: 10 }}>
-              Duplo clique: editar
+    <aside className="right-dock" aria-label="Camadas, Dockers e Controle da Máquina">
+      <div className="dock-tabs-bar">
+        <button
+          type="button"
+          className={`dock-tab-btn ${dockTab === "laser" ? "active" : ""}`}
+          onClick={() => setDockTab("laser")}
+        >
+          Laser
+        </button>
+        <button
+          type="button"
+          className={`dock-tab-btn ${dockTab === "objects" ? "active" : ""}`}
+          onClick={() => setDockTab("objects")}
+        >
+          Objetos ({entities.length})
+        </button>
+        <button
+          type="button"
+          className={`dock-tab-btn ${dockTab === "align" ? "active" : ""}`}
+          onClick={() => setDockTab("align")}
+        >
+          Alinhar
+        </button>
+      </div>
+
+      {dockTab === "objects" && (
+        <div className="dock-section" style={{ flex: 1, minHeight: 0 }}>
+          <div className="dock-header">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <IconBeeHex size={13} />
+              Gerenciador de Objetos
             </span>
             <button
               type="button"
               className="dock-collapse-btn"
               onClick={onToggleCollapse}
-              title="Recolher painel Laser & Camadas (F9)"
-              aria-label="Recolher painel direito"
+              title="Recolher painel (F9)"
             >
               »
             </button>
-          </span>
+          </div>
+          <div className="docker-scroll">
+            {layers.map((layer) => {
+              const items = entities.filter((e) => e.layer_id === layer.id);
+              if (items.length === 0) return null;
+              return (
+                <div key={layer.id} className="docker-card">
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11 }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+                      <span
+                        style={{
+                          width: 10,
+                          height: 10,
+                          borderRadius: 2,
+                          backgroundColor: layer.color_hex,
+                          display: "inline-block",
+                        }}
+                      />
+                      {layer.name}
+                    </span>
+                    <span className="mono" style={{ fontSize: 10, color: "var(--ink-muted)" }}>
+                      {items.length} obj.
+                    </span>
+                  </div>
+                  {items.map((ent) => {
+                    const isSel = selSet.has(ent.id);
+                    const isEditing = renamingId === ent.id;
+                    return (
+                      <div
+                        key={ent.id}
+                        className={`obj-tree-row ${isSel ? "selected" : ""}`}
+                        onClick={(ev) => {
+                          if (ev.shiftKey) {
+                            onSelectIds(
+                              isSel ? selectedIds.filter((x) => x !== ent.id) : [...selectedIds, ent.id]
+                            );
+                          } else {
+                            onSelectIds([ent.id]);
+                          }
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: "50%",
+                            backgroundColor: ent.is_construction ? "#A3A8B3" : ent.color_hex,
+                          }}
+                        />
+                        {isEditing ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            className="prop-input"
+                            style={{ height: 20, fontSize: 11, width: "100%" }}
+                            value={renameText}
+                            onClick={(ev) => ev.stopPropagation()}
+                            onChange={(ev) => setRenameText(ev.target.value)}
+                            onKeyDown={(ev) => {
+                              if (ev.key === "Enter") {
+                                onRenameEntity(ent.id, renameText);
+                                setRenamingId(null);
+                              } else if (ev.key === "Escape") {
+                                setRenamingId(null);
+                              }
+                            }}
+                            onBlur={() => setRenamingId(null)}
+                          />
+                        ) : (
+                          <span
+                            style={{
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              opacity: ent.visible ? 1 : 0.45,
+                            }}
+                            onDoubleClick={(ev) => {
+                              ev.stopPropagation();
+                              setRenamingId(ent.id);
+                              setRenameText(ent.name || `Objeto #${ent.id}`);
+                            }}
+                            title="Duplo clique para renomear"
+                          >
+                            {ent.name || `Objeto #${ent.id}`}
+                          </span>
+                        )}
+                        <select
+                          className="compact-select mono"
+                          style={{ height: 18, width: 42, fontSize: 9, padding: "0 2px" }}
+                          value={String(ent.layer_id)}
+                          onClick={(ev) => ev.stopPropagation()}
+                          onChange={(ev) => onAssignLayer([ent.id], Number(ev.target.value))}
+                          title="Mover para outra camada"
+                        >
+                          {layers.map((ly) => (
+                            <option key={ly.id} value={String(ly.id)}>
+                              C{String(ly.id).padStart(2, "0")}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="obj-icon-btn"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            onToggleEntityFlags(ent.id, { visible: !ent.visible });
+                          }}
+                          title={ent.visible ? "Ocultar objeto" : "Mostrar objeto"}
+                        >
+                          {ent.visible ? "👁" : "○"}
+                        </button>
+                        <button
+                          type="button"
+                          className="obj-icon-btn"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            onToggleEntityFlags(ent.id, { locked: !ent.locked });
+                          }}
+                          title={ent.locked ? "Desbloquear objeto" : "Bloquear objeto"}
+                        >
+                          {ent.locked ? "🔒" : "🔓"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
         </div>
+      )}
+
+      {dockTab === "align" && (
+        <div className="dock-section" style={{ flex: 1, minHeight: 0 }}>
+          <div className="dock-header">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <IconBeeHex size={13} />
+              Alinhar, Distribuir &amp; Modelar
+            </span>
+            <button
+              type="button"
+              className="dock-collapse-btn"
+              onClick={onToggleCollapse}
+              title="Recolher painel (F9)"
+            >
+              »
+            </button>
+          </div>
+          <div className="docker-scroll">
+            <div className="docker-card">
+              <div className="docker-title">Alinhar Objetos ({selectedIds.length} sel.)</div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 4 }}>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length < 2} onClick={() => onAlign("left")}>Esq (L)</button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length < 2} onClick={() => onAlign("center_horizontal")}>Centro H</button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length < 2} onClick={() => onAlign("right")}>Dir (R)</button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length < 2} onClick={() => onAlign("top")}>Topo (T)</button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length < 2} onClick={() => onAlign("center_vertical")}>Centro V</button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length < 2} onClick={() => onAlign("bottom")}>Base (B)</button>
+              </div>
+              <button type="button" className="btn-secondary" disabled={selectedIds.length < 1} onClick={() => onAlign("center_on_bed")}>
+                Centralizar na Mesa (P)
+              </button>
+            </div>
+
+            <div className="docker-card">
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <span className="docker-title">Distribuir</span>
+                <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 10 }}>
+                  <input type="checkbox" checked={distToBed} onChange={(e) => setDistToBed(e.target.checked)} />
+                  <span>Na Mesa</span>
+                </label>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length < 2} onClick={() => onDistribute("centers_h", distToBed)}>
+                  Centros H
+                </button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length < 2} onClick={() => onDistribute("centers_v", distToBed)}>
+                  Centros V
+                </button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length < 2} onClick={() => onDistribute("spacing_h", distToBed)}>
+                  Espaço H
+                </button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length < 2} onClick={() => onDistribute("spacing_v", distToBed)}>
+                  Espaço V
+                </button>
+              </div>
+            </div>
+
+            <div className="docker-card">
+              <div className="docker-title">Modelagem Booleana &amp; Limite</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4 }}>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length !== 2} onClick={() => onBoolean("weld")}>Soldar</button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length !== 2} onClick={() => onBoolean("trim")}>Aparar</button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length !== 2} onClick={() => onBoolean("intersect")}>Interseção</button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length !== 2} onClick={() => onBoolean("xor")}>XOR</button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length !== 2} onClick={() => onBoolean("front_minus_back")}>Frente - Verso</button>
+                <button type="button" className="btn-secondary" disabled={selectedIds.length !== 2} onClick={() => onBoolean("back_minus_front")}>Verso - Frente</button>
+              </div>
+              <button type="button" className="btn-primary" disabled={selectedIds.length < 1} onClick={onAutoBoundary}>
+                Gerar Limite Automático
+              </button>
+            </div>
+
+            <div className="docker-card">
+              <div className="docker-title">Produção em Lote</div>
+              <button type="button" className="btn-secondary" disabled={selectedIds.length < 1} onClick={() => onOpenArrayModal("rect")}>
+                Matriz Retangular / Circular...
+              </button>
+              <button type="button" className="btn-secondary" disabled={selectedIds.length < 1} onClick={() => onOpenArrayModal("offset")}>
+                Contorno Múltiplo (Kerf)...
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {dockTab === "laser" && (
+        <>
+          {/* Upper: LaserSoft-style Layer Options table */}
+          <div className="dock-section" style={{ flex: 1, minHeight: 0 }}>
+            <div className="dock-header">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <IconBeeHex size={13} />
+                Camadas (Ordem de Corte)
+              </span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <span className="mono" style={{ color: "var(--ink-muted)", fontSize: 10 }}>
+                  Duplo clique: editar
+                </span>
+                <button
+                  type="button"
+                  className="dock-collapse-btn"
+                  onClick={onToggleCollapse}
+                  title="Recolher painel Laser & Camadas (F9)"
+                  aria-label="Recolher painel direito"
+                >
+                  »
+                </button>
+              </span>
+            </div>
 
         <div className="layer-table-wrap">
           <div className="dock-watermark">
@@ -195,7 +483,7 @@ export function RightDock({
       </div>
 
       {/* Lower: LaserSoft-style Machine Control + BeeWorks zero-red cues */}
-      <div className="dock-section">
+      <div className="dock-section" style={{ flexShrink: 0 }}>
         <div className="dock-header">
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <IconBeeHex size={13} />
@@ -350,6 +638,8 @@ export function RightDock({
           </button>
         </div>
       </div>
+        </>
+      )}
     </aside>
   );
 }

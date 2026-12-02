@@ -1,12 +1,13 @@
 use crate::state::{
     AddBezierPathReq, AddEllipseModeReq, AddEllipseReq, AddFreehandReq, AddLineReq, AddPolygonReq,
-    AddRectReq, AddStarPolygonReq, AddVectorTextReq, AlignReq, AppState, AssignLayerReq,
-    BooleanReq, CalPulseReq, CalRotaryReq, CamRunReq, CommitNodeEditReq, CompiledSummaryDto,
-    CornerRadii4Req, CornerRadiusReq, CreateTabReq, DuplicateReq, EntityFlagsReq, EntityNodesDto,
-    ExportDocReq, ExportedFileDto, FilletCornersReq, HardwareProbeDto, HardwareProbeReq,
-    ImportBytesReq, ImportPathReq, LoadProjectBwReq, LoadedProjectDto, MirrorReq,
-    MoveCanvasDimReq, MoveLayerReq, MoveNodesBatchReq, NodeTopologyReq, OffsetReq, PasteReq,
-    PulseCalibrationDto, QuickConstraintReq, RotaryCalibrationDto, SaveProjectBwReq, SerialPortDto,
+    AddRectReq, AddStarPolygonReq, AddVectorTextReq, AlignReq, AppState, ArrayCircularReq,
+    ArrayRectReq, AssignLayerReq, BooleanReq, CalPulseReq, CalRotaryReq, CamRunReq,
+    CommitNodeEditReq, CompiledSummaryDto, CornerRadii4Req, CornerRadiusReq, CreateTabReq,
+    DistributeReq, DuplicateReq, EntityFlagsReq, EntityNodesDto, ExportDocReq, ExportedFileDto,
+    FilletCornersReq, HardwareProbeDto, HardwareProbeReq, ImportBytesReq, ImportPathReq,
+    LoadProjectBwReq, LoadedProjectDto, MirrorReq, MoveCanvasDimReq, MoveLayerReq,
+    MoveNodesBatchReq, NodeTopologyReq, OffsetCopiesReq, OffsetReq, PasteReq, PulseCalibrationDto,
+    QuickConstraintReq, RenameEntityReq, RotaryCalibrationDto, SaveProjectBwReq, SerialPortDto,
     SetBedSizeReq, SetBoundsReq, SketchCircleReq, SketchDimEditReq, SketchLineReq,
     SketchVariableReq, SmartDimReq, ToggleLayerOutputReq, TransformReq, UpdateLayerReq,
     UpsertCanvasDimReq, WorkspaceSnapshot,
@@ -644,4 +645,58 @@ pub fn load_project_bw(
 ) -> Result<LoadedProjectDto, String> {
     let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
     guard.load_project_bw(req)
+}
+
+#[tauri::command]
+pub fn distribute_selection(
+    state: State<'_, Mutex<AppState>>,
+    req: DistributeReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.distribute_selection(req)
+}
+
+#[tauri::command]
+pub fn auto_boundary_selection(
+    state: State<'_, Mutex<AppState>>,
+    ids: Vec<u64>,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.auto_boundary_selection(&ids)
+}
+
+#[tauri::command]
+pub fn array_rect_selection(
+    state: State<'_, Mutex<AppState>>,
+    req: ArrayRectReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.array_rect_selection(req)
+}
+
+#[tauri::command]
+pub fn array_circular_selection(
+    state: State<'_, Mutex<AppState>>,
+    req: ArrayCircularReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.array_circular_selection(req)
+}
+
+#[tauri::command]
+pub fn offset_copies_selection(
+    state: State<'_, Mutex<AppState>>,
+    req: OffsetCopiesReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.offset_copies_selection(req)
+}
+
+#[tauri::command]
+pub fn rename_entity(
+    state: State<'_, Mutex<AppState>>,
+    req: RenameEntityReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.rename_entity(req)
 }

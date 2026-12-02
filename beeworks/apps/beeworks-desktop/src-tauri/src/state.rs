@@ -1,13 +1,14 @@
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use bw_cad::{
-    align_entities, boolean_paths, break_apart_entity, break_subpath_at_node, close_subpath,
-    combine_entities, create_ellipse_mode, create_star_or_polygon, delete_node,
+    align_entities, array_clone, array_clone_circular, auto_boundary, boolean_paths,
+    break_apart_entity, break_subpath_at_node, close_subpath, combine_entities,
+    create_ellipse_mode, create_star_or_polygon, delete_node, distribute_entities,
     eval_sketch_expr, fillet_path_corners, group_entities, insert_node_de_casteljau,
-    join_end_nodes, move_node, move_node_handle, move_nodes_batch, offset_path,
+    join_end_nodes, move_node, move_node_handle, move_nodes_batch, offset_copies, offset_path,
     rectangle_with_4_radii, reverse_subpath, segment_to_curve, segment_to_line, set_node_type,
     set_segment_handles, set_start_node, simplify_polyline_rdp, solve_sketch, swatch_for_pen,
     transform_entities, ungroup_entities, vectorize_text, AlignOp, BBox2, BooleanOpKind,
-    CommandHistory, DistanceAxis, Document, EllipseMode, Entity, Layer, NodeType,
+    CommandHistory, DistanceAxis, DistributeOp, Document, EllipseMode, Entity, Layer, NodeType,
     ParametricSketch, Path2D, Point2, SketchConstraint, SketchSolveReport, SketchVariable,
     SubPath, Transform2D, BEEWORKS_DEFAULT_PALETTE,
 };
@@ -374,13 +375,15 @@ pub struct AlignReq {
     pub op: AlignOpDto,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BooleanOpDto {
     Weld,
     Trim,
     Intersect,
     Xor,
+    FrontMinusBack,
+    BackMinusFront,
 }
 
 impl From<BooleanOpDto> for BooleanOpKind {
@@ -390,8 +393,71 @@ impl From<BooleanOpDto> for BooleanOpKind {
             BooleanOpDto::Trim => BooleanOpKind::Trim,
             BooleanOpDto::Intersect => BooleanOpKind::Intersect,
             BooleanOpDto::Xor => BooleanOpKind::Xor,
+            BooleanOpDto::FrontMinusBack => BooleanOpKind::FrontMinusBack,
+            BooleanOpDto::BackMinusFront => BooleanOpKind::BackMinusFront,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DistributeOpDto {
+    CentersH,
+    CentersV,
+    SpacingH,
+    SpacingV,
+}
+
+impl From<DistributeOpDto> for DistributeOp {
+    fn from(v: DistributeOpDto) -> Self {
+        match v {
+            DistributeOpDto::CentersH => DistributeOp::CentersH,
+            DistributeOpDto::CentersV => DistributeOp::CentersV,
+            DistributeOpDto::SpacingH => DistributeOp::SpacingH,
+            DistributeOpDto::SpacingV => DistributeOp::SpacingV,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DistributeReq {
+    pub ids: Vec<u64>,
+    pub op: DistributeOpDto,
+    pub to_bed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArrayRectReq {
+    pub ids: Vec<u64>,
+    pub count_x: usize,
+    pub count_y: usize,
+    pub offset_x_mm: f64,
+    pub offset_y_mm: f64,
+    pub dislocation_x_mm: f64,
+    pub dislocation_y_mm: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArrayCircularReq {
+    pub ids: Vec<u64>,
+    pub count: usize,
+    pub radius_mm: f64,
+    pub total_angle_deg: f64,
+    pub rotate_copies: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OffsetCopiesReq {
+    pub ids: Vec<u64>,
+    pub step_mm: f64,
+    pub copies: usize,
+    pub keep_original: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenameEntityReq {
+    pub id: u64,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1788,6 +1854,119 @@ impl AppState {
         align_entities(&mut tab.doc, &req.ids, req.op.into()).map_err(|e| e.to_string())?;
         self.recompute_cam_if_present();
         Ok(self.snapshot())
+    }
+
+    pub fn distribute_selection(&mut self, req: DistributeReq) -> Result<WorkspaceSnapshot, String> {
+        if req.ids.len() < 2 {
+            return Err("Selecione pelo menos 2 objetos para distribuir".to_string());
+        }
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        distribute_entities(&mut tab.doc, &req.ids, req.op.into(), req.to_bed)
+            .map_err(|e| e.to_string())?;
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn auto_boundary_selection(&mut self, ids: &[u64]) -> Result<WorkspaceSnapshot, String> {
+        if ids.is_empty() {
+            return Err("Selecione pelo menos 1 objeto fechado".to_string());
+        }
+        let (paths, layer_id) = {
+            let doc = &self.active_tab().doc;
+            let mut paths = Vec::new();
+            let mut layer = 0u32;
+            for &id in ids {
+                if let Some(ent) = doc.entity(id) {
+                    if paths.is_empty() {
+                        layer = ent.layer_id;
+                    }
+                    paths.push(ent.path.clone());
+                }
+            }
+            (paths, layer)
+        };
+        let boundary = auto_boundary(&paths, 0.05).map_err(|e| e.to_string())?;
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        tab.doc
+            .add_entity(layer_id, boundary, Some("Limite Externo".to_string()));
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn array_rect_selection(&mut self, req: ArrayRectReq) -> Result<WorkspaceSnapshot, String> {
+        if req.ids.is_empty() {
+            return Err("Nenhuma entidade selecionada".to_string());
+        }
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        array_clone(
+            &mut tab.doc,
+            &req.ids,
+            req.count_x,
+            req.count_y,
+            req.offset_x_mm,
+            req.offset_y_mm,
+            req.dislocation_x_mm,
+            req.dislocation_y_mm,
+        )
+        .map_err(|e| e.to_string())?;
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn array_circular_selection(
+        &mut self,
+        req: ArrayCircularReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        if req.ids.is_empty() {
+            return Err("Nenhuma entidade selecionada".to_string());
+        }
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        array_clone_circular(
+            &mut tab.doc,
+            &req.ids,
+            req.count,
+            req.radius_mm,
+            req.total_angle_deg,
+            req.rotate_copies,
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn offset_copies_selection(
+        &mut self,
+        req: OffsetCopiesReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        if req.ids.is_empty() {
+            return Err("Nenhuma entidade selecionada".to_string());
+        }
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        offset_copies(
+            &mut tab.doc,
+            &req.ids,
+            req.step_mm,
+            req.copies,
+            req.keep_original,
+        )
+        .map_err(|e| e.to_string())?;
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn rename_entity(&mut self, req: RenameEntityReq) -> Result<WorkspaceSnapshot, String> {
+        self.set_entity_flags(EntityFlagsReq {
+            id: req.id,
+            visible: None,
+            locked: None,
+            name: Some(req.name),
+        })
     }
 
     pub fn boolean_selection(&mut self, req: BooleanReq) -> Result<WorkspaceSnapshot, String> {
@@ -4045,6 +4224,72 @@ mod tests {
         let hole_cx_2 = after_cm.entities[1].bbox.unwrap().center().x;
         assert!((plate_bb_2.width() - 200.0).abs() < 1e-3);
         assert!(((hole_cx_2 - plate_bb_2.min_x) - 50.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn desktop_state_entrega4_distribute_array_boundary_and_rename() {
+        let mut state = AppState::new_demo();
+        state.new_document("Entrega4Desktop".into(), 1000.0, 600.0);
+
+        let s1 = state
+            .add_rectangle(AddRectReq {
+                x: 10.0,
+                y: 10.0,
+                width: 30.0,
+                height: 20.0,
+                corner_radius_mm: 0.0,
+                pen_index: 0,
+                name: Some("Peca".into()),
+            })
+            .unwrap();
+        let id1 = s1.entities[0].id;
+
+        let renamed = state
+            .rename_entity(RenameEntityReq {
+                id: id1,
+                name: "SuportePrincipal".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            renamed.entities[0].name.as_deref(),
+            Some("SuportePrincipal")
+        );
+
+        let arr = state
+            .array_rect_selection(ArrayRectReq {
+                ids: vec![id1],
+                count_x: 3,
+                count_y: 1,
+                offset_x_mm: 10.0,
+                offset_y_mm: 0.0,
+                dislocation_x_mm: 0.0,
+                dislocation_y_mm: 0.0,
+            })
+            .unwrap();
+        assert_eq!(arr.entities.len(), 3);
+
+        let all_ids: Vec<u64> = arr.entities.iter().map(|e| e.id).collect();
+        let dist = state
+            .distribute_selection(DistributeReq {
+                ids: all_ids.clone(),
+                op: DistributeOpDto::SpacingH,
+                to_bed: false,
+            })
+            .unwrap();
+        assert_eq!(dist.entities.len(), 3);
+
+        let bnd = state.auto_boundary_selection(&[id1]).unwrap();
+        assert_eq!(bnd.entities.len(), 4);
+
+        let offs = state
+            .offset_copies_selection(OffsetCopiesReq {
+                ids: vec![id1],
+                step_mm: 2.0,
+                copies: 2,
+                keep_original: true,
+            })
+            .unwrap();
+        assert_eq!(offs.entities.len(), 6);
     }
 }
 

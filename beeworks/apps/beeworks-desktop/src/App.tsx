@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { beeworksApi } from "./bridge/api";
+import { ArrayModal } from "./components/ArrayModal";
 import { DocumentTabs } from "./components/DocumentTabs";
 import { ExportModal } from "./components/ExportModal";
 import { LayerEditModal } from "./components/LayerEditModal";
@@ -20,6 +21,7 @@ import type {
   BooleanOp,
   CamRunReq,
   CompiledSummaryDto,
+  DistributeOp,
   EllipseMode,
   EntityNodesDto,
   GuideLine,
@@ -122,6 +124,7 @@ export function App() {
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [showSketchModal, setShowSketchModal] = useState(false);
+  const [arrayModalTab, setArrayModalTab] = useState<"rect" | "circular" | "offset" | null>(null);
   const [snapMenuOpen, setSnapMenuOpen] = useState(false);
   const [quickNudgeOpen, setQuickNudgeOpen] = useState(false);
   const [bezierDraftActive, setBezierDraftActive] = useState(false);
@@ -526,7 +529,7 @@ export function App() {
             target.isContentEditable)
       );
       const modalActive = Boolean(
-        editingLayer || showMachineModal || showShortcutsModal || showExportModal || showSketchModal
+        editingLayer || showMachineModal || showShortcutsModal || showExportModal || showSketchModal || arrayModalTab
       );
 
       if (quickNudgeOpen) {
@@ -600,6 +603,7 @@ export function App() {
         setShowShortcutsModal(false);
         setShowExportModal(false);
         setShowSketchModal(false);
+        setArrayModalTab(null);
         setSnapMenuOpen(false);
         setQuickNudgeOpen(false);
         setFocusCanvasTrigger((n) => n + 1);
@@ -762,6 +766,7 @@ export function App() {
         y: "polygon",
         t: "text",
         d: "dimension",
+        m: "measure",
       };
       if (singleToolKeys[lower]) {
         e.preventDefault();
@@ -815,6 +820,7 @@ export function App() {
     showMachineModal,
     showShortcutsModal,
     showSketchModal,
+    arrayModalTab,
     snap,
   ]);
 
@@ -921,6 +927,18 @@ export function App() {
             beeworksApi.booleanSelection(selectedIds[0], selectedIds[1], op).then(applySnap).catch((e) => notify(String(e), true));
           }
         }}
+        onAutoBoundary={() => {
+          if (selectedIds.length >= 1) {
+            beeworksApi
+              .autoBoundarySelection(selectedIds)
+              .then((ws) => {
+                applySnap(ws);
+                notify("Limite automático gerado.");
+              })
+              .catch((e) => notify(String(e), true));
+          }
+        }}
+        onOpenArrayModal={(tab) => setArrayModalTab(tab)}
         onGroup={() => beeworksApi.groupSelection(selectedIds).then(applySnap).catch((e) => notify(String(e), true))}
         onUngroup={() => beeworksApi.ungroupSelection(selectedIds).then(applySnap)}
         onCombine={() => beeworksApi.combineSelection(selectedIds).then(applySnap).catch((e) => notify(String(e), true))}
@@ -1406,15 +1424,54 @@ export function App() {
 
         <RightDock
           layers={snap.layers}
+          entities={snap.entities}
+          selectedIds={selectedIds}
           selectedLayerId={selectedLayerId}
           camPlan={snap.cam_plan}
           compiled={compiled}
           ports={ports}
           probe={probe}
           onSelectLayer={setSelectedLayerId}
+          onSelectIds={(ids) => {
+            setSelectedIds(ids);
+            refreshNodes(ids, activeTool);
+          }}
           onEditLayer={setEditingLayer}
           onMoveLayer={(layerId, delta) => beeworksApi.moveLayerOrder(layerId, delta).then(applySnap)}
           onToggleOutput={(layerId, nextOut) => beeworksApi.toggleLayerOutput(layerId, nextOut).then(applySnap).catch((e) => notify(String(e), true))}
+          onToggleEntityFlags={(id, patch) => {
+            beeworksApi.setEntityFlags({ id, ...patch }).then(applySnap).catch((e) => notify(String(e), true));
+          }}
+          onRenameEntity={(id, name) => {
+            beeworksApi.renameEntity(id, name).then(applySnap).catch((e) => notify(String(e), true));
+          }}
+          onAssignLayer={(ids, pen) => {
+            beeworksApi.assignLayer(ids, pen).then(applySnap).catch((e) => notify(String(e), true));
+          }}
+          onAlign={handleAlign}
+          onDistribute={(op: DistributeOp, toBed: boolean) => {
+            beeworksApi
+              .distributeSelection(selectedIds, op, toBed)
+              .then(applySnap)
+              .catch((e) => notify(String(e), true));
+          }}
+          onBoolean={(op: BooleanOp) => {
+            if (selectedIds.length === 2) {
+              beeworksApi.booleanSelection(selectedIds[0], selectedIds[1], op).then(applySnap).catch((e) => notify(String(e), true));
+            }
+          }}
+          onAutoBoundary={() => {
+            if (selectedIds.length >= 1) {
+              beeworksApi
+                .autoBoundarySelection(selectedIds)
+                .then((ws) => {
+                  applySnap(ws);
+                  notify("Limite automático gerado.");
+                })
+                .catch((e) => notify(String(e), true));
+            }
+          }}
+          onOpenArrayModal={(tab) => setArrayModalTab(tab)}
           onScanPorts={() => {
             beeworksApi.scanSerialPorts().then((list) => { setPorts(list); notify(`${list.length} porta(s) detectada(s).`); }).catch((e) => notify(String(e), true));
           }}
@@ -1554,6 +1611,44 @@ export function App() {
               .catch((e) => notify(String(e), true));
           }}
           onClose={() => setShowSketchModal(false)}
+        />
+      )}
+
+      {arrayModalTab && (
+        <ArrayModal
+          initialTab={arrayModalTab}
+          selectedCount={selectedIds.length}
+          onApplyRect={(req) => {
+            beeworksApi
+              .arrayRectSelection({ ids: selectedIds, ...req })
+              .then((ws) => {
+                applySnap(ws);
+                setArrayModalTab(null);
+                notify(`Matriz retangular ${req.count_x}x${req.count_y} aplicada.`);
+              })
+              .catch((e) => notify(String(e), true));
+          }}
+          onApplyCircular={(req) => {
+            beeworksApi
+              .arrayCircularSelection({ ids: selectedIds, ...req })
+              .then((ws) => {
+                applySnap(ws);
+                setArrayModalTab(null);
+                notify(`Matriz circular com ${req.count} cópias aplicada.`);
+              })
+              .catch((e) => notify(String(e), true));
+          }}
+          onApplyOffsetCopies={(req) => {
+            beeworksApi
+              .offsetCopiesSelection({ ids: selectedIds, ...req })
+              .then((ws) => {
+                applySnap(ws);
+                setArrayModalTab(null);
+                notify(`Contorno múltiplo (${req.copies}x) aplicado.`);
+              })
+              .catch((e) => notify(String(e), true));
+          }}
+          onClose={() => setArrayModalTab(null)}
         />
       )}
 

@@ -49,6 +49,8 @@ interface Props {
   onToggleConstruction?: () => void;
   onOpenSketchModal?: () => void;
   onSelectDimensionTool?: () => void;
+  onAutoBoundary?: () => void;
+  onOpenArrayModal?: (tab: "rect" | "circular" | "offset") => void;
 }
 
 type MenuKey = "file" | "edit" | "view" | "object" | "cam" | "machine" | "help";
@@ -269,6 +271,26 @@ export function MenuBar(props: Props) {
                   <span>Modelagem: Aparar</span>
                   <span className="menu-kbd" />
                 </button>
+                <button type="button" className="menu-item" disabled={props.selectedCount !== 2} onClick={() => act(() => props.onBoolean("front_minus_back"))}>
+                  <span>Modelagem: Frente menos Verso</span>
+                  <span className="menu-kbd" />
+                </button>
+                <button type="button" className="menu-item" disabled={props.selectedCount !== 2} onClick={() => act(() => props.onBoolean("back_minus_front"))}>
+                  <span>Modelagem: Verso menos Frente</span>
+                  <span className="menu-kbd" />
+                </button>
+                {props.onAutoBoundary && (
+                  <button type="button" className="menu-item" disabled={props.selectedCount < 1} onClick={() => act(props.onAutoBoundary!)}>
+                    <span>Limite Automático (AutoBoundary)</span>
+                    <span className="menu-kbd" />
+                  </button>
+                )}
+                {props.onOpenArrayModal && (
+                  <button type="button" className="menu-item" disabled={props.selectedCount < 1} onClick={() => act(() => props.onOpenArrayModal!("rect"))}>
+                    <span>Matriz / Repetição / Contorno...</span>
+                    <span className="menu-kbd" />
+                  </button>
+                )}
                 <button type="button" className="menu-item" disabled={props.selectedCount < 1} onClick={() => act(() => props.onMirror(true))}>
                   <span>Espelhar Horizontal</span>
                   <span className="menu-kbd" />

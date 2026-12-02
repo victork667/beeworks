@@ -30,7 +30,15 @@ export type AlignOp =
   | "top"
   | "bottom";
 
-export type BooleanOp = "weld" | "trim" | "intersect" | "xor";
+export type BooleanOp =
+  | "weld"
+  | "trim"
+  | "intersect"
+  | "xor"
+  | "front_minus_back"
+  | "back_minus_front";
+
+export type DistributeOp = "centers_h" | "centers_v" | "spacing_h" | "spacing_v";
 
 export type Anchor9 =
   | "top_left"
@@ -56,6 +64,7 @@ export type ToolKind =
   | "polygon"
   | "text"
   | "dimension"
+  | "measure"
   | "simulate";
 
 export type UnitMode = "mm" | "cm";

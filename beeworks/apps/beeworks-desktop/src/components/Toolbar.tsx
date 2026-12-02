@@ -129,6 +129,18 @@ export function Toolbar({ activeTool, onSelectTool }: Props) {
         </svg>
       ),
     },
+    {
+      id: "measure",
+      label: "Medição / Trena (M)",
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+          <path d="M3 14.5L14.5 3L17 5.5L5.5 17L3 14.5Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+          <line x1="6.5" y1="11" x2="8.3" y2="12.8" stroke="#2DD4BF" strokeWidth="1.3" />
+          <line x1="9.5" y1="8" x2="11.3" y2="9.8" stroke="#2DD4BF" strokeWidth="1.3" />
+          <line x1="12.5" y1="5" x2="14.3" y2="6.8" stroke="#2DD4BF" strokeWidth="1.3" />
+        </svg>
+      ),
+    },
     { id: "sep", label: "" },
     {
       id: "simulate",

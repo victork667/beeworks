@@ -83,6 +83,12 @@ pub fn run() {
             commands::apply_quick_constraint,
             commands::save_project_bw,
             commands::load_project_bw,
+            commands::distribute_selection,
+            commands::auto_boundary_selection,
+            commands::array_rect_selection,
+            commands::array_circular_selection,
+            commands::offset_copies_selection,
+            commands::rename_entity,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BeeWorks desktop application");
