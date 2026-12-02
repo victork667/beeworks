@@ -371,7 +371,32 @@ export interface RotaryCalibrationDto {
   rotary_pulse_unit_um: number | null;
 }
 
-export type ExportFormat = "svg" | "dxf" | "plt" | "pdf" | "rd";
+export type ExportFormat =
+  | "svg"
+  | "dxf"
+  | "plt"
+  | "pdf"
+  | "eps"
+  | "ai"
+  | "png"
+  | "jpg"
+  | "bmp"
+  | "webp"
+  | "rd";
+
+export interface ExportToPathReq {
+  path: string;
+  format?: ExportFormat;
+  only_output_layers: boolean;
+  only_selected?: boolean;
+  selected_ids?: number[];
+  bounds_mode?: "objects" | "page";
+  eps_ps_level?: "level2" | "level3";
+  eps_color_space?: "rgb" | "cmyk" | "grayscale";
+  text_as_curves?: boolean;
+  dpi?: number;
+  transparent_bg?: boolean;
+}
 
 export interface ExportedFileDto {
   filename: string;

@@ -22,8 +22,10 @@ use bw_comm::{
     SerialConfig, UdpConfig, UdpNetworkTransport, DEFAULT_DEVICE_UDP_PORT, DEFAULT_LOCAL_UDP_PORT,
 };
 use bw_import::{
-    apply_raster_pipeline, export_dxf, export_pdf, export_plt, export_svg, import_bytes,
-    import_file, DxfUnitMode, ExportOptions, FileFormat, ImportOptions,
+    apply_raster_pipeline, export_ai, export_dxf, export_eps, export_pdf, export_plt,
+    export_raster, export_svg, filter_document_for_export, import_bytes, import_file, DxfUnitMode,
+    EpsBoundsMode, EpsColorSpace, EpsExportOptions, EpsPsLevel, ExportOptions, FileFormat,
+    ImportOptions, RasterExportFormat,
 };
 use bw_protocol::{
     calc_pulse_unit_um, calc_rotary_pulse_unit_um, calc_rotary_pulses_per_round,
@@ -777,6 +779,30 @@ pub struct FilletCornersReq {
 pub struct ExportDocReq {
     pub format: String,
     pub only_output_layers: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportToPathReq {
+    pub path: String,
+    #[serde(default)]
+    pub format: Option<String>,
+    pub only_output_layers: bool,
+    #[serde(default)]
+    pub only_selected: bool,
+    #[serde(default)]
+    pub selected_ids: Vec<u64>,
+    #[serde(default)]
+    pub bounds_mode: Option<String>,
+    #[serde(default)]
+    pub eps_ps_level: Option<String>,
+    #[serde(default)]
+    pub eps_color_space: Option<String>,
+    #[serde(default)]
+    pub text_as_curves: Option<bool>,
+    #[serde(default)]
+    pub dpi: Option<u32>,
+    #[serde(default)]
+    pub transparent_bg: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2620,44 +2646,82 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         Ok(export_svg(&self.active_tab().doc, &ExportOptions::default()))
     }
 
-    pub fn export_document(&mut self, req: ExportDocReq) -> Result<ExportedFileDto, String> {
-        let fmt = req.format.trim().to_ascii_lowercase();
-        let doc = &self.active_tab().doc;
-        let opts = ExportOptions {
-            only_output_layers: req.only_output_layers,
-        };
-        let safe_name = doc
-            .name
-            .chars()
-            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-            .collect::<String>();
-        let stem = if safe_name.is_empty() {
-            "projeto_beeworks".to_string()
-        } else {
-            safe_name
-        };
+    fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Falha ao preparar pasta de destino: {e}"))?;
+            }
+        }
+        let tmp_name = format!(
+            ".{}.bw_tmp",
+            target
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("export")
+        );
+        let tmp_path = target.with_file_name(tmp_name);
+        std::fs::write(&tmp_path, bytes)
+            .map_err(|e| format!("Falha ao gravar arquivo temporário: {e}"))?;
+        if let Err(_rename_err) = std::fs::rename(&tmp_path, target) {
+            std::fs::write(target, bytes)
+                .map_err(|e| format!("Falha ao gravar arquivo: {e}"))?;
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        Ok(())
+    }
 
-        let (bytes, ext, mime): (Vec<u8>, &str, &str) = match fmt.as_str() {
-            "svg" => (
-                export_svg(doc, &opts).into_bytes(),
+    fn encode_doc_with_format(
+        &self,
+        doc: &Document,
+        fmt: &str,
+        opts: &ExportOptions,
+        eps_opts: &EpsExportOptions,
+        raster_opts: (u32, bool, bool),
+    ) -> Result<(Vec<u8>, &'static str, &'static str), String> {
+        let (dpi, transparent_bg, page_bounds) = raster_opts;
+        match fmt {
+            "svg" => Ok((
+                export_svg(doc, opts).into_bytes(),
                 "svg",
                 "image/svg+xml",
-            ),
-            "dxf" => (
-                export_dxf(doc, &opts).into_bytes(),
+            )),
+            "dxf" => Ok((
+                export_dxf(doc, opts).into_bytes(),
                 "dxf",
                 "application/dxf",
-            ),
-            "plt" | "hpgl" => (
-                export_plt(doc, &opts).into_bytes(),
+            )),
+            "plt" | "hpgl" => Ok((
+                export_plt(doc, opts).into_bytes(),
                 "plt",
                 "application/vnd.hp-hpgl",
-            ),
-            "pdf" => (
-                export_pdf(doc, &opts).map_err(|e| e.to_string())?,
+            )),
+            "pdf" => Ok((
+                export_pdf(doc, opts).map_err(|e| e.to_string())?,
                 "pdf",
                 "application/pdf",
-            ),
+            )),
+            "eps" | "ps" => Ok((
+                export_eps(doc, eps_opts).into_bytes(),
+                "eps",
+                "application/postscript",
+            )),
+            "ai" => Ok((
+                export_ai(doc, opts).map_err(|e| e.to_string())?,
+                "ai",
+                "application/postscript",
+            )),
+            "png" | "jpg" | "jpeg" | "bmp" | "webp" => {
+                let (rf, ext, mime, transp) = match fmt {
+                    "png" => (RasterExportFormat::Png, "png", "image/png", transparent_bg),
+                    "webp" => (RasterExportFormat::Webp, "webp", "image/webp", transparent_bg),
+                    "bmp" => (RasterExportFormat::Bmp, "bmp", "image/bmp", false),
+                    _ => (RasterExportFormat::Jpg, "jpg", "image/jpeg", false),
+                };
+                let bytes = export_raster(doc, opts, rf, dpi, transp, page_bounds)
+                    .map_err(|e| e.to_string())?;
+                Ok((bytes, ext, mime))
+            }
             "rd" => {
                 let plan = build_cam_plan(
                     doc,
@@ -2679,16 +2743,120 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
                     FramingMode::RawStream,
                 )
                 .map_err(|e| e.to_string())?;
-                (compiled.raw_bytes, "rd", "application/octet-stream")
+                Ok((compiled.raw_bytes, "rd", "application/octet-stream"))
             }
-            other => return Err(format!("Formato de exportação não suportado: {other}")),
+            other => Err(format!("Formato de exportação não suportado: {other}")),
+        }
+    }
+
+    pub fn export_document(&mut self, req: ExportDocReq) -> Result<ExportedFileDto, String> {
+        let fmt = req.format.trim().to_ascii_lowercase();
+        let doc = &self.active_tab().doc;
+        let opts = ExportOptions {
+            only_output_layers: req.only_output_layers,
         };
+        let safe_name = doc
+            .name
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect::<String>();
+        let stem = if safe_name.is_empty() {
+            "projeto_beeworks".to_string()
+        } else {
+            safe_name
+        };
+
+        let (bytes, ext, mime) = self.encode_doc_with_format(
+            doc,
+            &fmt,
+            &opts,
+            &EpsExportOptions::default(),
+            (150, true, false),
+        )?;
 
         Ok(ExportedFileDto {
             filename: format!("{stem}.{ext}"),
             mime: mime.to_string(),
             byte_len: bytes.len(),
             content_base64: BASE64_STANDARD.encode(&bytes),
+        })
+    }
+
+    pub fn export_document_to_path(&mut self, req: ExportToPathReq) -> Result<ExportedFileDto, String> {
+        let raw_path = req.path.trim();
+        if raw_path.is_empty() {
+            return Err("Caminho de exportação inválido".to_string());
+        }
+        let target_path = PathBuf::from(raw_path);
+        let fmt = req
+            .format
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                target_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+            })
+            .unwrap_or_else(|| "svg".to_string());
+
+        let doc_raw = &self.active_tab().doc;
+        let sel_slice = if req.only_selected && !req.selected_ids.is_empty() {
+            Some(req.selected_ids.as_slice())
+        } else {
+            None
+        };
+        let filtered_doc = filter_document_for_export(doc_raw, req.only_output_layers, sel_slice);
+        let opts = ExportOptions {
+            only_output_layers: req.only_output_layers,
+        };
+        let page_bounds = req.bounds_mode.as_deref() == Some("page");
+        let eps_opts = EpsExportOptions {
+            ps_level: match req.eps_ps_level.as_deref() {
+                Some("level3") => EpsPsLevel::Level3,
+                _ => EpsPsLevel::Level2,
+            },
+            color_space: match req.eps_color_space.as_deref() {
+                Some("cmyk") => EpsColorSpace::Cmyk,
+                Some("grayscale") => EpsColorSpace::Grayscale,
+                _ => EpsColorSpace::Rgb,
+            },
+            text_as_curves: req.text_as_curves.unwrap_or(true),
+            bounds_mode: if page_bounds {
+                EpsBoundsMode::Page
+            } else {
+                EpsBoundsMode::Objects
+            },
+            stroke_width_pt: 0.5,
+        };
+        let dpi = req.dpi.unwrap_or(150);
+        let transparent_bg = req.transparent_bg.unwrap_or(true);
+
+        let (bytes, ext, mime) = self.encode_doc_with_format(
+            &filtered_doc,
+            &fmt,
+            &opts,
+            &eps_opts,
+            (dpi, transparent_bg, page_bounds),
+        )?;
+        let final_path = if target_path.extension().is_some() {
+            target_path
+        } else {
+            target_path.with_extension(ext)
+        };
+        Self::write_bytes_atomic(&final_path, &bytes)?;
+
+        let filename = final_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("exportado")
+            .to_string();
+        Ok(ExportedFileDto {
+            filename,
+            mime: mime.to_string(),
+            byte_len: bytes.len(),
+            content_base64: String::new(),
         })
     }
 
@@ -6019,6 +6187,60 @@ mod tests {
             .remove_recent_file(&target.to_string_lossy())
             .unwrap();
         assert!(after_remove.is_empty());
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn desktop_state_entrega7c_export_eps_ai_png_and_rd_to_path() {
+        let mut state = AppState::new_demo();
+        let tmp_dir = std::env::temp_dir().join("bw_test_entrega7c");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        for (fname, expected_magic) in [
+            ("saida.eps", b"%!PS-Adobe-3.0 EPSF-3.0".as_slice()),
+            ("saida.ai", b"%PDF-1.4".as_slice()),
+            ("saida.png", &[0x89, b'P', b'N', b'G']),
+        ] {
+            let p = tmp_dir.join(fname);
+            let res = state
+                .export_document_to_path(ExportToPathReq {
+                    path: p.to_string_lossy().to_string(),
+                    format: None,
+                    only_output_layers: false,
+                    only_selected: false,
+                    selected_ids: Vec::new(),
+                    bounds_mode: Some("objects".into()),
+                    eps_ps_level: Some("level3".into()),
+                    eps_color_space: Some("cmyk".into()),
+                    text_as_curves: Some(true),
+                    dpi: Some(150),
+                    transparent_bg: Some(true),
+                })
+                .unwrap();
+            assert!(res.byte_len > 20);
+            let disk = std::fs::read(&p).unwrap();
+            assert!(disk.starts_with(expected_magic), "magic inválido em {fname}");
+        }
+
+        let rd_path = tmp_dir.join("maquina.rd");
+        let rd_res = state
+            .export_document_to_path(ExportToPathReq {
+                path: rd_path.to_string_lossy().to_string(),
+                format: Some("rd".into()),
+                only_output_layers: true,
+                only_selected: false,
+                selected_ids: Vec::new(),
+                bounds_mode: None,
+                eps_ps_level: None,
+                eps_color_space: None,
+                text_as_curves: None,
+                dpi: None,
+                transparent_bg: None,
+            })
+            .unwrap();
+        assert!(rd_res.byte_len > 10);
+        assert!(rd_path.exists());
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

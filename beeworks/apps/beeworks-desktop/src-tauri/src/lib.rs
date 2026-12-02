@@ -65,6 +65,7 @@ pub fn run() {
             commands::move_nodes_batch,
             commands::fillet_entity_corners,
             commands::export_document,
+            commands::export_document_to_path,
             commands::toggle_construction,
             commands::create_or_open_sketch,
             commands::close_sketch,

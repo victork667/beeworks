@@ -4,8 +4,9 @@ use crate::state::{
     ArrayRectReq, AssignLayerReq, BooleanReq, CalPulseReq, CalRotaryReq, CamRunReq,
     CommitNodeEditReq, CompiledSummaryDto, CornerRadii4Req, CornerRadiusReq, CreateTabReq,
     CreateTemplateReq, DeleteInternalDocReq, DiffBackupReq, DistributeReq, DuplicateReq,
-    EntityFlagsReq, EntityNodesDto, ExportDocReq, ExportedFileDto, FilletCornersReq,
-    GuardedMachineActionReq, HardwareProbeDto, HardwareProbeReq, ImportBytesReq, ImportPathReq,
+    EntityFlagsReq, EntityNodesDto, ExportDocReq, ExportToPathReq, ExportedFileDto,
+    FilletCornersReq, GuardedMachineActionReq, HardwareProbeDto, HardwareProbeReq, ImportBytesReq,
+    ImportPathReq,
     InternalDocDto, LoadProjectBwReq, LoadProjectPathReq, LoadedProjectDto, MachineBackupDto,
     MachineConnectReq, MachineStatusDto, MirrorReq, MoveCanvasDimReq, MoveLayerReq,
     MoveNodesBatchReq, NodeTopologyReq, OffsetCopiesReq, OffsetReq, PasteReq,
@@ -483,6 +484,15 @@ pub fn export_document(
 ) -> Result<ExportedFileDto, String> {
     let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
     guard.export_document(req)
+}
+
+#[tauri::command]
+pub fn export_document_to_path(
+    state: State<'_, Mutex<AppState>>,
+    req: ExportToPathReq,
+) -> Result<ExportedFileDto, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.export_document_to_path(req)
 }
 
 #[tauri::command]

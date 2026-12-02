@@ -28,6 +28,7 @@ import type {
   EntityNodesDto,
   ExportedFileDto,
   ExportFormat,
+  ExportToPathReq,
   GuardedMachineActionReq,
   GuideLine,
   HardwareProbeDto,
@@ -2760,6 +2761,20 @@ export const beeworksApi = {
     }
   },
 
+  importFileDoc: (
+    path: string,
+    center_on_bed = true,
+    merge_tol_mm = 0.05,
+    dedup_tol_mm = 0.01
+  ): Promise<WorkspaceSnapshot> => {
+    if (isTauriRuntime()) {
+      return invoke("import_file_doc", {
+        req: { path, center_on_bed, merge_tol_mm, dedup_tol_mm },
+      });
+    }
+    return Promise.reject(new Error("Importação direta por caminho requer runtime desktop Tauri"));
+  },
+
   exportSvgString: (): Promise<string> =>
     isTauriRuntime()
       ? invoke("export_svg_string")
@@ -2769,6 +2784,11 @@ export const beeworksApi = {
     isTauriRuntime()
       ? invoke("export_document", { req })
       : Promise.resolve(fallback.exportDocument(req.format, req.only_output_layers)),
+
+  exportDocumentToPath: (req: ExportToPathReq): Promise<ExportedFileDto> =>
+    isTauriRuntime()
+      ? invoke("export_document_to_path", { req })
+      : Promise.resolve(fallback.exportDocument(req.format ?? "svg", req.only_output_layers)),
 
   runCamPlan: (req: CamRunReq): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()

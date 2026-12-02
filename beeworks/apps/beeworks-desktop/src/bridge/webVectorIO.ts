@@ -645,7 +645,7 @@ export function exportDocumentWeb(
     return { filename: `${stem}.plt`, mime: "application/vnd.hp-hpgl", content_base64: toBase64Bytes(bytes), byte_len: bytes.length };
   }
 
-  if (format === "pdf") {
+  if (format === "pdf" || format === "ai") {
     const wPt = (bedW * MM_TO_PDF_PT).toFixed(2);
     const hPt = (bedH * MM_TO_PDF_PT).toFixed(2);
     const streamCmds: string[] = ["0.5 w", "0.96 0.72 0.0 RG"];
@@ -678,7 +678,51 @@ export function exportDocumentWeb(
     for (const off of offsets) pdf += `${String(off).padStart(10, "0")} 00000 n \n`;
     pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
     const bytes = new TextEncoder().encode(pdf);
-    return { filename: `${stem}.pdf`, mime: "application/pdf", content_base64: toBase64Bytes(bytes), byte_len: bytes.length };
+    return {
+      filename: `${stem}.${format}`,
+      mime: format === "ai" ? "application/postscript" : "application/pdf",
+      content_base64: toBase64Bytes(bytes),
+      byte_len: bytes.length,
+    };
+  }
+
+  if (format === "eps") {
+    const wPt = (bedW * MM_TO_PDF_PT).toFixed(2);
+    const hPt = (bedH * MM_TO_PDF_PT).toFixed(2);
+    const ps = [
+      "%!PS-Adobe-3.0 EPSF-3.0",
+      "%%Creator: BeeWorks CAD/CAM Export",
+      `%%BoundingBox: 0 0 ${Math.ceil(Number(wPt))} ${Math.ceil(Number(hPt))}`,
+      "gsave",
+      "0.5 setlinewidth 0.96 0.72 0.0 setrgbcolor",
+    ];
+    for (const ent of filtered) {
+      for (const sp of ent.subpaths) {
+        if (sp.points.length < 2) continue;
+        ps.push("newpath");
+        ps.push(`${(sp.points[0].x * MM_TO_PDF_PT).toFixed(3)} ${((bedH - sp.points[0].y) * MM_TO_PDF_PT).toFixed(3)} moveto`);
+        for (let i = 1; i < sp.points.length; i++) {
+          ps.push(`${(sp.points[i].x * MM_TO_PDF_PT).toFixed(3)} ${((bedH - sp.points[i].y) * MM_TO_PDF_PT).toFixed(3)} lineto`);
+        }
+        if (sp.closed) ps.push("closepath");
+        ps.push("stroke");
+      }
+    }
+    ps.push("grestore\n%%EOF\n");
+    const bytes = new TextEncoder().encode(ps.join("\n"));
+    return { filename: `${stem}.eps`, mime: "application/postscript", content_base64: toBase64Bytes(bytes), byte_len: bytes.length };
+  }
+
+  if (format === "png" || format === "jpg" || format === "bmp" || format === "webp") {
+    const fallbackSvg = new TextEncoder().encode(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${bedW}" height="${bedH}" viewBox="0 0 ${bedW} ${bedH}"></svg>`
+    );
+    return {
+      filename: `${stem}.${format}`,
+      mime: `image/${format === "jpg" ? "jpeg" : format}`,
+      content_base64: toBase64Bytes(fallbackSvg),
+      byte_len: fallbackSvg.length,
+    };
   }
 
   // Simulated .rd raw header payload in web fallback

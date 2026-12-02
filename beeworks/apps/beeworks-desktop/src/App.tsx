@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { beeworksApi } from "./bridge/api";
 import { ArrayModal } from "./components/ArrayModal";
 import { DocumentTabs } from "./components/DocumentTabs";
-import { ExportModal } from "./components/ExportModal";
+import { ExportFormatOptionsModal } from "./components/ExportFormatOptionsModal";
 import { LayerEditModal } from "./components/LayerEditModal";
 import { MachineModal } from "./components/MachineModal";
 import { MenuBar } from "./components/MenuBar";
@@ -25,6 +25,7 @@ import type {
   DistributeOp,
   EllipseMode,
   EntityNodesDto,
+  ExportFormat,
   GuardedMachineActionReq,
   GuideLine,
   HardwareProbeDto,
@@ -146,7 +147,10 @@ export function App() {
   const [editingLayer, setEditingLayer] = useState<Layer | null>(null);
   const [showMachineModal, setShowMachineModal] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
-  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportDialogState, setExportDialogState] = useState<{
+    targetPath: string | null;
+    format: ExportFormat;
+  } | null>(null);
   const [showSketchModal, setShowSketchModal] = useState(false);
   const [arrayModalTab, setArrayModalTab] = useState<"rect" | "circular" | "offset" | null>(null);
   const [snapMenuOpen, setSnapMenuOpen] = useState(false);
@@ -333,9 +337,115 @@ export function App() {
       .catch((e) => notify(String(e), true));
   }, [applySnap, notify, selectedIds]);
 
-  const handleExportSvg = useCallback(() => {
-    setShowExportModal(true);
-  }, []);
+  const handleExportSvg = useCallback(
+    async (defaultExt: ExportFormat = "eps") => {
+      if (beeworksApi.isDesktopNative()) {
+        try {
+          const safeStem = (snap?.doc_name ?? "projeto_beeworks")
+            .replace(/[\\/:*?"<>|]/g, "_")
+            .trim();
+          const filters = [
+            { name: "EPS - PostScript Encapsulado (*.eps)", extensions: ["eps"] },
+            { name: "AI - Adobe Illustrator (*.ai)", extensions: ["ai"] },
+            { name: "SVG - Vetor Escalável (*.svg)", extensions: ["svg"] },
+            { name: "DXF - AutoCAD / LaserCAD (*.dxf)", extensions: ["dxf"] },
+            { name: "PLT - HPGL Plotter (*.plt)", extensions: ["plt"] },
+            { name: "PDF - Documento Vetorial (*.pdf)", extensions: ["pdf"] },
+            { name: "PNG - Imagem Raster (*.png)", extensions: ["png"] },
+            { name: "JPEG - Imagem Raster (*.jpg)", extensions: ["jpg", "jpeg"] },
+            { name: "BMP - Bitmap (*.bmp)", extensions: ["bmp"] },
+            { name: "WEBP - Imagem Raster (*.webp)", extensions: ["webp"] },
+            { name: "RD - Controladora Ruida / PhSoft34 (*.rd)", extensions: ["rd"] },
+          ];
+          filters.sort((a, b) =>
+            a.extensions.includes(defaultExt) === b.extensions.includes(defaultExt)
+              ? 0
+              : a.extensions.includes(defaultExt)
+              ? -1
+              : 1
+          );
+          const picked = await beeworksApi.pickSaveFileDialog({
+            title: "Exportar Documento",
+            defaultPath: `${safeStem || "projeto_beeworks"}.${defaultExt}`,
+            filters,
+          });
+          if (!picked) return;
+          const rawExt = picked.split(".").pop()?.toLowerCase() ?? defaultExt;
+          const normalizedExt: ExportFormat =
+            rawExt === "jpeg"
+              ? "jpg"
+              : rawExt === "ps"
+              ? "eps"
+              : ([
+                  "svg",
+                  "dxf",
+                  "plt",
+                  "pdf",
+                  "eps",
+                  "ai",
+                  "png",
+                  "jpg",
+                  "bmp",
+                  "webp",
+                  "rd",
+                ].includes(rawExt)
+                  ? (rawExt as ExportFormat)
+                  : defaultExt);
+          setExportDialogState({ targetPath: picked, format: normalizedExt });
+        } catch (e) {
+          notify(String(e), true);
+        }
+        return;
+      }
+      setExportDialogState({ targetPath: null, format: defaultExt });
+    },
+    [notify, snap]
+  );
+
+  const handleImportClick = useCallback(async () => {
+    if (beeworksApi.isDesktopNative()) {
+      try {
+        const picked = await beeworksApi.pickOpenFileDialog({
+          title: "Importar Vetor ou Imagem (Multi-Formato)",
+          filters: [
+            {
+              name: "Todos os Suportados (SVG, DXF, PLT, PDF, AI, EPS, CDR, Imagens)",
+              extensions: [
+                "svg",
+                "dxf",
+                "plt",
+                "hpgl",
+                "pdf",
+                "ai",
+                "eps",
+                "ps",
+                "cdr",
+                "png",
+                "jpg",
+                "jpeg",
+                "bmp",
+                "tif",
+                "tiff",
+                "webp",
+              ],
+            },
+            { name: "Vetores CAD (DXF, PLT, SVG, EPS, AI, PDF, CDR)", extensions: ["dxf", "plt", "hpgl", "svg", "eps", "ps", "ai", "pdf", "cdr"] },
+            { name: "Imagens Raster (PNG, JPG, BMP, TIFF, WEBP)", extensions: ["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"] },
+          ],
+        });
+        if (!picked) return;
+        const ws = await beeworksApi.importFileDoc(picked, true);
+        applySnap(ws);
+        setShowWelcome(false);
+        setFitTrigger((n) => n + 1);
+        notify(`Importado com sucesso: ${picked.split(/[\\/]/).pop() ?? picked}`);
+      } catch (e) {
+        notify(String(e), true);
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  }, [applySnap, notify]);
 
   const applyLoadedProjectDto = useCallback(
     (loaded: LoadedProjectDto, label?: string) => {
@@ -649,7 +759,7 @@ export function App() {
             target.isContentEditable)
       );
       const modalActive = Boolean(
-        editingLayer || showMachineModal || showShortcutsModal || showExportModal || showSketchModal || arrayModalTab
+        editingLayer || showMachineModal || showShortcutsModal || exportDialogState || showSketchModal || arrayModalTab
       );
 
       if (quickNudgeOpen) {
@@ -721,7 +831,7 @@ export function App() {
         setEditingLayer(null);
         setShowMachineModal(false);
         setShowShortcutsModal(false);
-        setShowExportModal(false);
+        setExportDialogState(null);
         setShowSketchModal(false);
         setArrayModalTab(null);
         setSnapMenuOpen(false);
@@ -791,12 +901,12 @@ export function App() {
       }
       if (e.ctrlKey && lower === "i") {
         e.preventDefault();
-        fileInputRef.current?.click();
+        void handleImportClick();
         return;
       }
       if (e.ctrlKey && lower === "e") {
         e.preventDefault();
-        handleExportSvg();
+        void handleExportSvg();
         return;
       }
       if (e.ctrlKey && lower === "a" && snap) {
@@ -927,6 +1037,7 @@ export function App() {
     handleDelete,
     handleDuplicate,
     handleExportSvg,
+    handleImportClick,
     handleOpenBw,
     handlePaste,
     handleRedo,
@@ -940,7 +1051,7 @@ export function App() {
     quickNudgeOpen,
     selectedIds,
     selectedNodeRef,
-    showExportModal,
+    exportDialogState,
     showMachineModal,
     showShortcutsModal,
     showSketchModal,
@@ -996,7 +1107,7 @@ export function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".bw,.svg,.dxf,.plt,.hpgl,.pdf,.ai,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp"
+        accept=".bw,.svg,.dxf,.plt,.hpgl,.pdf,.ai,.eps,.ps,.cdr,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp"
         style={{ display: "none" }}
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -1038,8 +1149,8 @@ export function App() {
         onOpenBw={() => void handleOpenBw()}
         onSaveBw={() => void handleSaveBw(false)}
         onSaveBwAs={() => void handleSaveBw(true)}
-        onImportClick={() => fileInputRef.current?.click()}
-        onExportSvg={handleExportSvg}
+        onImportClick={() => void handleImportClick()}
+        onExportSvg={() => void handleExportSvg()}
         onToggleRightDock={() => setRightDockCollapsed((v) => !v)}
         onToggleDimensions={() => setShowDimensions((v) => !v)}
         onUndo={handleUndo}
@@ -1116,8 +1227,8 @@ export function App() {
         }
         onOpenBw={() => void handleOpenBw()}
         onSaveBw={() => void handleSaveBw(false)}
-        onImportClick={() => fileInputRef.current?.click()}
-        onExportSvg={handleExportSvg}
+        onImportClick={() => void handleImportClick()}
+        onExportSvg={() => void handleExportSvg()}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onCopy={handleCopy}
@@ -1667,7 +1778,7 @@ export function App() {
               notify("Controladora desconectada com segurança.");
             });
           }}
-          onSaveRdQuick={() => setShowExportModal(true)}
+          onSaveRdQuick={() => void handleExportSvg("rd")}
           onExecuteGuarded={(req: GuardedMachineActionReq) => {
             beeworksApi
               .machineExecuteGuarded(req)
@@ -1879,16 +1990,26 @@ export function App() {
         />
       )}
 
-      {showExportModal && (
-        <ExportModal
+      {exportDialogState && (
+        <ExportFormatOptionsModal
           docName={snap.doc_name}
-          onExport={(format, only_output_layers) =>
+          targetPath={exportDialogState.targetPath}
+          initialFormat={exportDialogState.format}
+          selectedIds={selectedIds}
+          isNativeDesktop={beeworksApi.isDesktopNative()}
+          onConfirmToPath={(req) =>
+            beeworksApi.exportDocumentToPath(req).then((file) => {
+              notify(`Exportado em disco: ${file.filename} (${file.byte_len} bytes)`);
+              return file;
+            })
+          }
+          onConfirmWebBlob={(format, only_output_layers) =>
             beeworksApi.exportDocument({ format, only_output_layers }).then((file) => {
               notify(`Exportado: ${file.filename} (${file.byte_len} bytes)`);
               return file;
             })
           }
-          onClose={() => setShowExportModal(false)}
+          onClose={() => setExportDialogState(null)}
         />
       )}
 

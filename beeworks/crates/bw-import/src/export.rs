@@ -15,11 +15,62 @@ pub enum ExportFormat {
     Dxf,
     Plt,
     Pdf,
+    Eps,
+    Ai,
+    Png,
+    Jpg,
+    Bmp,
+    Webp,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RasterExportFormat {
+    Png,
+    Jpg,
+    Bmp,
+    Webp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DxfExportUnits {
+    #[default]
+    Millimeters,
+    Centimeters,
+    Inches,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExportOptions {
     pub only_output_layers: bool,
+}
+
+pub fn filter_document_for_export(
+    doc: &Document,
+    only_output_layers: bool,
+    selected_ids: Option<&[u64]>,
+) -> Document {
+    let mut filtered = doc.clone();
+    filtered.entities.retain(|ent| {
+        if !ent.visible || ent.is_construction {
+            return false;
+        }
+        if let Some(sel) = selected_ids {
+            if !sel.contains(&ent.id) {
+                return false;
+            }
+        }
+        if only_output_layers {
+            if let Some(layer) = doc.layers.iter().find(|l| l.id == ent.layer_id) {
+                if !layer.params.is_output {
+                    return false;
+                }
+            }
+        }
+        true
+    });
+    filtered
 }
 
 fn should_export_entity<'a>(
@@ -308,5 +359,222 @@ pub fn export_pdf(doc: &Document, opts: &ExportOptions) -> Result<Vec<u8>> {
 
     let mut out = Vec::new();
     pdf.save_to(&mut out)?;
+    Ok(out)
+}
+
+/// Exports visible non-construction geometry as Illustrator-compatible `.AI` (PDF 1.4 vector container).
+pub fn export_ai(doc: &Document, opts: &ExportOptions) -> Result<Vec<u8>> {
+    export_pdf(doc, opts)
+}
+
+fn blend_px(buf: &mut [u8], w: u32, h: u32, x: i32, y: i32, rgba: [u8; 4]) {
+    if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+        return;
+    }
+    let idx = ((y as u32 * w + x as u32) as usize) * 4;
+    buf[idx] = rgba[0];
+    buf[idx + 1] = rgba[1];
+    buf[idx + 2] = rgba[2];
+    buf[idx + 3] = rgba[3];
+}
+
+struct RasterCanvas<'a> {
+    buf: &'a mut [u8],
+    w: u32,
+    h: u32,
+}
+
+fn draw_line_rgba(
+    canvas: &mut RasterCanvas<'_>,
+    p0: (i32, i32),
+    p1: (i32, i32),
+    rgba: [u8; 4],
+    radius: i32,
+) {
+    let mut x = p0.0;
+    let mut y = p0.1;
+    let dx = (p1.0 - p0.0).abs();
+    let dy = -(p1.1 - p0.1).abs();
+    let sx = if p0.0 < p1.0 { 1 } else { -1 };
+    let sy = if p0.1 < p1.1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    loop {
+        for oy in -radius..=radius {
+            for ox in -radius..=radius {
+                blend_px(canvas.buf, canvas.w, canvas.h, x + ox, y + oy, rgba);
+            }
+        }
+        if x == p1.0 && y == p1.1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
+fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|c| [c[0], c[1], c[2]])
+        .collect()
+}
+
+/// Rasterizes the document at `dpi` into `PNG`, `JPEG`, `BMP` or `WEBP` bytes.
+pub fn export_raster(
+    doc: &Document,
+    opts: &ExportOptions,
+    format: RasterExportFormat,
+    dpi: u32,
+    transparent_bg: bool,
+    only_bed_page: bool,
+) -> Result<Vec<u8>> {
+    use image::codecs::bmp::BmpEncoder;
+    use image::codecs::jpeg::JpegEncoder;
+    use image::codecs::png::PngEncoder;
+    use image::codecs::webp::WebPEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let dpi_clamped = dpi.clamp(72, 600) as f64;
+    let mut min_x = 0.0;
+    let mut min_y = 0.0;
+    let mut max_x = doc.bed_width_mm.max(10.0);
+    let mut max_y = doc.bed_height_mm.max(10.0);
+
+    if !only_bed_page {
+        let mut bx0 = f64::INFINITY;
+        let mut by0 = f64::INFINITY;
+        let mut bx1 = f64::NEG_INFINITY;
+        let mut by1 = f64::NEG_INFINITY;
+        for ent in &doc.entities {
+            if should_export_entity(doc, ent, opts).is_none() && doc.layers.iter().all(|l| l.id != ent.layer_id) {
+                continue;
+            }
+            if !ent.visible || ent.is_construction {
+                continue;
+            }
+            if opts.only_output_layers
+                && doc
+                    .layers
+                    .iter()
+                    .find(|l| l.id == ent.layer_id)
+                    .is_some_and(|l| !l.params.is_output)
+            {
+                continue;
+            }
+            if let Some(bb) = ent.path.bbox(0.05) {
+                bx0 = bx0.min(bb.min_x);
+                by0 = by0.min(bb.min_y);
+                bx1 = bx1.max(bb.max_x);
+                by1 = by1.max(bb.max_y);
+            }
+        }
+        if bx0.is_finite() {
+            let pad = ((bx1 - bx0).max(by1 - by0) * 0.05).max(2.0);
+            min_x = bx0 - pad;
+            min_y = by0 - pad;
+            max_x = bx1 + pad;
+            max_y = by1 + pad;
+        }
+    }
+
+    let span_x = (max_x - min_x).max(1.0);
+    let span_y = (max_y - min_y).max(1.0);
+    let raw_scale = dpi_clamped / 25.4;
+    let max_dim = 3200.0;
+    let scale = raw_scale.min(max_dim / span_x).min(max_dim / span_y).max(0.5);
+    let px_w = (span_x * scale).round().clamp(16.0, 3200.0) as u32;
+    let px_h = (span_y * scale).round().clamp(16.0, 3200.0) as u32;
+
+    let bg: [u8; 4] = if transparent_bg && matches!(format, RasterExportFormat::Png | RasterExportFormat::Webp) {
+        [0, 0, 0, 0]
+    } else {
+        [13, 14, 16, 255]
+    };
+    let mut rgba = vec![0u8; (px_w as usize) * (px_h as usize) * 4];
+    for chunk in rgba.as_chunks_mut::<4>().0 {
+        chunk.copy_from_slice(&bg);
+    }
+
+    let stroke_radius = if scale >= 4.0 { 1 } else { 0 };
+    let mut canvas = RasterCanvas {
+        buf: &mut rgba,
+        w: px_w,
+        h: px_h,
+    };
+    for ent in &doc.entities {
+        if !ent.visible || ent.is_construction {
+            continue;
+        }
+        let layer = doc.layers.iter().find(|l| l.id == ent.layer_id);
+        if opts.only_output_layers && layer.is_some_and(|l| !l.params.is_output) {
+            continue;
+        }
+        let pen = layer.map(|l| l.params.pen_index).unwrap_or(0);
+        let (r, g, b) = swatch_for_pen(pen).rgb;
+        let color = [r, g, b, 255];
+        for (pts, closed) in ent.path.flatten(0.15) {
+            if pts.len() < 2 {
+                continue;
+            }
+            for i in 0..(pts.len() - 1) {
+                let x0 = ((pts[i].x - min_x) * scale).round() as i32;
+                let y0 = ((pts[i].y - min_y) * scale).round() as i32;
+                let x1 = ((pts[i + 1].x - min_x) * scale).round() as i32;
+                let y1 = ((pts[i + 1].y - min_y) * scale).round() as i32;
+                draw_line_rgba(&mut canvas, (x0, y0), (x1, y1), color, stroke_radius);
+            }
+            if closed {
+                let first = pts[0];
+                let last = pts[pts.len() - 1];
+                draw_line_rgba(
+                    &mut canvas,
+                    (
+                        ((last.x - min_x) * scale).round() as i32,
+                        ((last.y - min_y) * scale).round() as i32,
+                    ),
+                    (
+                        ((first.x - min_x) * scale).round() as i32,
+                        ((first.y - min_y) * scale).round() as i32,
+                    ),
+                    color,
+                    stroke_radius,
+                );
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    match format {
+        RasterExportFormat::Png => {
+            PngEncoder::new(&mut out)
+                .write_image(&rgba, px_w, px_h, ExtendedColorType::Rgba8)
+                .map_err(|e| crate::error::ImportError::ParseError(format!("PNG encode error: {e}")))?;
+        }
+        RasterExportFormat::Webp => {
+            WebPEncoder::new_lossless(&mut out)
+                .write_image(&rgba, px_w, px_h, ExtendedColorType::Rgba8)
+                .map_err(|e| crate::error::ImportError::ParseError(format!("WEBP encode error: {e}")))?;
+        }
+        RasterExportFormat::Bmp => {
+            let rgb = rgba_to_rgb(&rgba);
+            BmpEncoder::new(&mut out)
+                .write_image(&rgb, px_w, px_h, ExtendedColorType::Rgb8)
+                .map_err(|e| crate::error::ImportError::ParseError(format!("BMP encode error: {e}")))?;
+        }
+        RasterExportFormat::Jpg => {
+            let rgb = rgba_to_rgb(&rgba);
+            JpegEncoder::new_with_quality(&mut out, 92)
+                .write_image(&rgb, px_w, px_h, ExtendedColorType::Rgb8)
+                .map_err(|e| crate::error::ImportError::ParseError(format!("JPEG encode error: {e}")))?;
+        }
+    }
     Ok(out)
 }

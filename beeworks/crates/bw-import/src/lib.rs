@@ -1,4 +1,5 @@
 pub mod dxf;
+pub mod eps;
 pub mod error;
 pub mod export;
 pub mod external;
@@ -9,8 +10,12 @@ pub mod preprocess;
 pub mod raster;
 pub mod svg;
 
+pub use eps::{export_eps, import_eps_bytes, EpsBoundsMode, EpsColorSpace, EpsExportOptions, EpsPsLevel};
 pub use error::{ImportError, Result};
-pub use export::{export_dxf, export_pdf, export_plt, export_svg, ExportFormat, ExportOptions};
+pub use export::{
+    export_ai, export_dxf, export_pdf, export_plt, export_raster, export_svg,
+    filter_document_for_export, ExportFormat, ExportOptions, RasterExportFormat,
+};
 pub use options::{DxfUnitMode, FileFormat, ImportOptions, ImportReport, ImportResult};
 pub use raster::{apply_raster_pipeline, dither_atkinson, dither_floyd_steinberg};
 
@@ -29,13 +34,7 @@ pub fn import_bytes(
         FileFormat::Plt => plt::import_plt_bytes(bytes, name, opts)?,
         FileFormat::Pdf | FileFormat::Ai => pdf_ai::import_pdf_or_ai_bytes(bytes, format, name, opts)?,
         FileFormat::Raster => raster::import_raster_bytes(bytes, name, opts)?,
-        FileFormat::Eps => {
-            return Err(ImportError::ExternalToolMissing {
-                tool: "Ghostscript",
-                formats: ".EPS / .PS",
-                install_hint: "use import_file(path) with Ghostscript installed",
-            });
-        }
+        FileFormat::Eps => eps::import_eps_bytes(bytes, name, opts)?,
         FileFormat::Cdr => {
             return Err(ImportError::ExternalToolMissing {
                 tool: "Inkscape",
@@ -58,21 +57,27 @@ pub fn import_file(path: &Path, opts: &ImportOptions) -> Result<ImportResult> {
 
     match format {
         FileFormat::Eps => {
-            let pdf_bytes = external::convert_eps_via_ghostscript(path)?;
-            let mut res = pdf_ai::import_pdf_or_ai_bytes(&pdf_bytes, FileFormat::Eps, name, opts)?;
-            preprocess::apply_preprocess(&mut res.document, opts, &mut res.report);
-            Ok(res)
+            if let Ok(pdf_bytes) = external::convert_eps_via_ghostscript(path) {
+                let mut res =
+                    pdf_ai::import_pdf_or_ai_bytes(&pdf_bytes, FileFormat::Eps, name, opts)?;
+                preprocess::apply_preprocess(&mut res.document, opts, &mut res.report);
+                Ok(res)
+            } else {
+                let bytes = std::fs::read(path)?;
+                import_bytes(FileFormat::Eps, &bytes, name, opts)
+            }
         }
         FileFormat::Ai => {
             let bytes = std::fs::read(path)?;
             if bytes.starts_with(b"%PDF-") {
                 import_bytes(FileFormat::Ai, &bytes, name, opts)
-            } else {
-                let pdf_bytes = external::convert_eps_via_ghostscript(path)?;
+            } else if let Ok(pdf_bytes) = external::convert_eps_via_ghostscript(path) {
                 let mut res =
                     pdf_ai::import_pdf_or_ai_bytes(&pdf_bytes, FileFormat::Ai, name, opts)?;
                 preprocess::apply_preprocess(&mut res.document, opts, &mut res.report);
                 Ok(res)
+            } else {
+                import_bytes(FileFormat::Eps, &bytes, name, opts)
             }
         }
         FileFormat::Cdr => {
@@ -281,5 +286,18 @@ mod tests {
         let pdf = export_pdf(&doc, &eopts).unwrap();
         let r_pdf = import_bytes(FileFormat::Pdf, &pdf, "rt", &iopts).unwrap();
         assert_eq!(r_pdf.document.entities.len(), 2);
+
+        let eps = export_eps(&doc, &EpsExportOptions::default());
+        assert!(eps.starts_with("%!PS-Adobe-3.0 EPSF-3.0"));
+        assert!(eps.contains("curveto"));
+        let r_eps = import_bytes(FileFormat::Eps, eps.as_bytes(), "rt_eps", &iopts).unwrap();
+        assert_eq!(r_eps.document.entities.len(), 2);
+
+        let ai = export_ai(&doc, &eopts).unwrap();
+        let r_ai = import_bytes(FileFormat::Ai, &ai, "rt_ai", &iopts).unwrap();
+        assert_eq!(r_ai.document.entities.len(), 2);
+
+        let png = export_raster(&doc, &eopts, RasterExportFormat::Png, 150, true, false).unwrap();
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
     }
 }
