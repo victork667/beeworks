@@ -6,15 +6,19 @@ import type {
   CamPlan,
   CamRunReq,
   CompiledSummaryDto,
+  EllipseMode,
+  EntityNodesDto,
   HardwareProbeDto,
   Layer,
   LayerParams,
+  NodeType,
   PaletteItemDto,
   Point2,
   PulseCalibrationDto,
   RenderEntityDto,
   RotaryCalibrationDto,
   SerialPortDto,
+  SubPath,
   ToolpathSegment,
   WorkspaceSnapshot,
 } from "../types/beeworks";
@@ -883,4 +887,143 @@ export const beeworksApi = {
       : null;
     return Promise.resolve({ pulses_per_round, rotary_pulse_unit_um });
   },
+
+  getEntityNodes: (entity_id: number): Promise<EntityNodesDto> => {
+    if (isTauriRuntime()) return invoke("get_entity_nodes", { entityId: entity_id });
+    const ent = fallback.getWorkspace().entities.find((e) => e.id === entity_id);
+    return Promise.resolve({
+      entity_id,
+      subpaths: (ent?.subpaths ?? []).map((sp) => ({
+        closed: sp.closed,
+        nodes: sp.points.map((p) => ({
+          pos: p,
+          handle_in: null,
+          handle_out: null,
+          node_type: "Cusp" as NodeType,
+        })),
+      })),
+    });
+  },
+
+  commitNodeEdit: (
+    entity_id: number,
+    edit:
+      | { op: "move_node"; subpath_idx: number; node_idx: number; dx: number; dy: number }
+      | { op: "move_handle"; subpath_idx: number; node_idx: number; is_out: boolean; new_pos: Point2 }
+      | { op: "set_node_type"; subpath_idx: number; node_idx: number; node_type: NodeType }
+      | { op: "insert_node"; subpath_idx: number; seg_idx: number; t: number }
+      | { op: "delete_node"; subpath_idx: number; node_idx: number }
+      | { op: "segment_to_line"; subpath_idx: number; seg_idx: number }
+      | { op: "segment_to_curve"; subpath_idx: number; seg_idx: number }
+  ): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("commit_node_edit", { req: { entity_id, edit } })
+      : Promise.resolve(fallback.getWorkspace()),
+
+  nodeTopologyOp: (
+    entity_id: number,
+    subpath_idx: number,
+    node_idx: number,
+    op: "close" | "join_ends" | "break_at_node" | "reverse" | "set_start_node"
+  ): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("node_topology_op", { req: { entity_id, subpath_idx, node_idx, op } })
+      : Promise.resolve(fallback.getWorkspace()),
+
+  addBezierPath: (req: {
+    subpaths: SubPath[];
+    pen_index: number;
+    name?: string;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_bezier_path", { req })
+      : Promise.resolve(
+          fallback.addEntity(
+            req.subpaths[0]?.nodes.map((n) => n.pos) ?? [],
+            req.subpaths[0]?.closed ?? false,
+            req.pen_index,
+            req.name ?? "Curva Bézier"
+          )
+        ),
+
+  addFreehandPath: (req: {
+    points: Point2[];
+    simplify_tol_mm: number;
+    closed: boolean;
+    pen_index: number;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_freehand_path", { req })
+      : Promise.resolve(fallback.addEntity(req.points, req.closed, req.pen_index, "Traço Livre")),
+
+  addStarPolygon: (req: {
+    cx: number;
+    cy: number;
+    outer_r: number;
+    inner_ratio: number;
+    sides: number;
+    is_star: boolean;
+    pen_index: number;
+    name?: string;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_star_polygon", { req })
+      : beeworksApi.addPolygon({
+          cx: req.cx,
+          cy: req.cy,
+          radius: req.outer_r,
+          sides: req.sides,
+          pen_index: req.pen_index,
+          name: req.name,
+        }),
+
+  addEllipseMode: (req: {
+    cx: number;
+    cy: number;
+    rx: number;
+    ry: number;
+    start_deg: number;
+    end_deg: number;
+    mode: EllipseMode;
+    pen_index: number;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_ellipse_mode", { req })
+      : beeworksApi.addEllipse({
+          cx: req.cx,
+          cy: req.cy,
+          rx: req.rx,
+          ry: req.ry,
+          pen_index: req.pen_index,
+        }),
+
+  addVectorText: (req: {
+    text: string;
+    font_family: string;
+    height_mm: number;
+    x: number;
+    y: number;
+    tracking_pct: number;
+    pen_index: number;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_vector_text", { req })
+      : Promise.resolve(
+          fallback.addEntity(
+            makeRectPoints(req.x, req.y, req.text.length * req.height_mm * 0.7, req.height_mm),
+            true,
+            req.pen_index,
+            `Texto: ${req.text}`
+          )
+        ),
+
+  applyCornerRadii4: (ids: number[], radii: [number, number, number, number]): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("apply_corner_radii_4", { req: { ids, radii } })
+      : Promise.reject(new Error("Arredondamento 4 cantos requer runtime desktop Tauri.")),
+
+  convertToCurves: (ids: number[]): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("convert_to_curves", { ids })
+      : Promise.resolve(fallback.getWorkspace()),
 };

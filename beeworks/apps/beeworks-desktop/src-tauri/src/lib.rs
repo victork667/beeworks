@@ -51,6 +51,16 @@ pub fn run() {
             commands::probe_hardware,
             commands::calc_pulse_calibration,
             commands::calc_rotary_calibration,
+            commands::get_entity_nodes,
+            commands::commit_node_edit,
+            commands::node_topology_op,
+            commands::add_bezier_path,
+            commands::add_freehand_path,
+            commands::add_star_polygon,
+            commands::add_ellipse_mode,
+            commands::add_vector_text,
+            commands::apply_corner_radii_4,
+            commands::convert_to_curves,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BeeWorks desktop application");

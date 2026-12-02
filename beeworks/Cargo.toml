@@ -24,6 +24,7 @@ clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 cavalier_contours = "0.6"
+ttf-parser = "0.25"
 usvg = "0.45"
 dxf = "0.6"
 lopdf = "0.34"

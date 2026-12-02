@@ -48,17 +48,47 @@ export type ToolKind =
   | "shape"
   | "zoom"
   | "pan"
+  | "bezier"
+  | "freehand"
   | "line"
   | "rect"
   | "ellipse"
   | "polygon"
+  | "text"
   | "simulate";
 
 export type UnitMode = "mm" | "cm";
 
+export type NodeType = "Cusp" | "Smooth" | "Symmetrical";
+
+export type EllipseMode = "Full" | "Pie" | "Arc";
+
 export interface Point2 {
   x: number;
   y: number;
+}
+
+export interface BezierNode {
+  pos: Point2;
+  handle_in: Point2 | null;
+  handle_out: Point2 | null;
+  node_type: NodeType;
+}
+
+export interface SubPath {
+  nodes: BezierNode[];
+  closed: boolean;
+}
+
+export interface EntityNodesDto {
+  entity_id: number;
+  subpaths: SubPath[];
+}
+
+export interface SelectedNodeRef {
+  entityId: number;
+  subpathIdx: number;
+  nodeIdx: number;
 }
 
 export interface BBox2 {

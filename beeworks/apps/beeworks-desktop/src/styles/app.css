@@ -29,6 +29,18 @@ button {
   color: var(--ink-primary);
 }
 
+/* Remove native browser spinner arrows across all numeric inputs */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -114,7 +126,7 @@ button {
   top: 24px;
   left: 0;
   z-index: 90;
-  min-width: 230px;
+  min-width: 236px;
   padding: 4px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-hair);
@@ -168,7 +180,7 @@ button {
   color: var(--ink-muted);
 }
 
-/* 2. Standard Toolbar */
+/* 2. Standard Toolbar (85/10/5 sobriety: neutral active toggles, gold reserved for focus/CTA) */
 .standard-bar {
   display: flex;
   align-items: center;
@@ -189,8 +201,8 @@ button {
 .icon-btn {
   height: 26px;
   min-width: 26px;
-  padding: 0 5px;
-  border-radius: 3px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-secondary);
@@ -209,9 +221,9 @@ button {
 }
 
 .icon-btn.active {
-  background: var(--gold-tint);
-  border-color: var(--gold-primary);
-  color: var(--gold-hover);
+  background: var(--bg-elevated);
+  border-color: var(--state-preview);
+  color: var(--ink-primary);
 }
 
 .icon-btn:disabled {
@@ -220,9 +232,9 @@ button {
 }
 
 .compact-select {
-  height: 24px;
+  height: 26px;
   padding: 0 6px;
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   border: 1px solid var(--border-hair);
   color: var(--ink-primary);
@@ -233,13 +245,13 @@ button {
   border-color: var(--gold-primary);
 }
 
-/* 3. Contextual Property Bar (CorelDRAW style) */
+/* 3. Contextual Property Bar (Clean BeeWorks inputs) */
 .property-bar {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 0 8px;
-  background: var(--bg-elevated);
+  background: var(--bg-graphite);
   border-bottom: 1px solid var(--border-hair);
   overflow-x: auto;
   white-space: nowrap;
@@ -253,7 +265,7 @@ button {
 
 .prop-label {
   font-size: 11px;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
 }
 
 .prop-input-wrap {
@@ -263,36 +275,43 @@ button {
 }
 
 .prop-input {
-  width: 70px;
-  height: 24px;
-  padding: 0 22px 0 6px;
-  border-radius: 3px;
-  background: var(--bg-obsidian);
+  width: 78px;
+  height: 26px;
+  padding: 0 24px 0 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-hair);
   color: var(--ink-primary);
   font-family: var(--font-mono);
   font-size: 11px;
+  font-weight: 500;
   outline: none;
 }
 
 .prop-input.wide {
-  width: 82px;
+  width: 118px;
+  padding-right: 8px;
+  font-family: var(--font-sans);
 }
 
 .prop-input.narrow {
-  width: 56px;
-  padding-right: 18px;
+  width: 62px;
+  padding: 0 20px 0 7px;
 }
 
 .prop-input:focus {
-  border-color: var(--gold-primary);
+  border: 1.5px solid var(--gold-primary);
+}
+
+.prop-input:focus + .prop-unit {
+  color: var(--gold-hover);
 }
 
 .prop-unit {
   position: absolute;
-  right: 5px;
+  right: 6px;
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 10px;
   color: var(--ink-muted);
   pointer-events: none;
 }
@@ -301,9 +320,9 @@ button {
   display: grid;
   grid-template-columns: repeat(3, 7px);
   grid-template-rows: repeat(3, 7px);
-  gap: 1px;
-  padding: 2px;
-  background: var(--bg-obsidian);
+  gap: 1.5px;
+  padding: 3px;
+  background: var(--bg-elevated);
   border: 1px solid var(--border-hair);
   border-radius: 3px;
 }
@@ -314,7 +333,7 @@ button {
   padding: 0;
   border: none;
   border-radius: 1px;
-  background: var(--border-hair);
+  background: #353A45;
   cursor: pointer;
 }
 
@@ -342,13 +361,14 @@ button {
   gap: 4px;
   background: var(--bg-obsidian);
   border-right: 1px solid var(--border-hair);
+  overflow-y: auto;
 }
 
 .tool-btn {
   position: relative;
   width: 34px;
   height: 34px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: transparent;
   border: 1px solid transparent;
   color: var(--ink-secondary);
@@ -356,6 +376,7 @@ button {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .tool-btn:hover {
@@ -422,8 +443,8 @@ button {
 
 .doc-tab.active {
   background: var(--bg-elevated);
-  color: var(--gold-hover);
-  border-color: var(--gold-primary);
+  color: var(--ink-primary);
+  border-top: 2px solid var(--gold-primary);
   border-bottom: 1px solid var(--bg-elevated);
 }
 
@@ -498,7 +519,7 @@ button {
 .context-menu {
   position: fixed;
   z-index: 95;
-  min-width: 196px;
+  min-width: 204px;
   padding: 4px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-hair);
@@ -876,7 +897,7 @@ button {
 
 .input-box:focus,
 .select-box:focus {
-  border-color: var(--gold-primary);
+  border: 1.5px solid var(--gold-primary);
 }
 
 .input-unit {

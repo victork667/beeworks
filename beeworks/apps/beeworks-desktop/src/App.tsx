@@ -18,6 +18,8 @@ import type {
   BooleanOp,
   CamRunReq,
   CompiledSummaryDto,
+  EllipseMode,
+  EntityNodesDto,
   GuideLine,
   HardwareProbeDto,
   Layer,
@@ -25,6 +27,7 @@ import type {
   Point2,
   PulseCalibrationDto,
   RotaryCalibrationDto,
+  SelectedNodeRef,
   SerialPortDto,
   SnapSettings,
   ToolKind,
@@ -39,6 +42,27 @@ export function App() {
   const [activeTool, setActiveTool] = useState<ToolKind>("select");
   const [activePen, setActivePen] = useState(0);
   const [selectedLayerId, setSelectedLayerId] = useState(0);
+
+  // Node Editing (F10)
+  const [entityNodes, setEntityNodes] = useState<EntityNodesDto | null>(null);
+  const [selectedNodeRef, setSelectedNodeRef] = useState<SelectedNodeRef | null>(null);
+  const [selectedSegment, setSelectedSegment] = useState<{
+    entityId: number;
+    subpathIdx: number;
+    segIdx: number;
+  } | null>(null);
+
+  // Tool creation presets
+  const [polySides, setPolySides] = useState(5);
+  const [polyIsStar, setPolyIsStar] = useState(false);
+  const [polyInnerRatio, setPolyInnerRatio] = useState(0.45);
+  const [ellipseMode, setEllipseMode] = useState<EllipseMode>("Full");
+  const [ellipseStartDeg, setEllipseStartDeg] = useState(0);
+  const [ellipseEndDeg, setEllipseEndDeg] = useState(270);
+  const [textDraft, setTextDraft] = useState("BEEWORKS");
+  const [textFont, setTextFont] = useState("Arial");
+  const [textHeightMm, setTextHeightMm] = useState(24);
+  const [textTrackingPct, setTextTrackingPct] = useState(4);
 
   const [unitMode, setUnitMode] = useState<UnitMode>("mm");
   const [nudgeMm, setNudgeMm] = useState(1.0);
@@ -115,6 +139,23 @@ export function App() {
       })
       .catch((e) => notify(String(e), true));
   }, [notify]);
+
+  const refreshNodes = useCallback((ids: number[], tool: ToolKind) => {
+    if (tool === "shape" && ids.length === 1) {
+      beeworksApi
+        .getEntityNodes(ids[0])
+        .then(setEntityNodes)
+        .catch(() => setEntityNodes(null));
+    } else {
+      setEntityNodes(null);
+      setSelectedNodeRef(null);
+      setSelectedSegment(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshNodes(selectedIds, activeTool);
+  }, [selectedIds, activeTool, refreshNodes, snap]);
 
   useEffect(() => {
     if (!simPlaying) return;
@@ -222,7 +263,7 @@ export function App() {
       .catch((e) => notify(String(e), true));
   }, [notify, snap?.doc_name]);
 
-  // Comprehensive CorelDRAW keyboard shortcuts
+  // CorelDRAW keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -245,6 +286,11 @@ export function App() {
         setZoomSelectionTrigger((n) => n + 1);
         return;
       }
+      if (e.key === "F5") {
+        e.preventDefault();
+        setActiveTool("freehand");
+        return;
+      }
       if (e.key === "F6") {
         e.preventDefault();
         setActiveTool("rect");
@@ -253,6 +299,11 @@ export function App() {
       if (e.key === "F7") {
         e.preventDefault();
         setActiveTool("ellipse");
+        return;
+      }
+      if (e.key === "F8") {
+        e.preventDefault();
+        setActiveTool("text");
         return;
       }
       if (e.key === "F10") {
@@ -335,6 +386,11 @@ export function App() {
         beeworksApi.breakApartSelection(selectedIds[0]).then(applySnap).catch((err) => notify(String(err), true));
         return;
       }
+      if (e.ctrlKey && lower === "q" && selectedIds.length >= 1) {
+        e.preventDefault();
+        beeworksApi.convertToCurves(selectedIds).then(applySnap);
+        return;
+      }
 
       if (e.key === "+" || e.code === "NumpadAdd") {
         if (selectedIds.length >= 1) {
@@ -350,7 +406,6 @@ export function App() {
         return;
       }
 
-      // Arrow key Nudge
       if (selectedIds.length >= 1 && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
         e.preventDefault();
         const mult = e.shiftKey ? 5 : 1;
@@ -385,6 +440,7 @@ export function App() {
       if (lower === "v") setActiveTool("select");
       if (lower === "z") setActiveTool("zoom");
       if (lower === "h") setActiveTool("pan");
+      if (lower === "b") setActiveTool("bezier");
       if (lower === "l") setActiveTool("line");
       if (lower === "y") setActiveTool("polygon");
       if (lower === "s") handleRunCam();
@@ -441,6 +497,11 @@ export function App() {
     );
   }
 
+  const activeNodeObj =
+    selectedNodeRef && entityNodes && selectedNodeRef.entityId === entityNodes.entity_id
+      ? entityNodes.subpaths[selectedNodeRef.subpathIdx]?.nodes[selectedNodeRef.nodeIdx] ?? null
+      : null;
+
   return (
     <div className="desktop-shell">
       {showSplash && <SplashOverlay onDismiss={() => setShowSplash(false)} />}
@@ -490,6 +551,7 @@ export function App() {
         onUngroup={() => beeworksApi.ungroupSelection(selectedIds).then(applySnap)}
         onCombine={() => beeworksApi.combineSelection(selectedIds).then(applySnap).catch((e) => notify(String(e), true))}
         onBreakApart={() => beeworksApi.breakApartSelection(selectedIds[0]).then(applySnap).catch((e) => notify(String(e), true))}
+        onConvertToCurves={() => beeworksApi.convertToCurves(selectedIds).then(applySnap)}
         onMirror={(h) => beeworksApi.mirrorSelection(selectedIds, h).then(applySnap).catch((e) => notify(String(e), true))}
         onOffset={(d) => beeworksApi.offsetSelection(selectedIds, d).then(applySnap).catch((e) => notify(String(e), true))}
         onRunCam={handleRunCam}
@@ -531,6 +593,7 @@ export function App() {
       />
 
       <PropertyBar
+        activeTool={activeTool}
         bedWidthMm={snap.bed_width_mm}
         bedHeightMm={snap.bed_height_mm}
         unitMode={unitMode}
@@ -542,6 +605,60 @@ export function App() {
         selectedIds={selectedIds}
         anchor9={anchor9}
         keepAspect={keepAspect}
+        selectedNode={activeNodeObj}
+        hasSelectedSegment={Boolean(selectedSegment)}
+        polySides={polySides}
+        polyIsStar={polyIsStar}
+        polyInnerRatio={polyInnerRatio}
+        ellipseMode={ellipseMode}
+        ellipseStartDeg={ellipseStartDeg}
+        ellipseEndDeg={ellipseEndDeg}
+        textDraft={textDraft}
+        textFont={textFont}
+        textHeightMm={textHeightMm}
+        textTrackingPct={textTrackingPct}
+        onChangePolyOpts={(s, st, ir) => { setPolySides(s); setPolyIsStar(st); setPolyInnerRatio(ir); }}
+        onChangeEllipseOpts={(m, sd, ed) => { setEllipseMode(m); setEllipseStartDeg(sd); setEllipseEndDeg(ed); }}
+        onChangeTextOpts={(tx, fn, h, tr) => { setTextDraft(tx); setTextFont(fn); setTextHeightMm(h); setTextTrackingPct(tr); }}
+        onInsertTextAtCenter={() => {
+          beeworksApi
+            .addVectorText({
+              text: textDraft,
+              font_family: textFont,
+              height_mm: textHeightMm,
+              x: snap.bed_width_mm * 0.4,
+              y: snap.bed_height_mm * 0.45,
+              tracking_pct: textTrackingPct,
+              pen_index: activePen,
+            })
+            .then((ws) => { applySnap(ws); setActiveTool("select"); notify("Texto convertido em curvas."); })
+            .catch((e) => notify(String(e), true));
+        }}
+        onNodeAction={(action) => {
+          const eid = selectedNodeRef?.entityId ?? selectedSegment?.entityId ?? entityNodes?.entity_id;
+          if (!eid) return;
+          const spIdx = selectedNodeRef?.subpathIdx ?? selectedSegment?.subpathIdx ?? 0;
+          const nIdx = selectedNodeRef?.nodeIdx ?? 0;
+          if (action.kind === "type") {
+            beeworksApi.commitNodeEdit(eid, { op: "set_node_type", subpath_idx: spIdx, node_idx: nIdx, node_type: action.nodeType }).then(applySnap).catch((e) => notify(String(e), true));
+          } else if (action.kind === "to_line" && selectedSegment) {
+            beeworksApi.commitNodeEdit(eid, { op: "segment_to_line", subpath_idx: selectedSegment.subpathIdx, seg_idx: selectedSegment.segIdx }).then(applySnap).catch((e) => notify(String(e), true));
+          } else if (action.kind === "to_curve" && selectedSegment) {
+            beeworksApi.commitNodeEdit(eid, { op: "segment_to_curve", subpath_idx: selectedSegment.subpathIdx, seg_idx: selectedSegment.segIdx }).then(applySnap).catch((e) => notify(String(e), true));
+          } else if (action.kind === "add_node" && selectedSegment) {
+            beeworksApi.commitNodeEdit(eid, { op: "insert_node", subpath_idx: selectedSegment.subpathIdx, seg_idx: selectedSegment.segIdx, t: 0.5 }).then(applySnap).catch((e) => notify(String(e), true));
+          } else if (action.kind === "del_node") {
+            beeworksApi.commitNodeEdit(eid, { op: "delete_node", subpath_idx: spIdx, node_idx: nIdx }).then(applySnap).catch((e) => notify(String(e), true));
+          } else if (action.kind === "close") {
+            beeworksApi.nodeTopologyOp(eid, spIdx, nIdx, "join_ends").then(applySnap).catch((e) => notify(String(e), true));
+          } else if (action.kind === "break") {
+            beeworksApi.nodeTopologyOp(eid, spIdx, nIdx, "break_at_node").then(applySnap).catch((e) => notify(String(e), true));
+          } else if (action.kind === "reverse") {
+            beeworksApi.nodeTopologyOp(eid, spIdx, nIdx, "reverse").then(applySnap).catch((e) => notify(String(e), true));
+          } else if (action.kind === "set_start") {
+            beeworksApi.nodeTopologyOp(eid, spIdx, nIdx, "set_start_node").then((ws) => { applySnap(ws); notify("Ponto inicial de corte atualizado."); }).catch((e) => notify(String(e), true));
+          }
+        }}
         onChangeAnchor9={setAnchor9}
         onToggleKeepAspect={() => setKeepAspect((k) => !k)}
         onSetBedSize={(w, h) => beeworksApi.setBedSize({ width_mm: w, height_mm: h }).then(applySnap).catch((e) => notify(String(e), true))}
@@ -559,11 +676,12 @@ export function App() {
           beeworksApi.transformSelection({ ids: selectedIds, dx: 0, dy: 0, rotate_deg: deg }).then(applySnap).catch((e) => notify(String(e), true));
         }}
         onMirror={(h) => beeworksApi.mirrorSelection(selectedIds, h).then(applySnap).catch((e) => notify(String(e), true))}
-        onCornerRadius={(radius_mm) => beeworksApi.applyCornerRadius(selectedIds, radius_mm).then(applySnap).catch((e) => notify(String(e), true))}
+        onCornerRadius4={(radii) => beeworksApi.applyCornerRadii4(selectedIds, radii).then(applySnap).catch((e) => notify(String(e), true))}
         onGroup={() => beeworksApi.groupSelection(selectedIds).then(applySnap).catch((e) => notify(String(e), true))}
         onUngroup={() => beeworksApi.ungroupSelection(selectedIds).then(applySnap)}
         onCombine={() => beeworksApi.combineSelection(selectedIds).then(applySnap).catch((e) => notify(String(e), true))}
         onBreakApart={() => beeworksApi.breakApartSelection(selectedIds[0]).then(applySnap).catch((e) => notify(String(e), true))}
+        onConvertToCurves={() => beeworksApi.convertToCurves(selectedIds).then(applySnap)}
         onAlign={handleAlign}
         onBoolean={(op) => beeworksApi.booleanSelection(selectedIds[0], selectedIds[1], op).then(applySnap).catch((e) => notify(String(e), true))}
         onOffset={(d) => beeworksApi.offsetSelection(selectedIds, d).then(applySnap).catch((e) => notify(String(e), true))}
@@ -587,6 +705,9 @@ export function App() {
             entities={snap.entities}
             selectedIds={selectedIds}
             activeTool={activeTool}
+            entityNodes={entityNodes}
+            selectedNodeRef={selectedNodeRef}
+            selectedSegment={selectedSegment}
             camPlan={snap.cam_plan}
             simPlaying={simPlaying}
             simProgress={simProgress}
@@ -597,11 +718,16 @@ export function App() {
             guides={guides}
             snap={snapSettings}
             keepAspect={keepAspect}
-            zoomPct={zoomPct}
+            polyIsStar={polyIsStar}
+            polySides={polySides}
+            polyInnerRatio={polyInnerRatio}
+            ellipseMode={ellipseMode}
             fitTrigger={fitTrigger}
             zoomPresetTrigger={zoomPresetTrigger}
             zoomSelectionTrigger={zoomSelectionTrigger}
             onSelectIds={setSelectedIds}
+            onSelectNode={setSelectedNodeRef}
+            onSelectSegment={setSelectedSegment}
             onCommitMove={(dx, dy) => beeworksApi.transformSelection({ ids: selectedIds, dx, dy }).then(applySnap)}
             onCommitScale={(b) =>
               beeworksApi
@@ -626,19 +752,89 @@ export function App() {
                 .transformSelection({ ids: selectedIds, dx: 0, dy: 0, skew_x_deg, skew_y_deg, pivot_x: pivot.x, pivot_y: pivot.y })
                 .then(applySnap)
             }
+            onCommitNodeMove={(subpath_idx, node_idx, dx, dy) => {
+              if (!entityNodes) return;
+              beeworksApi
+                .commitNodeEdit(entityNodes.entity_id, { op: "move_node", subpath_idx, node_idx, dx, dy })
+                .then(applySnap)
+                .catch((e) => notify(String(e), true));
+            }}
+            onCommitHandleMove={(subpath_idx, node_idx, is_out, new_pos) => {
+              if (!entityNodes) return;
+              beeworksApi
+                .commitNodeEdit(entityNodes.entity_id, { op: "move_handle", subpath_idx, node_idx, is_out, new_pos })
+                .then(applySnap)
+                .catch((e) => notify(String(e), true));
+            }}
+            onInsertNodeAtSeg={(subpath_idx, seg_idx, t) => {
+              if (!entityNodes) return;
+              beeworksApi
+                .commitNodeEdit(entityNodes.entity_id, { op: "insert_node", subpath_idx, seg_idx, t })
+                .then(applySnap)
+                .catch((e) => notify(String(e), true));
+            }}
+            onDeleteNodeAt={(subpath_idx, node_idx) => {
+              if (!entityNodes) return;
+              beeworksApi
+                .commitNodeEdit(entityNodes.entity_id, { op: "delete_node", subpath_idx, node_idx })
+                .then((ws) => { applySnap(ws); setSelectedNodeRef(null); })
+                .catch((e) => notify(String(e), true));
+            }}
             onCreateRect={(x, y, width, height) => {
               beeworksApi.addRectangle({ x, y, width, height, corner_radius_mm: 0, pen_index: activePen }).then((ws) => { applySnap(ws); setActiveTool("select"); });
             }}
             onCreateEllipse={(cx, cy, rx, ry) => {
-              beeworksApi.addEllipse({ cx, cy, rx, ry, pen_index: activePen }).then((ws) => { applySnap(ws); setActiveTool("select"); });
+              beeworksApi
+                .addEllipseMode({
+                  cx,
+                  cy,
+                  rx,
+                  ry,
+                  start_deg: ellipseStartDeg,
+                  end_deg: ellipseEndDeg,
+                  mode: ellipseMode,
+                  pen_index: activePen,
+                })
+                .then((ws) => { applySnap(ws); setActiveTool("select"); });
             }}
-            onCreatePolygon={(cx, cy, radius) => {
-              beeworksApi.addPolygon({ cx, cy, radius, sides: 6, pen_index: activePen }).then((ws) => { applySnap(ws); setActiveTool("select"); });
+            onCreatePolygon={(cx, cy, outer_r) => {
+              beeworksApi
+                .addStarPolygon({
+                  cx,
+                  cy,
+                  outer_r,
+                  inner_ratio: polyInnerRatio,
+                  sides: polySides,
+                  is_star: polyIsStar,
+                  pen_index: activePen,
+                })
+                .then((ws) => { applySnap(ws); setActiveTool("select"); });
             }}
             onCreateLine={(x1, y1, x2, y2) => {
               beeworksApi.addLine({ x1, y1, x2, y2, pen_index: activePen }).then((ws) => { applySnap(ws); setActiveTool("select"); });
             }}
+            onCreateBezier={(subpaths) => {
+              beeworksApi.addBezierPath({ subpaths, pen_index: activePen }).then((ws) => { applySnap(ws); setActiveTool("select"); });
+            }}
+            onCreateFreehand={(points) => {
+              beeworksApi.addFreehandPath({ points, simplify_tol_mm: 0.25, closed: false, pen_index: activePen }).then((ws) => { applySnap(ws); setActiveTool("select"); });
+            }}
+            onPlaceTextAt={(pt) => {
+              beeworksApi
+                .addVectorText({
+                  text: textDraft,
+                  font_family: textFont,
+                  height_mm: textHeightMm,
+                  x: pt.x,
+                  y: pt.y,
+                  tracking_pct: textTrackingPct,
+                  pen_index: activePen,
+                })
+                .then((ws) => { applySnap(ws); setActiveTool("select"); notify("Texto convertido em curvas."); })
+                .catch((e) => notify(String(e), true));
+            }}
             onAddGuide={(axis, posMm) => setGuides((prev) => [...prev, { id: `${Date.now()}-${Math.random()}`, axis, posMm }])}
+            onMoveGuide={(id, posMm) => setGuides((prev) => prev.map((g) => (g.id === id ? { ...g, posMm } : g)))}
             onRemoveGuide={(id) => setGuides((prev) => prev.filter((g) => g.id !== id))}
             onCursorMoveMm={setCursorMm}
             onZoomPctChange={setZoomPct}
@@ -761,14 +957,14 @@ export function App() {
               <button type="button" className="btn-secondary" onClick={() => setShowShortcutsModal(false)}>Fechar</button>
             </div>
             <div className="stat-grid mono" style={{ fontSize: 11 }}>
-              <div className="stat-cell">V / F10 / Z / H : Seleção / Nós / Zoom / Pan</div>
-              <div className="stat-cell">F6 / F7 / Y / L : Retângulo / Elipse / Polígono / Linha</div>
-              <div className="stat-cell">2º Clique no Objeto : Alças Rotação / Skew + Pivô</div>
+              <div className="stat-cell">V / F10 / B / F5 : Seleção / Nós / Bézier / Mão Livre</div>
+              <div className="stat-cell">F6 / F7 / Y / F8 : Retângulo / Elipse / Estrela / Texto</div>
+              <div className="stat-cell">2º Clique no Objeto : Girar (setas) / Skew + Pivô</div>
               <div className="stat-cell">P / L / R / T / B / C / E : Alinhamentos Corel</div>
               <div className="stat-cell">Ctrl+D / + : Duplicar (com passo / no lugar)</div>
-              <div className="stat-cell">Ctrl+G / U / L / K : Agrupar / Desagrupar / Combinar</div>
-              <div className="stat-cell">F4 / Shift+F2 : Enquadrar Mesa / Seleção</div>
-              <div className="stat-cell">Setas (+Shift) : Nudge preciso em mm</div>
+              <div className="stat-cell">Ctrl+G / U / L / K / Q : Agrupar / Combinar / Curvas</div>
+              <div className="stat-cell">Arrastar da Régua : Criar Guia · Arrastar p/ Régua: Apagar</div>
+              <div className="stat-cell">Setas (+Shift) / F4 : Nudge mm / Enquadrar Mesa</div>
             </div>
           </div>
         </div>

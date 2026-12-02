@@ -1,9 +1,12 @@
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use bw_cad::{
-    align_entities, boolean_paths, break_apart_entity, combine_entities, group_entities,
-    offset_path, swatch_for_pen, transform_entities, ungroup_entities, AlignOp, BBox2,
-    BooleanOpKind, CommandHistory, Document, Entity, Layer, Path2D, Point2, Transform2D,
-    BEEWORKS_DEFAULT_PALETTE,
+    align_entities, boolean_paths, break_apart_entity, break_subpath_at_node, close_subpath,
+    combine_entities, create_ellipse_mode, create_star_or_polygon, delete_node, group_entities,
+    insert_node_de_casteljau, join_end_nodes, move_node, move_node_handle, offset_path,
+    rectangle_with_4_radii, reverse_subpath, segment_to_curve, segment_to_line, set_node_type,
+    set_start_node, simplify_polyline_rdp, swatch_for_pen, transform_entities, ungroup_entities,
+    vectorize_text, AlignOp, BBox2, BooleanOpKind, CommandHistory, Document, EllipseMode, Entity,
+    Layer, NodeType, Path2D, Point2, SubPath, Transform2D, BEEWORKS_DEFAULT_PALETTE,
 };
 use bw_cam::{
     auto_fix_minimal_entities, build_cam_plan, compile_to_phsoft, CamPlan, CheckConfig, LeadType,
@@ -193,6 +196,131 @@ pub struct DuplicateReq {
     pub ids: Vec<u64>,
     pub dx: f64,
     pub dy: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EntityNodesDto {
+    pub entity_id: u64,
+    pub subpaths: Vec<SubPath>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum NodeEditOp {
+    MoveNode {
+        subpath_idx: usize,
+        node_idx: usize,
+        dx: f64,
+        dy: f64,
+    },
+    MoveHandle {
+        subpath_idx: usize,
+        node_idx: usize,
+        is_out: bool,
+        new_pos: Point2,
+    },
+    SetNodeType {
+        subpath_idx: usize,
+        node_idx: usize,
+        node_type: NodeType,
+    },
+    InsertNode {
+        subpath_idx: usize,
+        seg_idx: usize,
+        t: f64,
+    },
+    DeleteNode {
+        subpath_idx: usize,
+        node_idx: usize,
+    },
+    SegmentToLine {
+        subpath_idx: usize,
+        seg_idx: usize,
+    },
+    SegmentToCurve {
+        subpath_idx: usize,
+        seg_idx: usize,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitNodeEditReq {
+    pub entity_id: u64,
+    pub edit: NodeEditOp,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeTopologyOp {
+    Close,
+    JoinEnds,
+    BreakAtNode,
+    Reverse,
+    SetStartNode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeTopologyReq {
+    pub entity_id: u64,
+    pub subpath_idx: usize,
+    pub node_idx: usize,
+    pub op: NodeTopologyOp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddBezierPathReq {
+    pub subpaths: Vec<SubPath>,
+    pub pen_index: u8,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddFreehandReq {
+    pub points: Vec<Point2>,
+    pub simplify_tol_mm: f64,
+    pub closed: bool,
+    pub pen_index: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddStarPolygonReq {
+    pub cx: f64,
+    pub cy: f64,
+    pub outer_r: f64,
+    pub inner_ratio: f64,
+    pub sides: usize,
+    pub is_star: bool,
+    pub pen_index: u8,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddEllipseModeReq {
+    pub cx: f64,
+    pub cy: f64,
+    pub rx: f64,
+    pub ry: f64,
+    pub start_deg: f64,
+    pub end_deg: f64,
+    pub mode: EllipseMode,
+    pub pen_index: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddVectorTextReq {
+    pub text: String,
+    pub font_family: String,
+    pub height_mm: f64,
+    pub x: f64,
+    pub y: f64,
+    pub tracking_pct: f64,
+    pub pen_index: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CornerRadii4Req {
+    pub ids: Vec<u64>,
+    pub radii: [f64; 4],
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -1467,6 +1595,250 @@ impl AppState {
             rotary_pulse_unit_um,
         })
     }
+
+    pub fn get_entity_nodes(&self, entity_id: u64) -> Result<EntityNodesDto, String> {
+        let ent = self
+            .active_tab()
+            .doc
+            .entity(entity_id)
+            .ok_or_else(|| format!("Entidade {entity_id} não encontrada"))?;
+        Ok(EntityNodesDto {
+            entity_id: ent.id,
+            subpaths: ent.path.subpaths.clone(),
+        })
+    }
+
+    pub fn commit_node_edit(&mut self, req: CommitNodeEditReq) -> Result<WorkspaceSnapshot, String> {
+        let mut path = self
+            .active_tab()
+            .doc
+            .entity(req.entity_id)
+            .ok_or_else(|| format!("Entidade {} não encontrada", req.entity_id))?
+            .path
+            .clone();
+
+        match req.edit {
+            NodeEditOp::MoveNode {
+                subpath_idx,
+                node_idx,
+                dx,
+                dy,
+            } => move_node(&mut path, subpath_idx, node_idx, dx, dy),
+            NodeEditOp::MoveHandle {
+                subpath_idx,
+                node_idx,
+                is_out,
+                new_pos,
+            } => move_node_handle(&mut path, subpath_idx, node_idx, is_out, new_pos),
+            NodeEditOp::SetNodeType {
+                subpath_idx,
+                node_idx,
+                node_type,
+            } => set_node_type(&mut path, subpath_idx, node_idx, node_type),
+            NodeEditOp::InsertNode {
+                subpath_idx,
+                seg_idx,
+                t,
+            } => insert_node_de_casteljau(&mut path, subpath_idx, seg_idx, t).map(|_| ()),
+            NodeEditOp::DeleteNode {
+                subpath_idx,
+                node_idx,
+            } => delete_node(&mut path, subpath_idx, node_idx),
+            NodeEditOp::SegmentToLine {
+                subpath_idx,
+                seg_idx,
+            } => segment_to_line(&mut path, subpath_idx, seg_idx),
+            NodeEditOp::SegmentToCurve {
+                subpath_idx,
+                seg_idx,
+            } => segment_to_curve(&mut path, subpath_idx, seg_idx),
+        }
+        .map_err(|e| e.to_string())?;
+
+        self.checkpoint_active();
+        if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
+            ent.path = path;
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn node_topology_op(&mut self, req: NodeTopologyReq) -> Result<WorkspaceSnapshot, String> {
+        let mut path = self
+            .active_tab()
+            .doc
+            .entity(req.entity_id)
+            .ok_or_else(|| format!("Entidade {} não encontrada", req.entity_id))?
+            .path
+            .clone();
+
+        match req.op {
+            NodeTopologyOp::Close => close_subpath(&mut path, req.subpath_idx),
+            NodeTopologyOp::JoinEnds => join_end_nodes(&mut path, req.subpath_idx, 1.5),
+            NodeTopologyOp::BreakAtNode => {
+                break_subpath_at_node(&mut path, req.subpath_idx, req.node_idx)
+            }
+            NodeTopologyOp::Reverse => reverse_subpath(&mut path, req.subpath_idx),
+            NodeTopologyOp::SetStartNode => {
+                set_start_node(&mut path, req.subpath_idx, req.node_idx)
+            }
+        }
+        .map_err(|e| e.to_string())?;
+
+        self.checkpoint_active();
+        if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
+            ent.path = path;
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn add_bezier_path(&mut self, req: AddBezierPathReq) -> Result<WorkspaceSnapshot, String> {
+        if req.subpaths.is_empty() || req.subpaths[0].nodes.len() < 2 {
+            return Err("Curva Bézier requer ao menos 2 nós".to_string());
+        }
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
+        tab.doc.add_entity(
+            layer_id,
+            Path2D {
+                subpaths: req.subpaths,
+            },
+            req.name.or_else(|| Some("Curva Bézier".to_string())),
+        );
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn add_freehand_path(&mut self, req: AddFreehandReq) -> Result<WorkspaceSnapshot, String> {
+        let simplified = simplify_polyline_rdp(&req.points, req.simplify_tol_mm.max(0.05));
+        let path = Path2D::polyline(&simplified, req.closed).map_err(|e| e.to_string())?;
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
+        tab.doc
+            .add_entity(layer_id, path, Some("Traço Livre".to_string()));
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn add_star_polygon(&mut self, req: AddStarPolygonReq) -> Result<WorkspaceSnapshot, String> {
+        let path = create_star_or_polygon(
+            req.cx,
+            req.cy,
+            req.outer_r,
+            req.inner_ratio,
+            req.sides,
+            req.is_star,
+        )
+        .map_err(|e| e.to_string())?;
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
+        let label = req.name.unwrap_or_else(|| {
+            if req.is_star {
+                "Estrela".to_string()
+            } else {
+                "Polígono".to_string()
+            }
+        });
+        tab.doc.add_entity(layer_id, path, Some(label));
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn add_ellipse_mode(&mut self, req: AddEllipseModeReq) -> Result<WorkspaceSnapshot, String> {
+        let path = create_ellipse_mode(
+            req.cx,
+            req.cy,
+            req.rx,
+            req.ry,
+            req.start_deg,
+            req.end_deg,
+            req.mode,
+        )
+        .map_err(|e| e.to_string())?;
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
+        tab.doc.add_entity(layer_id, path, Some("Elipse/Arco".to_string()));
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn add_vector_text(&mut self, req: AddVectorTextReq) -> Result<WorkspaceSnapshot, String> {
+        let path = vectorize_text(
+            &req.text,
+            &req.font_family,
+            req.height_mm,
+            Point2::new(req.x, req.y),
+            req.tracking_pct,
+        )
+        .map_err(|e| e.to_string())?;
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
+        tab.doc
+            .add_entity(layer_id, path, Some(format!("Texto: {}", req.text)));
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn apply_corner_radii_4(
+        &mut self,
+        req: CornerRadii4Req,
+    ) -> Result<WorkspaceSnapshot, String> {
+        if req.ids.is_empty() {
+            return Err("Selecione um ou mais objetos".to_string());
+        }
+        let mut updates: Vec<(u64, Path2D)> = Vec::new();
+        {
+            let doc = &self.active_tab().doc;
+            for &id in &req.ids {
+                let Some(ent) = doc.entity(id) else {
+                    continue;
+                };
+                let Some(bb) = ent.path.bbox(0.05) else {
+                    continue;
+                };
+                let path =
+                    rectangle_with_4_radii(bb.min_x, bb.min_y, bb.width(), bb.height(), req.radii)
+                        .map_err(|e| e.to_string())?;
+                updates.push((id, path));
+            }
+        }
+        if updates.is_empty() {
+            return Err("Nenhuma geometria válida selecionada".to_string());
+        }
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        for (id, path) in updates {
+            if let Some(ent) = tab.doc.entity_mut(id) {
+                ent.path = path;
+            }
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn convert_to_curves(&mut self, ids: &[u64]) -> WorkspaceSnapshot {
+        if ids.is_empty() {
+            return self.snapshot();
+        }
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        for &id in ids {
+            if let Some(ent) = tab.doc.entity_mut(id) {
+                if let Some(name) = &ent.name {
+                    if !name.ends_with(" (Curva)") {
+                        ent.name = Some(format!("{name} (Curva)"));
+                    }
+                }
+            }
+        }
+        self.snapshot()
+    }
 }
 
 #[cfg(test)]
@@ -1854,6 +2226,119 @@ mod tests {
         let svg = state.export_svg_string().unwrap();
         assert!(svg.contains("<svg "));
         assert!(svg.contains("<path d="));
+    }
+
+    #[test]
+    fn desktop_state_node_edit_topology_and_undo_roundtrip() {
+        let mut state = AppState::new_demo();
+        state.new_document("NodesTest".into(), 1000.0, 600.0);
+        let s = state
+            .add_rectangle(AddRectReq {
+                x: 50.0,
+                y: 50.0,
+                width: 80.0,
+                height: 40.0,
+                corner_radius_mm: 0.0,
+                pen_index: 0,
+                name: Some("Plate".into()),
+            })
+            .unwrap();
+        let id = s.entities[0].id;
+
+        let nodes_before = state.get_entity_nodes(id).unwrap();
+        assert_eq!(nodes_before.subpaths[0].nodes.len(), 4);
+
+        state
+            .commit_node_edit(CommitNodeEditReq {
+                entity_id: id,
+                edit: NodeEditOp::InsertNode {
+                    subpath_idx: 0,
+                    seg_idx: 0,
+                    t: 0.5,
+                },
+            })
+            .unwrap();
+        assert_eq!(state.get_entity_nodes(id).unwrap().subpaths[0].nodes.len(), 5);
+
+        state
+            .commit_node_edit(CommitNodeEditReq {
+                entity_id: id,
+                edit: NodeEditOp::MoveNode {
+                    subpath_idx: 0,
+                    node_idx: 1,
+                    dx: 0.0,
+                    dy: -10.0,
+                },
+            })
+            .unwrap();
+        assert!((state.get_entity_nodes(id).unwrap().subpaths[0].nodes[1].pos.y - 40.0).abs() < 1e-6);
+
+        state.undo();
+        assert!((state.get_entity_nodes(id).unwrap().subpaths[0].nodes[1].pos.y - 50.0).abs() < 1e-6);
+
+        state
+            .node_topology_op(NodeTopologyReq {
+                entity_id: id,
+                subpath_idx: 0,
+                node_idx: 2,
+                op: NodeTopologyOp::SetStartNode,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn desktop_state_bezier_freehand_star_and_text_creation() {
+        let mut state = AppState::new_demo();
+        state.new_document("CreateTools".into(), 1000.0, 600.0);
+
+        let star = state
+            .add_star_polygon(AddStarPolygonReq {
+                cx: 200.0,
+                cy: 200.0,
+                outer_r: 35.0,
+                inner_ratio: 0.45,
+                sides: 5,
+                is_star: true,
+                pen_index: 0,
+                name: None,
+            })
+            .unwrap();
+        assert_eq!(star.entities.len(), 1);
+
+        let free = state
+            .add_freehand_path(AddFreehandReq {
+                points: vec![
+                    Point2::new(10.0, 10.0),
+                    Point2::new(20.0, 10.05),
+                    Point2::new(30.0, 10.0),
+                    Point2::new(30.0, 30.0),
+                ],
+                simplify_tol_mm: 0.2,
+                closed: false,
+                pen_index: 0,
+            })
+            .unwrap();
+        assert_eq!(free.entities.len(), 2);
+
+        let txt = state
+            .add_vector_text(AddVectorTextReq {
+                text: "BEE".into(),
+                font_family: "BeeWorks Vetorial".into(),
+                height_mm: 24.0,
+                x: 80.0,
+                y: 80.0,
+                tracking_pct: 5.0,
+                pen_index: 1,
+            })
+            .unwrap();
+        assert_eq!(txt.entities.len(), 3);
+        let r4 = state
+            .apply_corner_radii_4(CornerRadii4Req {
+                ids: vec![star.entities[0].id],
+                radii: [6.0, 0.0, 6.0, 0.0],
+            })
+            .unwrap();
+        assert_eq!(r4.entities.len(), 3);
     }
 }
 

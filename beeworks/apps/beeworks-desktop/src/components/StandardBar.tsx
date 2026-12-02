@@ -1,4 +1,14 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  IconCopy,
+  IconDuplicate,
+  IconExport,
+  IconImport,
+  IconNewDoc,
+  IconPaste,
+  IconRedo,
+  IconUndo,
+} from "./Icons";
 import type { SnapSettings } from "../types/beeworks";
 
 interface Props {
@@ -49,63 +59,34 @@ export function StandardBar(props: Props) {
   return (
     <div className="standard-bar">
       <button type="button" className="icon-btn" onClick={props.onNewTab} title="Novo Documento (Ctrl+N)">
-        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-          <path d="M5 2.5H12L15.5 6V17.5H5V2.5Z" stroke="currentColor" strokeWidth="1.5" />
-          <path d="M12 2.5V6H15.5" stroke="currentColor" strokeWidth="1.5" />
-        </svg>
+        <IconNewDoc />
       </button>
-
-      <button type="button" className="icon-btn" onClick={props.onImportClick} title="Importar SVG/DXF/PLT/PDF/Imagem (Ctrl+I)">
-        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-          <path d="M2.5 5.5H8L9.5 7.5H17.5V16.5H2.5V5.5Z" stroke="currentColor" strokeWidth="1.5" />
-          <path d="M10 10V14.5M10 14.5L7.8 12.3M10 14.5L12.2 12.3" stroke="#F5B800" strokeWidth="1.5" />
-        </svg>
+      <button type="button" className="icon-btn" onClick={props.onImportClick} title="Importar Vetor/Imagem (Ctrl+I)">
+        <IconImport />
       </button>
-
       <button type="button" className="icon-btn" onClick={props.onExportSvg} title="Exportar SVG (Ctrl+E)">
-        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-          <path d="M4 3.5H14L16.5 6V16.5H4V3.5Z" stroke="currentColor" strokeWidth="1.5" />
-          <rect x="6.5" y="10.5" width="7" height="4" stroke="currentColor" strokeWidth="1.3" />
-        </svg>
+        <IconExport />
       </button>
 
       <div className="bar-sep" />
 
       <button type="button" className="icon-btn" disabled={!props.canUndo} onClick={props.onUndo} title="Desfazer (Ctrl+Z)">
-        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-          <path d="M7.5 6L3.5 10L7.5 14" stroke="currentColor" strokeWidth="1.5" />
-          <path d="M4 10H12.5C14.7 10 16.5 11.8 16.5 14V14.5" stroke="currentColor" strokeWidth="1.5" />
-        </svg>
+        <IconUndo />
       </button>
-
       <button type="button" className="icon-btn" disabled={!props.canRedo} onClick={props.onRedo} title="Refazer (Ctrl+Y)">
-        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-          <path d="M12.5 6L16.5 10L12.5 14" stroke="currentColor" strokeWidth="1.5" />
-          <path d="M16 10H7.5C5.3 10 3.5 11.8 3.5 14V14.5" stroke="currentColor" strokeWidth="1.5" />
-        </svg>
+        <IconRedo />
       </button>
 
       <div className="bar-sep" />
 
       <button type="button" className="icon-btn" disabled={props.selectedCount < 1} onClick={props.onCopy} title="Copiar (Ctrl+C)">
-        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-          <rect x="6.5" y="6.5" width="9" height="10" stroke="currentColor" strokeWidth="1.5" />
-          <path d="M4.5 13.5V4.5H12.5" stroke="currentColor" strokeWidth="1.5" />
-        </svg>
+        <IconCopy />
       </button>
-
       <button type="button" className="icon-btn" disabled={!props.hasClipboard} onClick={props.onPaste} title="Colar (Ctrl+V)">
-        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-          <rect x="4.5" y="4.5" width="11" height="12.5" stroke="currentColor" strokeWidth="1.5" />
-          <rect x="7.5" y="2.5" width="5" height="3" stroke="currentColor" strokeWidth="1.4" />
-        </svg>
+        <IconPaste />
       </button>
-
       <button type="button" className="icon-btn" disabled={props.selectedCount < 1} onClick={props.onDuplicate} title="Duplicar (Ctrl+D / +)">
-        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-          <rect x="3.5" y="6.5" width="8" height="8" stroke="currentColor" strokeWidth="1.5" />
-          <rect x="8.5" y="3.5" width="8" height="8" stroke="#F5B800" strokeWidth="1.5" />
-        </svg>
+        <IconDuplicate />
       </button>
 
       <div className="bar-sep" />
@@ -131,9 +112,9 @@ export function StandardBar(props: Props) {
         <option value="sel">Seleção</option>
       </select>
 
-      <button type="button" className="icon-btn" onClick={props.onFitBed} title="Enquadrar Tudo (F4)">
+      <button type="button" className="icon-btn" onClick={props.onFitBed} title="Enquadrar Mesa (F4)">
         <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-          <rect x="3.5" y="3.5" width="13" height="13" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2 2" />
+          <rect x="3" y="3" width="14" height="14" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2 2" />
           <rect x="6.5" y="6.5" width="7" height="7" stroke="#F5B800" strokeWidth="1.5" />
         </svg>
       </button>
@@ -179,7 +160,7 @@ export function StandardBar(props: Props) {
           type="button"
           className={`icon-btn ${props.snap.enabled ? "active" : ""}`}
           onClick={() => setSnapOpen((o) => !o)}
-          title="Alinhar a (Snap Magnético)"
+          title="Alinhar a (Snap Magnético ponto-a-ponto e linha-a-linha)"
           style={{ padding: "0 8px" }}
         >
           <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
@@ -195,10 +176,10 @@ export function StandardBar(props: Props) {
             {(
               [
                 ["enabled", "Snap Magnético Ativo"],
-                ["nodes", "Nós / Vértices"],
+                ["nodes", "Ponto ↔ Ponto (Nós)"],
+                ["edges", "Linha ↔ Linha (Bordas Alinhadas)"],
                 ["centers", "Centros de Objetos"],
                 ["midpoints", "Pontos Médios"],
-                ["edges", "Bordas / Alinhamento Dinâmico"],
                 ["guides", "Linhas-Guia"],
                 ["grid", "Grade da Mesa"],
                 ["origin", "Origem (0,0) e Centro Mesa"],

@@ -1,8 +1,10 @@
 pub mod document;
 pub mod geometry;
+pub mod nodes;
 pub mod ops;
 pub mod palette;
 pub mod snap;
+pub mod text;
 
 pub use document::{
     BedOrigin, CommandHistory, DitherAlgorithm, Document, Entity, Layer, RasterEntity,
@@ -10,6 +12,12 @@ pub use document::{
 };
 pub use geometry::{
     BBox2, BezierNode, CadError, NodeType, Path2D, Point2, Result, SubPath, Transform2D,
+};
+pub use nodes::{
+    break_subpath_at_node, close_subpath, create_ellipse_mode, create_star_or_polygon,
+    delete_node, insert_node_de_casteljau, join_end_nodes, move_node, move_node_handle,
+    rectangle_with_4_radii, reverse_subpath, segment_to_curve, segment_to_line, set_node_type,
+    set_start_node, simplify_polyline_rdp, EllipseMode,
 };
 pub use ops::{
     align_entities, array_clone, boolean_paths, break_apart_entity, combine_entities,
@@ -19,6 +27,7 @@ pub use palette::{
     nearest_palette_pen, swatch_for_pen, tokens, PaletteSwatch, BEEWORKS_DEFAULT_PALETTE,
 };
 pub use snap::{find_snap, SnapConfig, SnapHit, SnapKind};
+pub use text::vectorize_text;
 
 #[cfg(test)]
 mod tests {
@@ -159,5 +168,124 @@ mod tests {
         let stays = xf.apply(pivot);
         assert!((stays.x - pivot.x).abs() < 1e-6);
         assert!((stays.y - pivot.y).abs() < 1e-6);
+    }
+
+    #[test]
+    fn de_casteljau_split_preserves_curve_geometry() {
+        let mut path = Path2D {
+            subpaths: vec![SubPath {
+                nodes: vec![
+                    BezierNode {
+                        pos: Point2::new(0.0, 0.0),
+                        handle_in: None,
+                        handle_out: Some(Point2::new(20.0, 40.0)),
+                        node_type: NodeType::Cusp,
+                    },
+                    BezierNode {
+                        pos: Point2::new(80.0, 0.0),
+                        handle_in: Some(Point2::new(60.0, 40.0)),
+                        handle_out: None,
+                        node_type: NodeType::Cusp,
+                    },
+                ],
+                closed: false,
+            }],
+        };
+        let orig_bb = path.bbox(0.01).unwrap();
+        let inserted = insert_node_de_casteljau(&mut path, 0, 0, 0.5).unwrap();
+        assert_eq!(inserted, 1);
+        assert_eq!(path.subpaths[0].nodes.len(), 3);
+        let split_bb = path.bbox(0.01).unwrap();
+        assert!((orig_bb.width() - split_bb.width()).abs() < 0.05);
+        assert!((orig_bb.height() - split_bb.height()).abs() < 0.05);
+    }
+
+    #[test]
+    fn node_continuity_constraints_enforced() {
+        let mut path = Path2D {
+            subpaths: vec![SubPath {
+                nodes: vec![
+                    BezierNode::corner(Point2::new(0.0, 0.0)),
+                    BezierNode {
+                        pos: Point2::new(50.0, 50.0),
+                        handle_in: Some(Point2::new(35.0, 50.0)),
+                        handle_out: Some(Point2::new(65.0, 50.0)),
+                        node_type: NodeType::Symmetrical,
+                    },
+                    BezierNode::corner(Point2::new(100.0, 0.0)),
+                ],
+                closed: false,
+            }],
+        };
+        move_node_handle(&mut path, 0, 1, true, Point2::new(70.0, 70.0)).unwrap();
+        let n = path.subpaths[0].nodes[1];
+        assert!((n.handle_in.unwrap().x - 30.0).abs() < 1e-6);
+        assert!((n.handle_in.unwrap().y - 30.0).abs() < 1e-6);
+
+        set_node_type(&mut path, 0, 1, NodeType::Smooth).unwrap();
+        move_node_handle(&mut path, 0, 1, true, Point2::new(80.0, 50.0)).unwrap();
+        let n2 = path.subpaths[0].nodes[1];
+        assert!(n2.handle_in.unwrap().x < 50.0);
+        assert!((n2.handle_in.unwrap().y - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn node_topology_join_break_reverse_and_start_rotation() {
+        let mut rect = Path2D::rectangle(10.0, 10.0, 40.0, 20.0, 0.0).unwrap();
+        let second = rect.subpaths[0].nodes[1].pos;
+        set_start_node(&mut rect, 0, 1).unwrap();
+        assert_eq!(rect.subpaths[0].nodes[0].pos, second);
+
+        reverse_subpath(&mut rect, 0).unwrap();
+        break_subpath_at_node(&mut rect, 0, 0).unwrap();
+        assert!(!rect.subpaths[0].closed);
+        assert_eq!(rect.subpaths[0].nodes.len(), 5);
+
+        join_end_nodes(&mut rect, 0, 0.1).unwrap();
+        assert!(rect.subpaths[0].closed);
+        assert_eq!(rect.subpaths[0].nodes.len(), 4);
+    }
+
+    #[test]
+    fn rdp_polyline_simplification_reduces_noise() {
+        let noisy = vec![
+            Point2::new(0.0, 0.0),
+            Point2::new(10.0, 0.05),
+            Point2::new(20.0, -0.04),
+            Point2::new(30.0, 0.02),
+            Point2::new(40.0, 0.0),
+            Point2::new(40.0, 30.0),
+        ];
+        let simplified = simplify_polyline_rdp(&noisy, 0.2);
+        assert_eq!(simplified.len(), 3);
+        assert_eq!(simplified[0], Point2::new(0.0, 0.0));
+        assert_eq!(simplified[1], Point2::new(40.0, 0.0));
+        assert_eq!(simplified[2], Point2::new(40.0, 30.0));
+    }
+
+    #[test]
+    fn star_arc_and_four_corner_rect_generate_valid_geometry() {
+        let star = create_star_or_polygon(50.0, 50.0, 30.0, 0.45, 5, true).unwrap();
+        assert_eq!(star.subpaths[0].nodes.len(), 10);
+        assert!(star.is_all_closed());
+
+        let arc = create_ellipse_mode(50.0, 50.0, 20.0, 20.0, 0.0, 180.0, EllipseMode::Arc).unwrap();
+        assert!(!arc.is_all_closed());
+
+        let r4 = rectangle_with_4_radii(0.0, 0.0, 100.0, 60.0, [10.0, 0.0, 20.0, 0.0]).unwrap();
+        let bb = r4.bbox(0.02).unwrap();
+        assert!((bb.width() - 100.0).abs() < 0.1);
+        assert!((bb.height() - 60.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn vector_text_produces_valid_paths_offline() {
+        let path = vectorize_text("BEE 01", "BeeWorks Vetorial", 20.0, Point2::new(10.0, 10.0), 0.0)
+            .unwrap();
+        assert!(!path.subpaths.is_empty());
+        assert!(path.is_all_closed());
+        let bb = path.bbox(0.05).unwrap();
+        assert!((bb.height() - 20.0).abs() < 1.0);
+        assert!(bb.width() > 30.0);
     }
 }

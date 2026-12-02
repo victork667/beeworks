@@ -31,6 +31,7 @@ interface Props {
   onUngroup: () => void;
   onCombine: () => void;
   onBreakApart: () => void;
+  onConvertToCurves: () => void;
   onMirror: (horizontal: boolean) => void;
   onOffset: (deltaMm: number) => void;
   onRunCam: () => void;
@@ -223,6 +224,10 @@ export function MenuBar(props: Props) {
                   <span>Separar Curva</span>
                   <span className="menu-kbd">Ctrl+K</span>
                 </button>
+                <button type="button" className="menu-item" disabled={props.selectedCount < 1} onClick={() => act(props.onConvertToCurves)}>
+                  <span>Converter em Curvas</span>
+                  <span className="menu-kbd">Ctrl+Q</span>
+                </button>
                 <div className="menu-divider" />
                 <button type="button" className="menu-item" disabled={props.selectedCount !== 2} onClick={() => act(() => props.onBoolean("weld"))}>
                   <span>Modelagem: Soldar</span>
@@ -282,6 +287,10 @@ export function MenuBar(props: Props) {
       </div>
 
       <div className="menu-bar-right mono">
+        <svg width="18" height="14" viewBox="0 0 18 14" fill="none" aria-hidden="true">
+          <polygon points="4,1 8,3.2 8,7.8 4,10 0,7.8 0,3.2" stroke="#2A2E37" strokeWidth="1" />
+          <polygon points="10,4 14,6.2 14,10.8 10,13 6,10.8 6,6.2" stroke="#2A2E37" strokeWidth="1" />
+        </svg>
         <span>{props.docName}</span>
         <span>·</span>
         <span style={{ color: "var(--gold-hover)" }}>BeeWorks Desktop</span>

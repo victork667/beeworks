@@ -49,6 +49,27 @@ export function Toolbar({ activeTool, onSelectTool }: Props) {
     },
     { id: "sep", label: "" },
     {
+      id: "bezier",
+      label: "Caneta Bézier (B)",
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+          <path d="M4 15C6 8 11 5 16 6" stroke="currentColor" strokeWidth="1.5" />
+          <line x1="6" y1="8" x2="13" y2="4" stroke="#38BDF8" strokeWidth="1.2" />
+          <rect x="2.5" y="13.5" width="3" height="3" fill="currentColor" />
+          <circle cx="13" cy="4" r="1.5" fill="#F5B800" />
+        </svg>
+      ),
+    },
+    {
+      id: "freehand",
+      label: "Mão Livre / Polilinha (F5)",
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+          <path d="M3.5 14C5.5 9 8 15 10.5 8.5C12.2 4.5 14.5 11.5 16.5 7" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+      ),
+    },
+    {
       id: "line",
       label: "Linha 2 Pontos (L)",
       icon: (
@@ -70,7 +91,7 @@ export function Toolbar({ activeTool, onSelectTool }: Props) {
     },
     {
       id: "ellipse",
-      label: "Elipse (F7)",
+      label: "Elipse / Arco (F7)",
       icon: (
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
           <circle cx="10" cy="10" r="6.5" stroke="currentColor" strokeWidth="1.5" />
@@ -79,10 +100,20 @@ export function Toolbar({ activeTool, onSelectTool }: Props) {
     },
     {
       id: "polygon",
-      label: "Polígono (Y)",
+      label: "Polígono / Estrela (Y)",
       icon: (
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
           <polygon points="10,3 16,6.5 16,13.5 10,17 4,13.5 4,6.5" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="miter" />
+        </svg>
+      ),
+    },
+    {
+      id: "text",
+      label: "Texto Vetorial (F8)",
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+          <path d="M5 16L10 4L15 16" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="miter" />
+          <line x1="6.8" y1="12" x2="13.2" y2="12" stroke="currentColor" strokeWidth="1.5" />
         </svg>
       ),
     },

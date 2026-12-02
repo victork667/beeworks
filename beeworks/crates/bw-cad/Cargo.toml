@@ -8,5 +8,6 @@ description = "BeeWorks canonical 2D vector CAD engine (mm, f64, Bezier, Corel-s
 [dependencies]
 bw-protocol = { path = "../bw-protocol" }
 cavalier_contours.workspace = true
+ttf-parser.workspace = true
 serde.workspace = true
 thiserror.workspace = true

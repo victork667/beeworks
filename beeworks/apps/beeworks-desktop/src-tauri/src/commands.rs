@@ -1,10 +1,12 @@
 use crate::state::{
-    AddEllipseReq, AddLineReq, AddPolygonReq, AddRectReq, AlignReq, AppState, AssignLayerReq,
-    BooleanReq, CalPulseReq, CalRotaryReq, CamRunReq, CompiledSummaryDto, CornerRadiusReq,
-    CreateTabReq, DuplicateReq, EntityFlagsReq, HardwareProbeDto, HardwareProbeReq,
-    ImportBytesReq, ImportPathReq, MirrorReq, MoveLayerReq, OffsetReq, PasteReq,
-    PulseCalibrationDto, RotaryCalibrationDto, SerialPortDto, SetBedSizeReq, SetBoundsReq,
-    ToggleLayerOutputReq, TransformReq, UpdateLayerReq, WorkspaceSnapshot,
+    AddBezierPathReq, AddEllipseModeReq, AddEllipseReq, AddFreehandReq, AddLineReq, AddPolygonReq,
+    AddRectReq, AddStarPolygonReq, AddVectorTextReq, AlignReq, AppState, AssignLayerReq,
+    BooleanReq, CalPulseReq, CalRotaryReq, CamRunReq, CommitNodeEditReq, CompiledSummaryDto,
+    CornerRadii4Req, CornerRadiusReq, CreateTabReq, DuplicateReq, EntityFlagsReq, EntityNodesDto,
+    HardwareProbeDto, HardwareProbeReq, ImportBytesReq, ImportPathReq, MirrorReq, MoveLayerReq,
+    NodeTopologyReq, OffsetReq, PasteReq, PulseCalibrationDto, RotaryCalibrationDto, SerialPortDto,
+    SetBedSizeReq, SetBoundsReq, ToggleLayerOutputReq, TransformReq, UpdateLayerReq,
+    WorkspaceSnapshot,
 };
 use std::sync::Mutex;
 use tauri::State;
@@ -357,4 +359,94 @@ pub fn calc_pulse_calibration(req: CalPulseReq) -> Result<PulseCalibrationDto, S
 #[tauri::command]
 pub fn calc_rotary_calibration(req: CalRotaryReq) -> Result<RotaryCalibrationDto, String> {
     AppState::calc_rotary(&req)
+}
+
+#[tauri::command]
+pub fn get_entity_nodes(
+    state: State<'_, Mutex<AppState>>,
+    entity_id: u64,
+) -> Result<EntityNodesDto, String> {
+    let guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.get_entity_nodes(entity_id)
+}
+
+#[tauri::command]
+pub fn commit_node_edit(
+    state: State<'_, Mutex<AppState>>,
+    req: CommitNodeEditReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.commit_node_edit(req)
+}
+
+#[tauri::command]
+pub fn node_topology_op(
+    state: State<'_, Mutex<AppState>>,
+    req: NodeTopologyReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.node_topology_op(req)
+}
+
+#[tauri::command]
+pub fn add_bezier_path(
+    state: State<'_, Mutex<AppState>>,
+    req: AddBezierPathReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_bezier_path(req)
+}
+
+#[tauri::command]
+pub fn add_freehand_path(
+    state: State<'_, Mutex<AppState>>,
+    req: AddFreehandReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_freehand_path(req)
+}
+
+#[tauri::command]
+pub fn add_star_polygon(
+    state: State<'_, Mutex<AppState>>,
+    req: AddStarPolygonReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_star_polygon(req)
+}
+
+#[tauri::command]
+pub fn add_ellipse_mode(
+    state: State<'_, Mutex<AppState>>,
+    req: AddEllipseModeReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_ellipse_mode(req)
+}
+
+#[tauri::command]
+pub fn add_vector_text(
+    state: State<'_, Mutex<AppState>>,
+    req: AddVectorTextReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_vector_text(req)
+}
+
+#[tauri::command]
+pub fn apply_corner_radii_4(
+    state: State<'_, Mutex<AppState>>,
+    req: CornerRadii4Req,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.apply_corner_radii_4(req)
+}
+
+#[tauri::command]
+pub fn convert_to_curves(
+    state: State<'_, Mutex<AppState>>,
+    ids: Vec<u64>,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.convert_to_curves(&ids))
 }

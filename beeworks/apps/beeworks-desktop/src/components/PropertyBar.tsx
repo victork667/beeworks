@@ -1,14 +1,33 @@
 import { useEffect, useState } from "react";
+import {
+  IconAlign,
+  IconBreakApart,
+  IconCombine,
+  IconConvertToCurves,
+  IconGroup,
+  IconIntersect,
+  IconKerf,
+  IconMirrorH,
+  IconMirrorV,
+  IconTrim,
+  IconUngroup,
+  IconWeld,
+} from "./Icons";
 import type {
   AlignOp,
   Anchor9,
   BBox2,
+  BezierNode,
   BooleanOp,
+  EllipseMode,
+  NodeType,
   RenderEntityDto,
+  ToolKind,
   UnitMode,
 } from "../types/beeworks";
 
 interface Props {
+  activeTool: ToolKind;
   bedWidthMm: number;
   bedHeightMm: number;
   unitMode: UnitMode;
@@ -20,6 +39,36 @@ interface Props {
   selectedIds: number[];
   anchor9: Anchor9;
   keepAspect: boolean;
+  // Shape/F10 node state
+  selectedNode: BezierNode | null;
+  hasSelectedSegment: boolean;
+  // Tool options
+  polySides: number;
+  polyIsStar: boolean;
+  polyInnerRatio: number;
+  ellipseMode: EllipseMode;
+  ellipseStartDeg: number;
+  ellipseEndDeg: number;
+  textDraft: string;
+  textFont: string;
+  textHeightMm: number;
+  textTrackingPct: number;
+  onChangePolyOpts: (sides: number, isStar: boolean, innerRatio: number) => void;
+  onChangeEllipseOpts: (mode: EllipseMode, startDeg: number, endDeg: number) => void;
+  onChangeTextOpts: (text: string, font: string, heightMm: number, trackingPct: number) => void;
+  onInsertTextAtCenter: () => void;
+  onNodeAction: (
+    action:
+      | { kind: "type"; nodeType: NodeType }
+      | { kind: "to_line" }
+      | { kind: "to_curve" }
+      | { kind: "add_node" }
+      | { kind: "del_node" }
+      | { kind: "close" }
+      | { kind: "break" }
+      | { kind: "reverse" }
+      | { kind: "set_start" }
+  ) => void;
   onChangeAnchor9: (a: Anchor9) => void;
   onToggleKeepAspect: () => void;
   onSetBedSize: (w: number, h: number) => void;
@@ -30,11 +79,12 @@ interface Props {
   onSetBounds: (x?: number, y?: number, w?: number, h?: number) => void;
   onRotateDeg: (deg: number) => void;
   onMirror: (horizontal: boolean) => void;
-  onCornerRadius: (rMm: number) => void;
+  onCornerRadius4: (radii: [number, number, number, number]) => void;
   onGroup: () => void;
   onUngroup: () => void;
   onCombine: () => void;
   onBreakApart: () => void;
+  onConvertToCurves: () => void;
   onAlign: (op: AlignOp) => void;
   onBoolean: (op: BooleanOp) => void;
   onOffset: (deltaMm: number) => void;
@@ -85,13 +135,13 @@ export function PropertyBar(props: Props) {
 
   const [bedWStr, setBedWStr] = useState((props.bedWidthMm * factor).toFixed(1));
   const [bedHStr, setBedHStr] = useState((props.bedHeightMm * factor).toFixed(1));
-
   const [xStr, setXStr] = useState("");
   const [yStr, setYStr] = useState("");
   const [wStr, setWStr] = useState("");
   const [hStr, setHStr] = useState("");
   const [rotStr, setRotStr] = useState("0.0");
-  const [cornerStr, setCornerStr] = useState("0.0");
+  const [radii4, setRadii4] = useState<[number, number, number, number]>([0, 0, 0, 0]);
+  const [lockCorners, setLockCorners] = useState(true);
 
   useEffect(() => {
     setBedWStr((props.bedWidthMm * factor).toFixed(1));
@@ -106,6 +156,281 @@ export function PropertyBar(props: Props) {
       setHStr(((selBb.max_y - selBb.min_y) * factor).toFixed(2));
     }
   }, [selBb?.min_x, selBb?.min_y, selBb?.max_x, selBb?.max_y, props.anchor9, factor]);
+
+  if (props.activeTool === "shape") {
+    return (
+      <div className="property-bar">
+        <span className="prop-label" style={{ color: "var(--gold-hover)", fontWeight: 600 }}>
+          Editor de Nós (F10):
+        </span>
+
+        <div className="prop-group">
+          <button
+            type="button"
+            className={`icon-btn ${props.selectedNode?.node_type === "Cusp" ? "active" : ""}`}
+            disabled={!props.selectedNode}
+            onClick={() => props.onNodeAction({ kind: "type", nodeType: "Cusp" })}
+            title="Nó Cúspide (alças independentes)"
+          >
+            Cúspide
+          </button>
+          <button
+            type="button"
+            className={`icon-btn ${props.selectedNode?.node_type === "Smooth" ? "active" : ""}`}
+            disabled={!props.selectedNode}
+            onClick={() => props.onNodeAction({ kind: "type", nodeType: "Smooth" })}
+            title="Nó Suave (alças colineares)"
+          >
+            Suave
+          </button>
+          <button
+            type="button"
+            className={`icon-btn ${props.selectedNode?.node_type === "Symmetrical" ? "active" : ""}`}
+            disabled={!props.selectedNode}
+            onClick={() => props.onNodeAction({ kind: "type", nodeType: "Symmetrical" })}
+            title="Nó Simétrico (alças iguais)"
+          >
+            Simétrico
+          </button>
+        </div>
+
+        <div className="bar-sep" />
+
+        <div className="prop-group">
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={!props.hasSelectedSegment}
+            onClick={() => props.onNodeAction({ kind: "to_line" })}
+            title="Converter segmento para Linha reta"
+          >
+            Linha
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={!props.hasSelectedSegment}
+            onClick={() => props.onNodeAction({ kind: "to_curve" })}
+            title="Converter segmento para Curva Bézier"
+          >
+            Curva
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={!props.hasSelectedSegment}
+            onClick={() => props.onNodeAction({ kind: "add_node" })}
+            title="Adicionar nó no meio do segmento (De Casteljau)"
+          >
+            + Nó
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={!props.selectedNode}
+            onClick={() => props.onNodeAction({ kind: "del_node" })}
+            title="Excluir nó selecionado"
+          >
+            - Nó
+          </button>
+        </div>
+
+        <div className="bar-sep" />
+
+        <div className="prop-group">
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={props.selectedIds.length === 0}
+            onClick={() => props.onNodeAction({ kind: "close" })}
+            title="Fechar curva / Unir pontas"
+          >
+            Fechar
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={!props.selectedNode}
+            onClick={() => props.onNodeAction({ kind: "break" })}
+            title="Quebrar contorno no nó"
+          >
+            Quebrar
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={props.selectedIds.length === 0}
+            onClick={() => props.onNodeAction({ kind: "reverse" })}
+            title="Inverter sentido do corte"
+          >
+            Inverter
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={!props.selectedNode}
+            onClick={() => props.onNodeAction({ kind: "set_start" })}
+            title="Definir como ponto inicial do laser"
+            style={{ color: props.selectedNode ? "var(--gold-hover)" : undefined }}
+          >
+            ★ Início Laser
+          </button>
+        </div>
+
+        {props.selectedNode && (
+          <>
+            <div className="bar-sep" />
+            <span className="mono" style={{ fontSize: 11, color: "var(--ink-secondary)" }}>
+              Nó X:{props.selectedNode.pos.x.toFixed(2)} Y:{props.selectedNode.pos.y.toFixed(2)} mm
+            </span>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  if (props.activeTool === "polygon") {
+    return (
+      <div className="property-bar">
+        <span className="prop-label" style={{ color: "var(--gold-hover)", fontWeight: 600 }}>
+          Polígono / Estrela (Y):
+        </span>
+        <button
+          type="button"
+          className={`icon-btn ${!props.polyIsStar ? "active" : ""}`}
+          onClick={() => props.onChangePolyOpts(props.polySides, false, props.polyInnerRatio)}
+        >
+          Polígono
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${props.polyIsStar ? "active" : ""}`}
+          onClick={() => props.onChangePolyOpts(props.polySides, true, props.polyInnerRatio)}
+        >
+          Estrela
+        </button>
+        <div className="bar-sep" />
+        <span className="prop-label">Pontas/Lados:</span>
+        <input
+          type="number"
+          min="3"
+          max="24"
+          className="prop-input narrow"
+          value={props.polySides}
+          onChange={(e) => props.onChangePolyOpts(Math.max(3, Math.min(24, Number(e.target.value) || 5)), props.polyIsStar, props.polyInnerRatio)}
+        />
+        {props.polyIsStar && (
+          <>
+            <span className="prop-label">Nitidez:</span>
+            <div className="prop-input-wrap">
+              <input
+                type="number"
+                min="15"
+                max="90"
+                className="prop-input narrow"
+                value={Math.round(props.polyInnerRatio * 100)}
+                onChange={(e) => props.onChangePolyOpts(props.polySides, true, Math.max(0.15, Math.min(0.9, (Number(e.target.value) || 45) / 100)))}
+              />
+              <span className="prop-unit">%</span>
+            </div>
+          </>
+        )}
+        <span className="prop-label" style={{ color: "var(--ink-muted)" }}>
+          Arraste na mesa para criar
+        </span>
+      </div>
+    );
+  }
+
+  if (props.activeTool === "ellipse") {
+    return (
+      <div className="property-bar">
+        <span className="prop-label" style={{ color: "var(--gold-hover)", fontWeight: 600 }}>
+          Elipse / Arco (F7):
+        </span>
+        {(["Full", "Pie", "Arc"] as EllipseMode[]).map((m) => (
+          <button
+            key={m}
+            type="button"
+            className={`icon-btn ${props.ellipseMode === m ? "active" : ""}`}
+            onClick={() => props.onChangeEllipseOpts(m, props.ellipseStartDeg, props.ellipseEndDeg)}
+          >
+            {m === "Full" ? "Elipse" : m === "Pie" ? "Setor" : "Arco"}
+          </button>
+        ))}
+        {props.ellipseMode !== "Full" && (
+          <>
+            <div className="bar-sep" />
+            <span className="prop-label">De:</span>
+            <div className="prop-input-wrap">
+              <input
+                type="number"
+                className="prop-input narrow"
+                value={props.ellipseStartDeg}
+                onChange={(e) => props.onChangeEllipseOpts(props.ellipseMode, Number(e.target.value) || 0, props.ellipseEndDeg)}
+              />
+              <span className="prop-unit">°</span>
+            </div>
+            <span className="prop-label">Até:</span>
+            <div className="prop-input-wrap">
+              <input
+                type="number"
+                className="prop-input narrow"
+                value={props.ellipseEndDeg}
+                onChange={(e) => props.onChangeEllipseOpts(props.ellipseMode, props.ellipseStartDeg, Number(e.target.value) || 270)}
+              />
+              <span className="prop-unit">°</span>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  if (props.activeTool === "text") {
+    return (
+      <div className="property-bar">
+        <span className="prop-label" style={{ color: "var(--gold-hover)", fontWeight: 600 }}>
+          Texto Vetorial (F8):
+        </span>
+        <input
+          type="text"
+          className="prop-input wide"
+          value={props.textDraft}
+          onChange={(e) => props.onChangeTextOpts(e.target.value, props.textFont, props.textHeightMm, props.textTrackingPct)}
+          placeholder="Texto para corte..."
+        />
+        <select
+          className="compact-select"
+          value={props.textFont}
+          onChange={(e) => props.onChangeTextOpts(props.textDraft, e.target.value, props.textHeightMm, props.textTrackingPct)}
+        >
+          <option value="Arial">Arial (Curvas TTF)</option>
+          <option value="Segoe UI">Segoe UI (TTF)</option>
+          <option value="Consolas">Consolas Mono (TTF)</option>
+          <option value="Times New Roman">Times Serif (TTF)</option>
+          <option value="BeeWorks Vetorial">BeeWorks Vetorial</option>
+        </select>
+        <div className="prop-input-wrap">
+          <input
+            type="number"
+            min="2"
+            step="1"
+            className="prop-input narrow"
+            value={props.textHeightMm}
+            onChange={(e) => props.onChangeTextOpts(props.textDraft, props.textFont, Math.max(2, Number(e.target.value) || 20), props.textTrackingPct)}
+          />
+          <span className="prop-unit">mm</span>
+        </div>
+        <button type="button" className="btn-primary" style={{ height: 26 }} onClick={props.onInsertTextAtCenter}>
+          Inserir Texto
+        </button>
+        <span className="prop-label" style={{ color: "var(--ink-muted)" }}>
+          ou clique no canvas
+        </span>
+      </div>
+    );
+  }
 
   if (!selBb) {
     return (
@@ -162,7 +487,7 @@ export function PropertyBar(props: Props) {
         <div className="bar-sep" />
 
         <div className="prop-group">
-          <span className="prop-label">Nudge (Setas):</span>
+          <span className="prop-label">Nudge:</span>
           <div className="prop-input-wrap">
             <input
               type="number"
@@ -179,7 +504,7 @@ export function PropertyBar(props: Props) {
         <div className="bar-sep" />
 
         <div className="prop-group">
-          <span className="prop-label">Duplicar (Ctrl+D):</span>
+          <span className="prop-label">Duplicar:</span>
           <div className="prop-input-wrap">
             <input
               type="number"
@@ -187,7 +512,6 @@ export function PropertyBar(props: Props) {
               className="prop-input narrow"
               value={(props.dupDxMm * factor).toFixed(1)}
               onChange={(e) => props.onChangeDupOffset((Number(e.target.value) || 0) / factor, props.dupDyMm)}
-              title="Deslocamento X ao duplicar"
             />
             <span className="prop-unit">X</span>
           </div>
@@ -198,7 +522,6 @@ export function PropertyBar(props: Props) {
               className="prop-input narrow"
               value={(props.dupDyMm * factor).toFixed(1)}
               onChange={(e) => props.onChangeDupOffset(props.dupDxMm, (Number(e.target.value) || 0) / factor)}
-              title="Deslocamento Y ao duplicar"
             />
             <span className="prop-unit">Y</span>
           </div>
@@ -224,9 +547,18 @@ export function PropertyBar(props: Props) {
     );
   }
 
+  const updateCorner = (idx: number, val: number) => {
+    const clean = Math.max(0, val);
+    const next: [number, number, number, number] = lockCorners
+      ? [clean, clean, clean, clean]
+      : [...radii4] as [number, number, number, number];
+    if (!lockCorners) next[idx] = clean;
+    setRadii4(next);
+  };
+
   return (
     <div className="property-bar">
-      <div className="anchor9-grid" title="Ponto de referência (9-pontos Corel)">
+      <div className="anchor9-grid" title="Ponto de referência 9-pontos">
         {ANCHOR_ORDER.map((a) => (
           <button
             key={a}
@@ -239,7 +571,7 @@ export function PropertyBar(props: Props) {
       </div>
 
       <div className="prop-group">
-        <span className="prop-label">X:</span>
+        <span className="prop-label">X</span>
         <div className="prop-input-wrap">
           <input
             type="number"
@@ -254,7 +586,7 @@ export function PropertyBar(props: Props) {
           />
           <span className="prop-unit">{unitLabel}</span>
         </div>
-        <span className="prop-label">Y:</span>
+        <span className="prop-label">Y</span>
         <div className="prop-input-wrap">
           <input
             type="number"
@@ -274,7 +606,7 @@ export function PropertyBar(props: Props) {
       <div className="bar-sep" />
 
       <div className="prop-group">
-        <span className="prop-label">L:</span>
+        <span className="prop-label">L</span>
         <div className="prop-input-wrap">
           <input
             type="number"
@@ -290,7 +622,7 @@ export function PropertyBar(props: Props) {
           />
           <span className="prop-unit">{unitLabel}</span>
         </div>
-        <span className="prop-label">A:</span>
+        <span className="prop-label">A</span>
         <div className="prop-input-wrap">
           <input
             type="number"
@@ -310,7 +642,7 @@ export function PropertyBar(props: Props) {
           type="button"
           className={`icon-btn ${props.keepAspect ? "active" : ""}`}
           onClick={props.onToggleKeepAspect}
-          title="Travar Proporção"
+          title="Travar Proporção L×A"
         >
           <svg width="14" height="14" viewBox="0 0 20 20" fill="none">
             <rect x="4.5" y="9" width="11" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
@@ -322,7 +654,7 @@ export function PropertyBar(props: Props) {
       <div className="bar-sep" />
 
       <div className="prop-group">
-        <span className="prop-label">Âng:</span>
+        <span className="prop-label">Âng</span>
         <div className="prop-input-wrap">
           <input
             type="number"
@@ -339,57 +671,85 @@ export function PropertyBar(props: Props) {
                 }
               }
             }}
-            title="Aplicar rotação em graus (Enter)"
+            title="Girar seleção (Enter)"
           />
           <span className="prop-unit">°</span>
         </div>
         <button type="button" className="icon-btn" onClick={() => props.onMirror(true)} title="Espelhar Horizontal">
-          ⇄
+          <IconMirrorH />
         </button>
         <button type="button" className="icon-btn" onClick={() => props.onMirror(false)} title="Espelhar Vertical">
-          ⇅
+          <IconMirrorV />
         </button>
       </div>
 
       <div className="bar-sep" />
 
-      <div className="prop-group">
-        <span className="prop-label">Cantos:</span>
-        <div className="prop-input-wrap">
-          <input
-            type="number"
-            step="1"
-            min="0"
-            className="prop-input narrow"
-            value={cornerStr}
-            onChange={(e) => setCornerStr(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") props.onCornerRadius(Math.max(0, Number(cornerStr) || 0));
-            }}
-            onBlur={() => {
-              const r = Number(cornerStr) || 0;
-              if (r > 0) props.onCornerRadius(r);
-            }}
-            title="Arredondamento dos 4 cantos (Enter)"
-          />
-          <span className="prop-unit">mm</span>
-        </div>
+      <div className="prop-group" title="Arredondamento de cantos (Enter para aplicar)">
+        <span className="prop-label">Cantos</span>
+        <button
+          type="button"
+          className={`icon-btn ${lockCorners ? "active" : ""}`}
+          onClick={() => setLockCorners((v) => !v)}
+          title={lockCorners ? "Cantos sincronizados" : "4 cantos independentes"}
+        >
+          {lockCorners ? "≡" : "4"}
+        </button>
+        {lockCorners ? (
+          <div className="prop-input-wrap">
+            <input
+              type="number"
+              step="1"
+              min="0"
+              className="prop-input narrow"
+              value={radii4[0]}
+              onChange={(e) => updateCorner(0, Number(e.target.value) || 0)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") props.onCornerRadius4(radii4);
+              }}
+              onBlur={() => {
+                if (radii4[0] > 0) props.onCornerRadius4(radii4);
+              }}
+            />
+            <span className="prop-unit">mm</span>
+          </div>
+        ) : (
+          radii4.map((rv, idx) => (
+            <input
+              key={idx}
+              type="number"
+              step="1"
+              min="0"
+              className="prop-input narrow"
+              style={{ width: 42, padding: "0 4px" }}
+              value={rv}
+              title={["Superior Esq.", "Superior Dir.", "Inferior Dir.", "Inferior Esq."][idx]}
+              onChange={(e) => updateCorner(idx, Number(e.target.value) || 0)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") props.onCornerRadius4(radii4);
+              }}
+            />
+          ))
+        )}
       </div>
 
       <div className="bar-sep" />
 
       <div className="prop-group">
         <button type="button" className="icon-btn" disabled={props.selectedIds.length < 2} onClick={props.onGroup} title="Agrupar (Ctrl+G)">
-          Grp
+          <IconGroup />
         </button>
         <button type="button" className="icon-btn" onClick={props.onUngroup} title="Desagrupar (Ctrl+U)">
-          Ung
+          <IconUngroup />
         </button>
-        <button type="button" className="icon-btn" disabled={props.selectedIds.length < 2} onClick={props.onCombine} title="Combinar (Ctrl+L)">
-          Comb
+        <button type="button" className="icon-btn" disabled={props.selectedIds.length < 2} onClick={props.onCombine} title="Combinar Curvas (Ctrl+L)">
+          <IconCombine />
         </button>
         <button type="button" className="icon-btn" disabled={props.selectedIds.length !== 1} onClick={props.onBreakApart} title="Separar Curva (Ctrl+K)">
-          Sep
+          <IconBreakApart />
+        </button>
+        <button type="button" className="icon-btn" onClick={props.onConvertToCurves} title="Converter em Curvas (Ctrl+Q)">
+          <IconConvertToCurves />
         </button>
       </div>
 
@@ -397,16 +757,16 @@ export function PropertyBar(props: Props) {
 
       <div className="prop-group">
         <button type="button" className="icon-btn" onClick={() => props.onAlign("center_on_bed")} title="Centralizar Mesa (P)">
-          P
+          <IconAlign dir="p" />
         </button>
         {props.selectedIds.length >= 2 && (
           <>
-            <button type="button" className="icon-btn" onClick={() => props.onAlign("left")} title="Alinhar Esquerda (L)">L</button>
-            <button type="button" className="icon-btn" onClick={() => props.onAlign("center_horizontal")} title="Centro H (C)">C</button>
-            <button type="button" className="icon-btn" onClick={() => props.onAlign("right")} title="Alinhar Direita (R)">R</button>
-            <button type="button" className="icon-btn" onClick={() => props.onAlign("top")} title="Alinhar Topo (T)">T</button>
-            <button type="button" className="icon-btn" onClick={() => props.onAlign("center_vertical")} title="Centro V (E)">E</button>
-            <button type="button" className="icon-btn" onClick={() => props.onAlign("bottom")} title="Alinhar Base (B)">B</button>
+            <button type="button" className="icon-btn" onClick={() => props.onAlign("left")} title="Esquerda (L)"><IconAlign dir="l" /></button>
+            <button type="button" className="icon-btn" onClick={() => props.onAlign("center_horizontal")} title="Centro H (C)"><IconAlign dir="c" /></button>
+            <button type="button" className="icon-btn" onClick={() => props.onAlign("right")} title="Direita (R)"><IconAlign dir="r" /></button>
+            <button type="button" className="icon-btn" onClick={() => props.onAlign("top")} title="Topo (T)"><IconAlign dir="t" /></button>
+            <button type="button" className="icon-btn" onClick={() => props.onAlign("center_vertical")} title="Centro V (E)"><IconAlign dir="e" /></button>
+            <button type="button" className="icon-btn" onClick={() => props.onAlign("bottom")} title="Base (B)"><IconAlign dir="b" /></button>
           </>
         )}
       </div>
@@ -416,13 +776,13 @@ export function PropertyBar(props: Props) {
           <div className="bar-sep" />
           <div className="prop-group">
             <button type="button" className="icon-btn" onClick={() => props.onBoolean("weld")} title="Soldar (Weld)">
-              Soldar
+              <IconWeld />
             </button>
             <button type="button" className="icon-btn" onClick={() => props.onBoolean("trim")} title="Aparar (Trim)">
-              Aparar
+              <IconTrim />
             </button>
             <button type="button" className="icon-btn" onClick={() => props.onBoolean("intersect")} title="Interseção">
-              Inters.
+              <IconIntersect />
             </button>
           </div>
         </>
@@ -430,11 +790,11 @@ export function PropertyBar(props: Props) {
 
       <div className="bar-sep" />
       <div className="prop-group">
-        <button type="button" className="icon-btn" onClick={() => props.onOffset(0.15)} title="Expandir +0.15mm">
-          +0.15
+        <button type="button" className="icon-btn" onClick={() => props.onOffset(0.15)} title="Expandir Kerf +0.15mm">
+          <IconKerf sign="+" />
         </button>
-        <button type="button" className="icon-btn" onClick={() => props.onOffset(-0.15)} title="Contrair -0.15mm">
-          -0.15
+        <button type="button" className="icon-btn" onClick={() => props.onOffset(-0.15)} title="Contrair Kerf -0.15mm">
+          <IconKerf sign="-" />
         </button>
       </div>
     </div>
