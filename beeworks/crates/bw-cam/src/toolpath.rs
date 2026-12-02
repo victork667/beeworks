@@ -63,6 +63,8 @@ pub struct SimulationStats {
     pub estimated_total_time_s: f64,
     pub segment_count: usize,
     pub rapid_jump_count: usize,
+    #[serde(default)]
+    pub two_opt_savings_pct: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

@@ -6,15 +6,18 @@ import type {
   CamPlan,
   CompiledSummaryDto,
   DistributeOp,
+  DitherAlgorithm,
   HardwareProbeDto,
   Layer,
   RenderEntityDto,
+  RenderRasterDto,
   SerialPortDto,
 } from "../types/beeworks";
 
 interface Props {
   layers: Layer[];
   entities: RenderEntityDto[];
+  rasters?: RenderRasterDto[];
   selectedIds: number[];
   selectedLayerId: number;
   camPlan: CamPlan | null;
@@ -28,6 +31,14 @@ interface Props {
   onToggleOutput: (layerId: number, nextOut: boolean) => void;
   onToggleEntityFlags: (id: number, patch: { visible?: boolean; locked?: boolean }) => void;
   onRenameEntity: (id: number, name: string) => void;
+  onUpdateRasterPipeline?: (req: {
+    id: number;
+    brightness: number;
+    contrast: number;
+    invert: boolean;
+    dither: DitherAlgorithm;
+    dot_size_mm: number;
+  }) => void;
   onAssignLayer: (ids: number[], pen: number) => void;
   onAlign: (op: AlignOp) => void;
   onDistribute: (op: DistributeOp, toBed: boolean) => void;
@@ -49,6 +60,7 @@ interface Props {
 export function RightDock({
   layers,
   entities,
+  rasters = [],
   selectedIds,
   selectedLayerId,
   camPlan,
@@ -62,6 +74,7 @@ export function RightDock({
   onToggleOutput,
   onToggleEntityFlags,
   onRenameEntity,
+  onUpdateRasterPipeline,
   onAssignLayer,
   onAlign,
   onDistribute,
@@ -279,6 +292,131 @@ export function RightDock({
                 </div>
               );
             })}
+            {rasters.length > 0 && (
+              <div className="docker-card">
+                <div className="docker-title">Imagens Raster ({rasters.length})</div>
+                {rasters.map((r) => (
+                  <div key={r.id} style={{ display: "grid", gap: 6, fontSize: 11 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                      <span className="mono" style={{ color: "var(--gold)" }}>
+                        Raster #{r.id} ({r.pixel_width}×{r.pixel_height}px)
+                      </span>
+                      <span className="mono" style={{ color: "var(--ink-muted)", fontSize: 10 }}>
+                        {r.width_mm.toFixed(1)}×{r.height_mm.toFixed(1)}mm
+                      </span>
+                    </div>
+                    {onUpdateRasterPipeline && (
+                      <>
+                        <div className="field">
+                          <label>Dithering</label>
+                          <select
+                            className="compact-select"
+                            value={r.pipeline.dither}
+                            onChange={(ev) =>
+                              onUpdateRasterPipeline({
+                                id: r.id,
+                                brightness: r.pipeline.brightness,
+                                contrast: r.pipeline.contrast,
+                                invert: r.pipeline.invert,
+                                dither: ev.target.value as DitherAlgorithm,
+                                dot_size_mm: r.pipeline.dot_size_mm,
+                              })
+                            }
+                          >
+                            <option value="FloydSteinberg">Floyd-Steinberg</option>
+                            <option value="Atkinson">Atkinson (Alto Contraste)</option>
+                            <option value="Threshold">Threshold (Binarização)</option>
+                          </select>
+                        </div>
+                        <div className="field-grid">
+                          <div className="field">
+                            <label>Brilho ({r.pipeline.brightness.toFixed(2)})</label>
+                            <input
+                              type="range"
+                              min={-0.5}
+                              max={0.5}
+                              step={0.05}
+                              value={r.pipeline.brightness}
+                              onChange={(ev) =>
+                                onUpdateRasterPipeline({
+                                  id: r.id,
+                                  brightness: Number(ev.target.value),
+                                  contrast: r.pipeline.contrast,
+                                  invert: r.pipeline.invert,
+                                  dither: r.pipeline.dither,
+                                  dot_size_mm: r.pipeline.dot_size_mm,
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="field">
+                            <label>Contraste ({r.pipeline.contrast.toFixed(2)})</label>
+                            <input
+                              type="range"
+                              min={0.5}
+                              max={2.5}
+                              step={0.05}
+                              value={r.pipeline.contrast}
+                              onChange={(ev) =>
+                                onUpdateRasterPipeline({
+                                  id: r.id,
+                                  brightness: r.pipeline.brightness,
+                                  contrast: Number(ev.target.value),
+                                  invert: r.pipeline.invert,
+                                  dither: r.pipeline.dither,
+                                  dot_size_mm: r.pipeline.dot_size_mm,
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                          <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11 }}>
+                            <input
+                              type="checkbox"
+                              checked={r.pipeline.invert}
+                              onChange={(ev) =>
+                                onUpdateRasterPipeline({
+                                  id: r.id,
+                                  brightness: r.pipeline.brightness,
+                                  contrast: r.pipeline.contrast,
+                                  invert: ev.target.checked,
+                                  dither: r.pipeline.dither,
+                                  dot_size_mm: r.pipeline.dot_size_mm,
+                                })
+                              }
+                            />
+                            Inverter queima
+                          </label>
+                          <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10 }}>
+                            Ponto (mm):
+                            <input
+                              type="number"
+                              className="prop-input mono"
+                              style={{ width: 52, height: 22 }}
+                              min={0.05}
+                              max={1.0}
+                              step={0.02}
+                              value={r.pipeline.dot_size_mm}
+                              onChange={(ev) =>
+                                onUpdateRasterPipeline({
+                                  id: r.id,
+                                  brightness: r.pipeline.brightness,
+                                  contrast: r.pipeline.contrast,
+                                  invert: r.pipeline.invert,
+                                  dither: r.pipeline.dither,
+                                  dot_size_mm: Number(ev.target.value) || 0.1,
+                                })
+                              }
+                            />
+                          </label>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

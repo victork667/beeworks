@@ -10,7 +10,7 @@ use crate::state::{
     QuickConstraintReq, RenameEntityReq, RotaryCalibrationDto, SaveProjectBwReq, SerialPortDto,
     SetBedSizeReq, SetBoundsReq, SketchCircleReq, SketchDimEditReq, SketchLineReq,
     SketchVariableReq, SmartDimReq, ToggleLayerOutputReq, TransformReq, UpdateLayerReq,
-    UpsertCanvasDimReq, WorkspaceSnapshot,
+    UpdateRasterPipelineReq, UpsertCanvasDimReq, WorkspaceSnapshot,
 };
 use std::sync::Mutex;
 use tauri::State;
@@ -699,4 +699,13 @@ pub fn rename_entity(
 ) -> Result<WorkspaceSnapshot, String> {
     let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
     guard.rename_entity(req)
+}
+
+#[tauri::command]
+pub fn update_raster_pipeline(
+    state: State<'_, Mutex<AppState>>,
+    req: UpdateRasterPipelineReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.update_raster_pipeline(req)
 }

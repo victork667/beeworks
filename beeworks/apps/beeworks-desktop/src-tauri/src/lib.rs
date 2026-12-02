@@ -89,6 +89,7 @@ pub fn run() {
             commands::array_circular_selection,
             commands::offset_copies_selection,
             commands::rename_entity,
+            commands::update_raster_pipeline,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BeeWorks desktop application");

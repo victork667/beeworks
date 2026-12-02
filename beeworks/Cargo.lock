@@ -184,6 +184,7 @@ dependencies = [
  "bw-comm",
  "bw-import",
  "bw-protocol",
+ "image",
  "serde",
  "serde_json",
  "tauri",

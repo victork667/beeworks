@@ -21,6 +21,7 @@ import type {
   DimAnchor,
   DistanceAxis,
   DistributeOp,
+  DitherAlgorithm,
   EllipseMode,
   EntityNodesDto,
   ExportedFileDto,
@@ -2259,6 +2260,29 @@ class LocalFallbackStore {
     }
     return this.buildSnapshot();
   }
+
+  updateRasterPipeline(req: {
+    id: number;
+    brightness: number;
+    contrast: number;
+    invert: boolean;
+    dither: DitherAlgorithm;
+    dot_size_mm: number;
+  }): WorkspaceSnapshot {
+    this.checkpoint();
+    const rasters = this.active().snap.rasters ?? [];
+    const r = rasters.find((x) => x.id === req.id);
+    if (r) {
+      r.pipeline = {
+        brightness: req.brightness,
+        contrast: req.contrast,
+        invert: req.invert,
+        dither: req.dither,
+        dot_size_mm: req.dot_size_mm,
+      };
+    }
+    return this.buildSnapshot();
+  }
 }
 
 const fallback = new LocalFallbackStore();
@@ -2937,4 +2961,16 @@ export const beeworksApi = {
     isTauriRuntime()
       ? invoke("set_entity_flags", { req })
       : Promise.resolve(fallback.setEntityFlags(req)),
+
+  updateRasterPipeline: (req: {
+    id: number;
+    brightness: number;
+    contrast: number;
+    invert: boolean;
+    dither: DitherAlgorithm;
+    dot_size_mm: number;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("update_raster_pipeline", { req })
+      : Promise.resolve(fallback.updateRasterPipeline(req)),
 };

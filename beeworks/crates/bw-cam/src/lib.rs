@@ -47,7 +47,22 @@ pub fn build_cam_plan(
         .filter(|i| i.severity == IssueSeverity::Error)
         .count();
     let toolpath = generate_toolpath(doc, opt_cfg);
-    let stats = simulate_toolpath(&toolpath);
+    let mut stats = simulate_toolpath(&toolpath);
+    if opt_cfg.algorithm != SortAlgorithm::None {
+        let baseline_cfg = OptimizeConfig {
+            algorithm: SortAlgorithm::None,
+            auto_start_point: false,
+            ..*opt_cfg
+        };
+        let baseline_tp = generate_toolpath(doc, &baseline_cfg);
+        let baseline_stats = simulate_toolpath(&baseline_tp);
+        if baseline_stats.total_rapid_mm > 1e-6 {
+            stats.two_opt_savings_pct = (((baseline_stats.total_rapid_mm - stats.total_rapid_mm)
+                / baseline_stats.total_rapid_mm)
+                * 100.0)
+                .clamp(0.0, 100.0);
+        }
+    }
     let bbox_area_mm2 = doc
         .all_bbox()
         .map(|bb| bb.width() * bb.height())
@@ -491,5 +506,51 @@ mod tests {
             .segments
             .iter()
             .any(|s| s.entity_id == Some(real_id)));
+    }
+
+    #[test]
+    fn two_opt_savings_metric_is_non_negative() {
+        let mut doc = Document::new("savings", 600.0, 400.0);
+        let cut_layer = doc.ensure_layer_for_pen(0);
+        let coords = [
+            (260.0, 260.0),
+            (15.0, 15.0),
+            (250.0, 250.0),
+            (25.0, 25.0),
+            (240.0, 240.0),
+            (35.0, 35.0),
+        ];
+        for (x, y) in coords {
+            doc.add_entity(cut_layer, rect_path(x, y, x + 5.0, y + 5.0), None);
+        }
+        let plan_none = build_cam_plan(
+            &doc,
+            &CheckConfig::default(),
+            &OptimizeConfig {
+                algorithm: SortAlgorithm::None,
+                auto_start_point: false,
+                ..Default::default()
+            },
+            100.0,
+            40.0,
+        );
+        assert_eq!(plan_none.stats.two_opt_savings_pct, 0.0);
+
+        let plan_two_opt = build_cam_plan(
+            &doc,
+            &CheckConfig::default(),
+            &OptimizeConfig {
+                algorithm: SortAlgorithm::TwoOpt,
+                auto_start_point: true,
+                ..Default::default()
+            },
+            100.0,
+            40.0,
+        );
+        assert!(
+            plan_two_opt.stats.two_opt_savings_pct > 25.0,
+            "expected > 25% savings, got {}",
+            plan_two_opt.stats.two_opt_savings_pct
+        );
     }
 }

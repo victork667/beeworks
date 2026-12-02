@@ -1137,12 +1137,19 @@ export function App() {
             bedHeightMm={snap.bed_height_mm}
             layers={snap.layers}
             entities={snap.entities}
+            rasters={snap.rasters ?? []}
             selectedIds={selectedIds}
             activeTool={activeTool}
             entityNodes={entityNodes}
             selectedNodeRef={selectedNodeRef}
             selectedSegment={selectedSegment}
             camPlan={snap.cam_plan}
+            onAutoFix={() => {
+              beeworksApi.autoFixGeometry().then(([n, ws]) => {
+                applySnap(ws);
+                notify(`${n} defeito(s) removido(s).`);
+              });
+            }}
             simPlaying={simPlaying}
             simProgress={simProgress}
             showRulers={showRulers}
@@ -1425,6 +1432,7 @@ export function App() {
         <RightDock
           layers={snap.layers}
           entities={snap.entities}
+          rasters={snap.rasters ?? []}
           selectedIds={selectedIds}
           selectedLayerId={selectedLayerId}
           camPlan={snap.cam_plan}
@@ -1444,6 +1452,9 @@ export function App() {
           }}
           onRenameEntity={(id, name) => {
             beeworksApi.renameEntity(id, name).then(applySnap).catch((e) => notify(String(e), true));
+          }}
+          onUpdateRasterPipeline={(req) => {
+            beeworksApi.updateRasterPipeline(req).then(applySnap).catch((e) => notify(String(e), true));
           }}
           onAssignLayer={(ids, pen) => {
             beeworksApi.assignLayer(ids, pen).then(applySnap).catch((e) => notify(String(e), true));

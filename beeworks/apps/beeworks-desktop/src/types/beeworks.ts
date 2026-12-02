@@ -225,6 +225,32 @@ export interface SimulationStats {
   estimated_total_time_s: number;
   segment_count: number;
   rapid_jump_count: number;
+  two_opt_savings_pct?: number;
+}
+
+export type DitherAlgorithm = "Threshold" | "FloydSteinberg" | "Atkinson";
+
+export interface RasterPipeline {
+  brightness: number;
+  contrast: number;
+  invert: boolean;
+  dither: DitherAlgorithm;
+  dot_size_mm: number;
+}
+
+export interface RenderRasterDto {
+  id: number;
+  layer_id: number;
+  origin_x_mm: number;
+  origin_y_mm: number;
+  width_mm: number;
+  height_mm: number;
+  pixel_width: number;
+  pixel_height: number;
+  dpi_x: number;
+  dpi_y: number;
+  pipeline: RasterPipeline;
+  preview_png_base64: string;
 }
 
 export interface CostEstimate {
@@ -259,6 +285,7 @@ export interface WorkspaceSnapshot {
   sketch_report?: SketchSolveReport | null;
   dimensions?: CanvasDimension[];
   global_vars?: SketchVariable[];
+  rasters?: RenderRasterDto[];
 }
 
 export interface CamRunReq {

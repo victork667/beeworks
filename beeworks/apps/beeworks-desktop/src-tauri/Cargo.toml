@@ -21,6 +21,7 @@ tauri = { version = "2", features = [] }
 base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
+image.workspace = true
 bw-protocol = { path = "../../../crates/bw-protocol" }
 bw-comm = { path = "../../../crates/bw-comm" }
 bw-cad = { path = "../../../crates/bw-cad" }

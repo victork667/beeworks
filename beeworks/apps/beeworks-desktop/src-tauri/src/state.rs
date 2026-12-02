@@ -8,9 +8,10 @@ use bw_cad::{
     rectangle_with_4_radii, reverse_subpath, segment_to_curve, segment_to_line, set_node_type,
     set_segment_handles, set_start_node, simplify_polyline_rdp, solve_sketch, swatch_for_pen,
     transform_entities, ungroup_entities, vectorize_text, AlignOp, BBox2, BooleanOpKind,
-    CommandHistory, DistanceAxis, DistributeOp, Document, EllipseMode, Entity, Layer, NodeType,
-    ParametricSketch, Path2D, Point2, SketchConstraint, SketchSolveReport, SketchVariable,
-    SubPath, Transform2D, BEEWORKS_DEFAULT_PALETTE,
+    CommandHistory, DistanceAxis, DistributeOp, DitherAlgorithm, Document, EllipseMode, Entity,
+    Layer, NodeType, ParametricSketch, Path2D, Point2, RasterEntity, RasterPipeline,
+    SketchConstraint, SketchSolveReport, SketchVariable, SubPath, Transform2D,
+    BEEWORKS_DEFAULT_PALETTE,
 };
 use bw_cam::{
     auto_fix_minimal_entities, build_cam_plan, compile_to_phsoft, CamPlan, CheckConfig, LeadType,
@@ -21,8 +22,8 @@ use bw_comm::{
     UdpConfig, UdpNetworkTransport, DEFAULT_DEVICE_UDP_PORT, DEFAULT_LOCAL_UDP_PORT,
 };
 use bw_import::{
-    export_dxf, export_pdf, export_plt, export_svg, import_bytes, import_file, DxfUnitMode,
-    ExportOptions, FileFormat, ImportOptions,
+    apply_raster_pipeline, export_dxf, export_pdf, export_plt, export_svg, import_bytes,
+    import_file, DxfUnitMode, ExportOptions, FileFormat, ImportOptions,
 };
 use bw_protocol::{
     calc_pulse_unit_um, calc_rotary_pulse_unit_um, calc_rotary_pulses_per_round, FramingMode,
@@ -65,6 +66,32 @@ pub struct RenderEntityDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderRasterDto {
+    pub id: u64,
+    pub layer_id: u32,
+    pub origin_x_mm: f64,
+    pub origin_y_mm: f64,
+    pub width_mm: f64,
+    pub height_mm: f64,
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    pub dpi_x: f64,
+    pub dpi_y: f64,
+    pub pipeline: RasterPipeline,
+    pub preview_png_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateRasterPipelineReq {
+    pub id: u64,
+    pub brightness: f32,
+    pub contrast: f32,
+    pub invert: bool,
+    pub dither: DitherAlgorithm,
+    pub dot_size_mm: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TabSummaryDto {
     pub id: u64,
     pub name: String,
@@ -90,6 +117,8 @@ pub struct WorkspaceSnapshot {
     pub sketch_report: Option<SketchSolveReport>,
     pub dimensions: Vec<CanvasDimension>,
     pub global_vars: Vec<SketchVariable>,
+    #[serde(default)]
+    pub rasters: Vec<RenderRasterDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1398,6 +1427,40 @@ impl AppState {
             })
             .collect();
 
+fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let dithered = apply_raster_pipeline(raster);
+    let expected = (raster.pixel_width as usize).saturating_mul(raster.pixel_height as usize);
+    if raster.pixel_width == 0 || raster.pixel_height == 0 || dithered.len() < expected {
+        return String::new();
+    }
+    let mut rgba = Vec::with_capacity(expected * 4);
+    for &px in dithered.iter().take(expected) {
+        if px < 128 {
+            // Âmbar BeeWorks #F5B800 para pontos de queima (ZERO vermelho)
+            rgba.extend_from_slice(&[245, 184, 0, 235]);
+        } else {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+        }
+    }
+    let mut png_bytes = Vec::new();
+    let encoder = PngEncoder::new(&mut png_bytes);
+    if encoder
+        .write_image(
+            &rgba,
+            raster.pixel_width,
+            raster.pixel_height,
+            ExtendedColorType::Rgba8,
+        )
+        .is_err()
+    {
+        return String::new();
+    }
+    BASE64_STANDARD.encode(&png_bytes)
+}
+
         let resolved_dimensions = active
             .dimensions
             .iter()
@@ -1414,6 +1477,25 @@ impl AppState {
                     d.value_mm = m;
                 }
                 d
+            })
+            .collect();
+
+        let rasters = doc
+            .rasters
+            .iter()
+            .map(|r| RenderRasterDto {
+                id: r.id,
+                layer_id: r.layer_id,
+                origin_x_mm: r.pos_mm.x,
+                origin_y_mm: r.pos_mm.y,
+                width_mm: r.width_mm,
+                height_mm: r.height_mm,
+                pixel_width: r.pixel_width,
+                pixel_height: r.pixel_height,
+                dpi_x: r.dpi_x,
+                dpi_y: r.dpi_y,
+                pipeline: r.pipeline.clone(),
+                preview_png_base64: encode_raster_preview_png_base64(r),
             })
             .collect();
 
@@ -1435,6 +1517,7 @@ impl AppState {
             sketch_report: active.sketch_report.clone(),
             dimensions: resolved_dimensions,
             global_vars: active.global_vars.clone(),
+            rasters,
         }
     }
 
@@ -3384,6 +3467,31 @@ impl AppState {
             cam_config: proj.cam_config,
         })
     }
+
+    pub fn update_raster_pipeline(
+        &mut self,
+        req: UpdateRasterPipelineReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        self.checkpoint_active();
+        {
+            let tab = self.active_tab_mut();
+            let raster = tab
+                .doc
+                .rasters
+                .iter_mut()
+                .find(|r| r.id == req.id)
+                .ok_or_else(|| format!("Imagem raster {} não encontrada", req.id))?;
+            raster.pipeline = RasterPipeline {
+                brightness: req.brightness.clamp(-1.0, 1.0),
+                contrast: req.contrast.clamp(0.1, 4.0),
+                invert: req.invert,
+                dither: req.dither,
+                dot_size_mm: req.dot_size_mm.clamp(0.02, 2.0),
+            };
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
 }
 
 #[cfg(test)]
@@ -4290,6 +4398,85 @@ mod tests {
             })
             .unwrap();
         assert_eq!(offs.entities.len(), 6);
+    }
+
+    #[test]
+    fn desktop_state_entrega5_raster_pipeline_and_cam_savings() {
+        use image::{ImageBuffer, ImageEncoder, Luma};
+
+        let mut img: ImageBuffer<Luma<u8>, Vec<u8>> = ImageBuffer::new(4, 4);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let val = if (x + y) % 2 == 0 { 20 } else { 220 };
+            *px = Luma([val]);
+        }
+        let mut png_raw = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png_raw)
+            .write_image(img.as_raw(), 4, 4, image::ExtendedColorType::L8)
+            .unwrap();
+
+        let mut state = AppState::new_demo();
+        let snap1 = state
+            .import_bytes_doc(ImportBytesReq {
+                filename: "teste_raster.png".into(),
+                content_base64: BASE64_STANDARD.encode(&png_raw),
+                center_on_bed: true,
+                merge_tol_mm: 0.05,
+                dedup_tol_mm: 0.01,
+            })
+            .unwrap();
+        assert_eq!(snap1.rasters.len(), 1);
+        let r0 = &snap1.rasters[0];
+        assert!(!r0.preview_png_base64.is_empty());
+        let before_preview = r0.preview_png_base64.clone();
+
+        let snap2 = state
+            .update_raster_pipeline(UpdateRasterPipelineReq {
+                id: r0.id,
+                brightness: 0.05,
+                contrast: 1.5,
+                invert: true,
+                dither: DitherAlgorithm::Atkinson,
+                dot_size_mm: 0.12,
+            })
+            .unwrap();
+        assert_eq!(snap2.rasters[0].pipeline.dither, DitherAlgorithm::Atkinson);
+        assert!(snap2.rasters[0].pipeline.invert);
+        assert_ne!(snap2.rasters[0].preview_png_base64, before_preview);
+
+        let undone = state.undo();
+        assert!(!undone.rasters[0].pipeline.invert);
+        let redone = state.redo();
+        assert!(redone.rasters[0].pipeline.invert);
+
+        // Valida two_opt_savings_pct na simulação CAM com geometrias dispersas
+        state.new_document("SavingsCam".into(), 600.0, 400.0);
+        for (x, y) in [(250.0, 250.0), (20.0, 20.0), (240.0, 240.0), (30.0, 30.0)] {
+            state
+                .add_rectangle(AddRectReq {
+                    x,
+                    y,
+                    width: 8.0,
+                    height: 8.0,
+                    corner_radius_mm: 0.0,
+                    pen_index: 0,
+                    name: None,
+                })
+                .unwrap();
+        }
+        let cam_ws = state.run_cam_plan(CamRunReq {
+            algorithm: SortAlgorithm::TwoOpt,
+            inside_first: true,
+            auto_start_point: true,
+            lead_kind: LeadType::None,
+            lead_in_mm: 0.0,
+            lead_out_mm: 0.0,
+            kerf_mm: 0.0,
+            hourly_rate: 100.0,
+            material_cost_m2: 40.0,
+        });
+        let plan = cam_ws.cam_plan.unwrap();
+        assert!(plan.stats.two_opt_savings_pct >= 0.0);
+        assert!(plan.stats.two_opt_savings_pct > 20.0);
     }
 }
 

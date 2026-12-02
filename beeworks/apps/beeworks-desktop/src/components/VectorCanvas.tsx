@@ -16,6 +16,7 @@ import type {
   ParametricSketch,
   Point2,
   RenderEntityDto,
+  RenderRasterDto,
   SelectedNodeRef,
   SketchSolveReport,
   SnapSettings,
@@ -60,12 +61,15 @@ interface Props {
   bedHeightMm: number;
   layers: Layer[];
   entities: RenderEntityDto[];
+  rasters?: RenderRasterDto[];
   selectedIds: number[];
   activeTool: ToolKind;
   entityNodes: EntityNodesDto | null;
   selectedNodeRef: SelectedNodeRef | null;
   selectedSegment: { entityId: number; subpathIdx: number; segIdx: number } | null;
   camPlan: CamPlan | null;
+  showCamOverlay?: boolean;
+  onAutoFix?: () => void;
   simPlaying: boolean;
   simProgress: number;
   showRulers: boolean;
@@ -1268,6 +1272,8 @@ export function VectorCanvas(props: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastCursorPxRef = useRef<Point2>({ x: 180, y: 140 });
+  const rasterCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const [rasterRev, setRasterRev] = useState(0);
   const [viewport, setViewport] = useState<Viewport>({ scale: 0.65, offsetX: 80, offsetY: 60 });
   const [rotateMode, setRotateMode] = useState(false);
   const [customPivot, setCustomPivot] = useState<Point2 | null>(null);
@@ -1739,6 +1745,41 @@ export function VectorCanvas(props: Props) {
     const layerOutputMap = new Map<number, boolean>(
       props.layers.map((l) => [l.id, l.params.is_output])
     );
+
+    for (const r of props.rasters ?? []) {
+      if (!r.preview_png_base64) continue;
+      const cacheKey = `${r.id}:${r.preview_png_base64.length}:${r.preview_png_base64.slice(0, 24)}`;
+      let img = rasterCacheRef.current.get(cacheKey);
+      if (!img) {
+        img = new Image();
+        img.onload = () => setRasterRev((v) => v + 1);
+        img.src = `data:image/png;base64,${r.preview_png_base64}`;
+        rasterCacheRef.current.set(cacheKey, img);
+      }
+      if (img.complete && img.naturalWidth > 0) {
+        const isOut = layerOutputMap.get(r.layer_id) ?? true;
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = isOut ? 0.92 : 0.35;
+        ctx.drawImage(
+          img,
+          toX(r.origin_x_mm),
+          toY(r.origin_y_mm),
+          r.width_mm * viewport.scale,
+          r.height_mm * viewport.scale
+        );
+        ctx.strokeStyle = "#38BDF8";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(
+          toX(r.origin_x_mm),
+          toY(r.origin_y_mm),
+          r.width_mm * viewport.scale,
+          r.height_mm * viewport.scale
+        );
+        ctx.restore();
+      }
+    }
 
     for (const ent of props.entities) {
       if (!ent.visible) continue;
@@ -2928,7 +2969,7 @@ export function VectorCanvas(props: Props) {
       ctx.restore();
     }
 
-    if (props.camPlan && (props.activeTool === "simulate" || props.simPlaying || props.simProgress < 100)) {
+    if (props.camPlan && (props.showCamOverlay || props.activeTool === "simulate" || props.simPlaying || props.simProgress < 100)) {
       const workBb = props.camPlan.toolpath.work_bbox;
       if (workBb) {
         const ax = toX(workBb.min_x);
@@ -2982,6 +3023,25 @@ export function VectorCanvas(props: Props) {
           ctx.lineWidth = 2;
         }
         ctx.stroke();
+        if (s.kind !== "Rapid") {
+          const sxp = toX(s.start.x);
+          const syp = toY(s.start.y);
+          const exp = toX(s.end.x);
+          const eyp = toY(s.end.y);
+          const segPx = Math.hypot(exp - sxp, eyp - syp);
+          if (segPx >= 26) {
+            const mx = (sxp + exp) * 0.5;
+            const my = (syp + eyp) * 0.5;
+            const ang = Math.atan2(eyp - syp, exp - sxp);
+            ctx.fillStyle = s.kind === "Engrave" ? "#60A5FA" : s.kind === "LeadIn" || s.kind === "LeadOut" ? "#2DD4BF" : "#FFD038";
+            ctx.beginPath();
+            ctx.moveTo(mx + Math.cos(ang) * 5, my + Math.sin(ang) * 5);
+            ctx.lineTo(mx - Math.cos(ang - 0.55) * 6, my - Math.sin(ang - 0.55) * 6);
+            ctx.lineTo(mx - Math.cos(ang + 0.55) * 6, my - Math.sin(ang + 0.55) * 6);
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
         ctx.restore();
         if (
           showSimOrder &&
@@ -3023,6 +3083,26 @@ export function VectorCanvas(props: Props) {
         ctx.moveTo(hx, hy - 11);
         ctx.lineTo(hx, hy + 11);
         ctx.stroke();
+        ctx.restore();
+      }
+      for (let ii = 0; ii < props.camPlan.issues.length; ii++) {
+        const issue = props.camPlan.issues[ii];
+        const ent = props.entities.find((e) => e.id === issue.entity_id);
+        const cxMm = ent?.bbox ? (ent.bbox.min_x + ent.bbox.max_x) * 0.5 : props.bedWidthMm * 0.5 + ii * 14;
+        const cyMm = ent?.bbox ? (ent.bbox.min_y + ent.bbox.max_y) * 0.5 : props.bedHeightMm * 0.5;
+        const ix = toX(cxMm);
+        const iy = toY(cyMm) - 12;
+        ctx.save();
+        ctx.fillStyle = "#2E260C";
+        ctx.strokeStyle = "#F59E0B";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(ix, iy, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#F59E0B";
+        ctx.font = "bold 10px 'JetBrains Mono', monospace";
+        ctx.fillText("!", ix - 2.5, iy + 3.5);
         ctx.restore();
       }
     }
@@ -3215,7 +3295,10 @@ export function VectorCanvas(props: Props) {
     props.bedHeightMm,
     props.bedWidthMm,
     props.camPlan,
+    props.showCamOverlay,
     props.entities,
+    props.rasters,
+    rasterRev,
     props.entityNodes,
     props.gridStepMm,
     props.guides,
@@ -4755,10 +4838,9 @@ export function VectorCanvas(props: Props) {
             onChange={(e) => props.onChangeSimSpeed(Number(e.target.value) || 1)}
             title="Velocidade da simulação"
           >
-            <option value="0.5">0.5×</option>
             <option value="1">1×</option>
-            <option value="2">2×</option>
             <option value="5">5×</option>
+            <option value="20">20×</option>
           </select>
           <button
             type="button"
@@ -4776,9 +4858,34 @@ export function VectorCanvas(props: Props) {
           >
             Ordem #
           </button>
-          <span className="mono" style={{ fontSize: 10, color: "var(--gold-hover)" }}>
-            {props.simProgress.toFixed(0)}% · Corte {props.camPlan.stats.total_cut_mm.toFixed(0)}mm · Vazio {props.camPlan.stats.total_rapid_mm.toFixed(0)}mm · {props.camPlan.stats.estimated_total_time_s.toFixed(1)}s
-          </span>
+          {(() => {
+            const totalS = Math.max(0, props.camPlan.stats.estimated_total_time_s);
+            const curS = totalS * (props.simProgress / 100);
+            const fmt = (s: number) => {
+              const sec = Math.floor(s % 60);
+              const min = Math.floor(s / 60);
+              return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+            };
+            const sav = props.camPlan.stats.two_opt_savings_pct ?? 0;
+            return (
+              <span className="mono" style={{ fontSize: 10, color: "var(--gold-hover)" }}>
+                {fmt(curS)}/{fmt(totalS)} · Corte {props.camPlan.stats.total_cut_mm.toFixed(0)}mm · Vazio{" "}
+                {props.camPlan.stats.total_rapid_mm.toFixed(0)}mm
+                {sav > 0.1 ? ` · 2-Opt -${sav.toFixed(1)}%` : ""}
+              </span>
+            );
+          })()}
+          {props.camPlan.issues.length > 0 && props.onAutoFix && (
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ height: 24, padding: "0 7px", fontSize: 10, borderColor: "#F59E0B", color: "#F59E0B" }}
+              onClick={props.onAutoFix}
+              title="Corrigir automaticamente segmentos duplicados/micro/vazios"
+            >
+              Auto-Fix ({props.camPlan.issues.length})
+            </button>
+          )}
         </div>
       )}
 
