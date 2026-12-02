@@ -128,6 +128,7 @@ export function App() {
   const [focusCanvasTrigger, setFocusCanvasTrigger] = useState(0);
   const [rightDockCollapsed, setRightDockCollapsed] = useState(false);
   const [showDimensions, setShowDimensions] = useState(true);
+  const [dimensionBusy, setDimensionBusy] = useState(false);
 
   const [toast, setToast] = useState<{ msg: string; alert?: boolean } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -589,6 +590,9 @@ export function App() {
       }
 
       if (e.key === "Escape") {
+        if (activeTool === "dimension" && dimensionBusy) {
+          return;
+        }
         setActiveTool("select");
         setSimPlaying(false);
         setEditingLayer(null);
@@ -788,6 +792,7 @@ export function App() {
     applySnap,
     bezierDraftActive,
     commitNudgeMove,
+    dimensionBusy,
     editingLayer,
     handleAlign,
     handleCopy,
@@ -1364,6 +1369,7 @@ export function App() {
             onOpenSketchModal={() => setShowSketchModal(true)}
             dimensions={snap.dimensions ?? []}
             showDimensions={showDimensions}
+            onDimensionBusyChange={setDimensionBusy}
             onUpsertCanvasDimension={(req) => {
               beeworksApi
                 .upsertCanvasDimension(req)

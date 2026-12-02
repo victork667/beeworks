@@ -620,6 +620,14 @@ pub enum DimAnchorKind {
     EntityMidpoint,
     EntityCircle,
     BedPoint,
+    EdgeLeft,
+    EdgeRight,
+    EdgeTop,
+    EdgeBottom,
+    CornerTopLeft,
+    CornerTopRight,
+    CornerBottomRight,
+    CornerBottomLeft,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -815,6 +823,79 @@ fn default_global_vars() -> Vec<SketchVariable> {
     ]
 }
 
+fn normalize_dim_expr(raw: &str) -> String {
+    let mut s = raw.trim().replace(',', ".");
+    let lower = s.to_ascii_lowercase();
+    if lower.ends_with("mm") {
+        s = s[..s.len() - 2].trim().to_string();
+    } else if lower.ends_with("cm") {
+        let inner = s[..s.len() - 2].trim();
+        if !inner.is_empty() {
+            return format!("({inner}) * 10");
+        }
+    }
+    s
+}
+
+fn build_dim_eval_vars(
+    global_vars: &[SketchVariable],
+    dims: &[CanvasDimension],
+    exclude_id: Option<u64>,
+) -> Vec<SketchVariable> {
+    let mut vars = global_vars.to_vec();
+    for d in dims {
+        if Some(d.id) == exclude_id {
+            continue;
+        }
+        let d_name = format!("d{}", d.id);
+        if !vars.iter().any(|v| v.name == d_name) {
+            vars.push(SketchVariable {
+                name: d_name,
+                value_mm: d.value_mm,
+                description: None,
+            });
+        }
+    }
+    vars
+}
+
+fn resize_entity_axis_preserving_radii(
+    doc: &mut Document,
+    eid: u64,
+    new_w: Option<f64>,
+    new_h: Option<f64>,
+) -> Result<(), String> {
+    let ent = doc
+        .entity(eid)
+        .ok_or_else(|| format!("Entidade {eid} não encontrada"))?;
+    let bb = ent
+        .path
+        .bbox(0.01)
+        .ok_or_else(|| format!("Entidade {eid} sem geometria"))?;
+    let cur_w = bb.width().max(1e-6);
+    let cur_h = bb.height().max(1e-6);
+    let w = new_w.unwrap_or(cur_w).max(0.05);
+    let h = new_h.unwrap_or(cur_h).max(0.05);
+    let center = bb.center();
+
+    if let Some(radii) = ent.corner_radii {
+        let max_r = (w.min(h) * 0.5 - 1e-4).max(0.0);
+        let clamped = radii.map(|r| r.clamp(0.0, max_r));
+        let path = rectangle_with_4_radii(center.x - w * 0.5, center.y - h * 0.5, w, h, clamped)
+            .map_err(|e| e.to_string())?;
+        if let Some(ent_mut) = doc.entity_mut(eid) {
+            ent_mut.path = path;
+            ent_mut.corner_radii = Some(radii);
+        }
+        return Ok(());
+    }
+
+    let sx = new_w.map(|v| v / cur_w).unwrap_or(1.0);
+    let sy = new_h.map(|v| v / cur_h).unwrap_or(1.0);
+    transform_entities(doc, &[eid], &Transform2D::scale_around(sx, sy, center))
+        .map_err(|e| e.to_string())
+}
+
 fn resolve_dim_anchor(doc: &Document, anchor: &DimAnchor) -> Point2 {
     let Some(eid) = anchor.entity_id else {
         return anchor.fallback_pt;
@@ -827,6 +908,46 @@ fn resolve_dim_anchor(doc: &Document, anchor: &DimAnchor) -> Point2 {
             .path
             .bbox(0.01)
             .map(|b| b.center())
+            .unwrap_or(anchor.fallback_pt),
+        DimAnchorKind::EdgeLeft => ent
+            .path
+            .bbox(0.01)
+            .map(|b| Point2::new(b.min_x, (b.min_y + b.max_y) * 0.5))
+            .unwrap_or(anchor.fallback_pt),
+        DimAnchorKind::EdgeRight => ent
+            .path
+            .bbox(0.01)
+            .map(|b| Point2::new(b.max_x, (b.min_y + b.max_y) * 0.5))
+            .unwrap_or(anchor.fallback_pt),
+        DimAnchorKind::EdgeTop => ent
+            .path
+            .bbox(0.01)
+            .map(|b| Point2::new((b.min_x + b.max_x) * 0.5, b.min_y))
+            .unwrap_or(anchor.fallback_pt),
+        DimAnchorKind::EdgeBottom => ent
+            .path
+            .bbox(0.01)
+            .map(|b| Point2::new((b.min_x + b.max_x) * 0.5, b.max_y))
+            .unwrap_or(anchor.fallback_pt),
+        DimAnchorKind::CornerTopLeft => ent
+            .path
+            .bbox(0.01)
+            .map(|b| Point2::new(b.min_x, b.min_y))
+            .unwrap_or(anchor.fallback_pt),
+        DimAnchorKind::CornerTopRight => ent
+            .path
+            .bbox(0.01)
+            .map(|b| Point2::new(b.max_x, b.min_y))
+            .unwrap_or(anchor.fallback_pt),
+        DimAnchorKind::CornerBottomRight => ent
+            .path
+            .bbox(0.01)
+            .map(|b| Point2::new(b.max_x, b.max_y))
+            .unwrap_or(anchor.fallback_pt),
+        DimAnchorKind::CornerBottomLeft => ent
+            .path
+            .bbox(0.01)
+            .map(|b| Point2::new(b.min_x, b.max_y))
             .unwrap_or(anchor.fallback_pt),
         DimAnchorKind::EntityVertex => {
             if let (Some(si), Some(ni)) = (anchor.subpath_idx, anchor.node_idx) {
@@ -921,7 +1042,8 @@ fn apply_canvas_dim_to_doc(
     dim: &CanvasDimension,
     vars: &[SketchVariable],
 ) -> Result<f64, String> {
-    let raw_val = eval_sketch_expr(&dim.target_expr, vars).map_err(|e| e.to_string())?;
+    let norm = normalize_dim_expr(&dim.target_expr);
+    let raw_val = eval_sketch_expr(&norm, vars).map_err(|e| e.to_string())?;
     if !raw_val.is_finite() {
         return Err("Valor numérico inválido na cota".to_string());
     }
@@ -936,26 +1058,14 @@ fn apply_canvas_dim_to_doc(
                 .a
                 .entity_id
                 .ok_or_else(|| "Cota de largura requer entidade".to_string())?;
-            let bb = doc
-                .entity(eid)
-                .and_then(|e| e.path.bbox(0.01))
-                .ok_or_else(|| format!("Entidade {eid} não encontrada"))?;
-            let sx = target_val / bb.width().max(1e-6);
-            transform_entities(doc, &[eid], &Transform2D::scale_around(sx, 1.0, bb.center()))
-                .map_err(|e| e.to_string())?;
+            resize_entity_axis_preserving_radii(doc, eid, Some(target_val), None)?;
         }
         CanvasDimKind::ObjectHeight => {
             let eid = dim
                 .a
                 .entity_id
                 .ok_or_else(|| "Cota de altura requer entidade".to_string())?;
-            let bb = doc
-                .entity(eid)
-                .and_then(|e| e.path.bbox(0.01))
-                .ok_or_else(|| format!("Entidade {eid} não encontrada"))?;
-            let sy = target_val / bb.height().max(1e-6);
-            transform_entities(doc, &[eid], &Transform2D::scale_around(1.0, sy, bb.center()))
-                .map_err(|e| e.to_string())?;
+            resize_entity_axis_preserving_radii(doc, eid, None, Some(target_val))?;
         }
         CanvasDimKind::Diameter | CanvasDimKind::Radius => {
             let eid = dim
@@ -1044,33 +1154,41 @@ fn apply_canvas_dim_to_doc(
             if doc.entity(eid_b).is_none() {
                 return Err(format!("Entidade {eid_b} não encontrada"));
             }
-            let pa = resolve_dim_anchor(doc, &dim.a);
-            let pb = resolve_dim_anchor(doc, b_anc);
-            let (dx, dy) = match dim.kind {
-                CanvasDimKind::DistanceX => {
-                    let sign = if pb.x >= pa.x { 1.0 } else { -1.0 };
-                    ((pa.x + sign * target_val) - pb.x, 0.0)
+            if dim.a.entity_id == Some(eid_b) && dim.kind != CanvasDimKind::DistanceAligned {
+                if dim.kind == CanvasDimKind::DistanceX {
+                    resize_entity_axis_preserving_radii(doc, eid_b, Some(target_val), None)?;
+                } else {
+                    resize_entity_axis_preserving_radii(doc, eid_b, None, Some(target_val))?;
                 }
-                CanvasDimKind::DistanceY => {
-                    let sign = if pb.y >= pa.y { 1.0 } else { -1.0 };
-                    (0.0, (pa.y + sign * target_val) - pb.y)
-                }
-                CanvasDimKind::DistanceAligned => {
-                    let vx = pb.x - pa.x;
-                    let vy = pb.y - pa.y;
-                    let len = vx.hypot(vy);
-                    if len < 1e-6 {
-                        (target_val, 0.0)
-                    } else {
-                        let ux = vx / len;
-                        let uy = vy / len;
-                        ((pa.x + ux * target_val) - pb.x, (pa.y + uy * target_val) - pb.y)
+            } else {
+                let pa = resolve_dim_anchor(doc, &dim.a);
+                let pb = resolve_dim_anchor(doc, b_anc);
+                let (dx, dy) = match dim.kind {
+                    CanvasDimKind::DistanceX => {
+                        let sign = if pb.x >= pa.x { 1.0 } else { -1.0 };
+                        ((pa.x + sign * target_val) - pb.x, 0.0)
                     }
-                }
-                _ => (0.0, 0.0),
-            };
-            transform_entities(doc, &[eid_b], &Transform2D::translate(dx, dy))
-                .map_err(|e| e.to_string())?;
+                    CanvasDimKind::DistanceY => {
+                        let sign = if pb.y >= pa.y { 1.0 } else { -1.0 };
+                        (0.0, (pa.y + sign * target_val) - pb.y)
+                    }
+                    CanvasDimKind::DistanceAligned => {
+                        let vx = pb.x - pa.x;
+                        let vy = pb.y - pa.y;
+                        let len = vx.hypot(vy);
+                        if len < 1e-6 {
+                            (target_val, 0.0)
+                        } else {
+                            let ux = vx / len;
+                            let uy = vy / len;
+                            ((pa.x + ux * target_val) - pb.x, (pa.y + uy * target_val) - pb.y)
+                        }
+                    }
+                    _ => (0.0, 0.0),
+                };
+                transform_entities(doc, &[eid_b], &Transform2D::translate(dx, dy))
+                    .map_err(|e| e.to_string())?;
+            }
         }
     }
 
@@ -2790,8 +2908,13 @@ impl AppState {
         if req.target_expr.trim().is_empty() {
             return Err("Informe um valor ou expressão para a cota".to_string());
         }
-        let vars = self.active_tab().global_vars.clone();
-        let _ = eval_sketch_expr(&req.target_expr, &vars).map_err(|e| e.to_string())?;
+        let norm_preview = normalize_dim_expr(&req.target_expr);
+        let pre_vars = build_dim_eval_vars(
+            &self.active_tab().global_vars,
+            &self.active_tab().dimensions,
+            req.id,
+        );
+        let _ = eval_sketch_expr(&norm_preview, &pre_vars).map_err(|e| e.to_string())?;
 
         self.checkpoint_active();
         {
@@ -2828,13 +2951,31 @@ impl AppState {
                 }
             };
 
-            let measured = apply_canvas_dim_to_doc(&mut tab.doc, &dim, &tab.global_vars)?;
+            let eval_vars = build_dim_eval_vars(&tab.global_vars, &tab.dimensions, Some(dim.id));
+            let measured = apply_canvas_dim_to_doc(&mut tab.doc, &dim, &eval_vars)?;
             dim.value_mm = measured;
 
             if let Some(pos) = tab.dimensions.iter().position(|d| d.id == dim.id) {
-                tab.dimensions[pos] = dim;
+                tab.dimensions[pos] = dim.clone();
             } else {
-                tab.dimensions.push(dim);
+                tab.dimensions.push(dim.clone());
+            }
+
+            // Atualiza cotas dependentes (ex: d2 = d1 / 4) em cascata
+            for _pass in 0..2 {
+                let snapshot_dims = tab.dimensions.clone();
+                for other in snapshot_dims {
+                    if other.id == dim.id || other.reference_only {
+                        continue;
+                    }
+                    let cascade_vars =
+                        build_dim_eval_vars(&tab.global_vars, &tab.dimensions, Some(other.id));
+                    if let Ok(val) = apply_canvas_dim_to_doc(&mut tab.doc, &other, &cascade_vars) {
+                        if let Some(slot) = tab.dimensions.iter_mut().find(|x| x.id == other.id) {
+                            slot.value_mm = val;
+                        }
+                    }
+                }
             }
         }
         self.recompute_cam_if_present();
@@ -2880,10 +3021,10 @@ impl AppState {
             if let Some(sk) = &mut tab.sketch {
                 sk.upsert_variable(name, req.value_mm, req.description);
             }
-            let vars = tab.global_vars.clone();
             let dims = tab.dimensions.clone();
             for mut d in dims {
                 if !d.reference_only {
+                    let vars = build_dim_eval_vars(&tab.global_vars, &tab.dimensions, Some(d.id));
                     if let Ok(val) = apply_canvas_dim_to_doc(&mut tab.doc, &d, &vars) {
                         d.value_mm = val;
                         if let Some(slot) = tab.dimensions.iter_mut().find(|x| x.id == d.id) {
@@ -3799,6 +3940,111 @@ mod tests {
         assert_eq!(loaded.guides.len(), 1);
         assert!((loaded.guides[0].position_mm - 250.0).abs() < 1e-6);
         assert!((loaded.snapshot.entities[0].bbox.unwrap().width() - 110.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn desktop_state_dimension_edge_to_hole_units_and_d1_refs() {
+        let mut state = AppState::new_demo();
+        state.new_document("SolidCraftCotas".into(), 1000.0, 600.0);
+
+        let s1 = state
+            .add_rectangle(AddRectReq {
+                x: 100.0,
+                y: 100.0,
+                width: 80.0,
+                height: 60.0,
+                corner_radius_mm: 6.0,
+                pen_index: 0,
+                name: Some("Chapa".into()),
+            })
+            .unwrap();
+        let plate_id = s1.entities[0].id;
+
+        let s2 = state
+            .add_ellipse(AddEllipseReq {
+                cx: 160.0,
+                cy: 130.0,
+                rx: 8.0,
+                ry: 8.0,
+                pen_index: 0,
+                name: Some("Furo".into()),
+            })
+            .unwrap();
+        let hole_id = s2.entities[1].id;
+
+        // d1 com vírgula decimal + sufixo mm preservando corner_radii
+        let after_d1 = state
+            .upsert_canvas_dimension(UpsertCanvasDimReq {
+                id: None,
+                kind: CanvasDimKind::ObjectWidth,
+                a: DimAnchor {
+                    entity_id: Some(plate_id),
+                    kind: DimAnchorKind::EdgeTop,
+                    subpath_idx: None,
+                    node_idx: None,
+                    fallback_pt: Point2::new(140.0, 100.0),
+                },
+                b: None,
+                target_expr: "200,5 mm".into(),
+                offset_pt: Point2::new(140.0, 75.0),
+                reference_only: Some(false),
+            })
+            .unwrap();
+        let plate_ent = &after_d1.entities[0];
+        let plate_bb = plate_ent.bbox.unwrap();
+        assert!((plate_bb.width() - 200.5).abs() < 1e-3);
+        assert_eq!(plate_ent.corner_radii, Some([6.0, 6.0, 6.0, 6.0]));
+
+        // d2 medindo borda esquerda da chapa ate centro do furo referenciando d1
+        let after_d2 = state
+            .upsert_canvas_dimension(UpsertCanvasDimReq {
+                id: None,
+                kind: CanvasDimKind::DistanceX,
+                a: DimAnchor {
+                    entity_id: Some(plate_id),
+                    kind: DimAnchorKind::EdgeLeft,
+                    subpath_idx: None,
+                    node_idx: None,
+                    fallback_pt: Point2::new(plate_bb.min_x, 130.0),
+                },
+                b: Some(DimAnchor {
+                    entity_id: Some(hole_id),
+                    kind: DimAnchorKind::EntityCircle,
+                    subpath_idx: None,
+                    node_idx: None,
+                    fallback_pt: Point2::new(160.0, 130.0),
+                }),
+                target_expr: "d1 / 4".into(),
+                offset_pt: Point2::new(70.0, 60.0),
+                reference_only: Some(false),
+            })
+            .unwrap();
+        let plate_left_1 = after_d2.entities[0].bbox.unwrap().min_x;
+        let hole_cx_1 = after_d2.entities[1].bbox.unwrap().center().x;
+        assert!(((hole_cx_1 - plate_left_1) - 50.125).abs() < 1e-2);
+
+        // Alterar d1 para "20 cm" (= 200 mm) recalcula d2 em cascata para 50.0 mm
+        let after_cm = state
+            .upsert_canvas_dimension(UpsertCanvasDimReq {
+                id: Some(1),
+                kind: CanvasDimKind::ObjectWidth,
+                a: DimAnchor {
+                    entity_id: Some(plate_id),
+                    kind: DimAnchorKind::EdgeTop,
+                    subpath_idx: None,
+                    node_idx: None,
+                    fallback_pt: Point2::new(140.0, 100.0),
+                },
+                b: None,
+                target_expr: "20 cm".into(),
+                offset_pt: Point2::new(140.0, 75.0),
+                reference_only: Some(false),
+            })
+            .unwrap();
+        let plate_bb_2 = after_cm.entities[0].bbox.unwrap();
+        let hole_cx_2 = after_cm.entities[1].bbox.unwrap().center().x;
+        assert!((plate_bb_2.width() - 200.0).abs() < 1e-3);
+        assert!(((hole_cx_2 - plate_bb_2.min_x) - 50.0).abs() < 1e-2);
     }
 }
 

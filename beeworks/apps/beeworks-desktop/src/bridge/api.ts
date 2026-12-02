@@ -310,6 +310,35 @@ function utf8ToBase64(text: string): string {
   return btoa(bin);
 }
 
+function normalizeDimExprWeb(raw: string): string {
+  const s = raw.trim().replace(/,/g, ".");
+  const lower = s.toLowerCase();
+  if (lower.endsWith("mm")) {
+    return s.slice(0, -2).trim();
+  }
+  if (lower.endsWith("cm")) {
+    const inner = s.slice(0, -2).trim();
+    if (inner) return `(${inner}) * 10`;
+  }
+  return s;
+}
+
+function buildDimEvalVarsWeb(
+  globalVars: SketchVariable[],
+  dims: CanvasDimension[],
+  excludeId?: number | null
+): SketchVariable[] {
+  const vars = globalVars.map((v) => ({ ...v }));
+  for (const d of dims) {
+    if (excludeId != null && d.id === excludeId) continue;
+    const dName = `d${d.id}`;
+    if (!vars.some((v) => v.name === dName)) {
+      vars.push({ name: dName, value_mm: d.value_mm, description: null });
+    }
+  }
+  return vars;
+}
+
 function base64ToUtf8(b64: string): string {
   const bin = atob(b64.trim());
   const bytes = new Uint8Array(bin.length);
@@ -1465,6 +1494,16 @@ class LocalFallbackStore {
     if (anchor.kind === "entity_center" || anchor.kind === "entity_circle") {
       return bbCenter;
     }
+    if (bb) {
+      if (anchor.kind === "edge_left") return { x: bb.min_x, y: bbCenter.y };
+      if (anchor.kind === "edge_right") return { x: bb.max_x, y: bbCenter.y };
+      if (anchor.kind === "edge_top") return { x: bbCenter.x, y: bb.min_y };
+      if (anchor.kind === "edge_bottom") return { x: bbCenter.x, y: bb.max_y };
+      if (anchor.kind === "corner_top_left") return { x: bb.min_x, y: bb.min_y };
+      if (anchor.kind === "corner_top_right") return { x: bb.max_x, y: bb.min_y };
+      if (anchor.kind === "corner_bottom_right") return { x: bb.max_x, y: bb.max_y };
+      if (anchor.kind === "corner_bottom_left") return { x: bb.min_x, y: bb.max_y };
+    }
     const bps = bezierPaths[ent.id] ?? ent.bezier_subpaths;
     if (anchor.kind === "entity_vertex" && anchor.subpath_idx != null && anchor.node_idx != null) {
       const sp = bps?.[anchor.subpath_idx];
@@ -1553,9 +1592,34 @@ class LocalFallbackStore {
     }
   }
 
+  private resizeAxisPreservingRadiiWeb(
+    ent: RenderEntityDto,
+    newW?: number,
+    newH?: number
+  ) {
+    if (!ent.bbox) return;
+    const tab = this.active();
+    const curW = Math.max(1e-6, ent.bbox.max_x - ent.bbox.min_x);
+    const curH = Math.max(1e-6, ent.bbox.max_y - ent.bbox.min_y);
+    const w = Math.max(0.05, newW ?? curW);
+    const h = Math.max(0.05, newH ?? curH);
+    const cx = (ent.bbox.min_x + ent.bbox.max_x) * 0.5;
+    const cy = (ent.bbox.min_y + ent.bbox.max_y) * 0.5;
+    if (ent.corner_radii) {
+      const sp = buildRoundedRectSubPath(cx - w * 0.5, cy - h * 0.5, w, h, ent.corner_radii);
+      tab.bezierPaths[ent.id] = [sp];
+      this.syncEntityFromBezier(ent, [sp]);
+      return;
+    }
+    const sx = newW != null ? w / curW : 1;
+    const sy = newH != null ? h / curH : 1;
+    this.applyTransformToEntityNoCheckpoint(ent, 0, 0, sx, sy, cx, cy);
+  }
+
   private applyCanvasDimWeb(dim: CanvasDimension, vars: SketchVariable[]): number {
     const tab = this.active();
-    const rawVal = evalSketchExprWeb(dim.target_expr, vars);
+    const normExpr = normalizeDimExprWeb(dim.target_expr);
+    const rawVal = evalSketchExprWeb(normExpr, vars);
     if (!Number.isFinite(rawVal)) {
       throw new Error("Expressão inválida na cota");
     }
@@ -1565,15 +1629,9 @@ class LocalFallbackStore {
     const targetVal = Math.max(0.05, Math.abs(rawVal));
     const entA = dim.a.entity_id != null ? tab.snap.entities.find((e) => e.id === dim.a.entity_id) : undefined;
     if (dim.kind === "object_width" && entA?.bbox) {
-      const curW = Math.max(1e-6, entA.bbox.max_x - entA.bbox.min_x);
-      const px = (entA.bbox.min_x + entA.bbox.max_x) * 0.5;
-      const py = (entA.bbox.min_y + entA.bbox.max_y) * 0.5;
-      this.applyTransformToEntityNoCheckpoint(entA, 0, 0, targetVal / curW, 1, px, py);
+      this.resizeAxisPreservingRadiiWeb(entA, targetVal, undefined);
     } else if (dim.kind === "object_height" && entA?.bbox) {
-      const curH = Math.max(1e-6, entA.bbox.max_y - entA.bbox.min_y);
-      const px = (entA.bbox.min_x + entA.bbox.max_x) * 0.5;
-      const py = (entA.bbox.min_y + entA.bbox.max_y) * 0.5;
-      this.applyTransformToEntityNoCheckpoint(entA, 0, 0, 1, targetVal / curH, px, py);
+      this.resizeAxisPreservingRadiiWeb(entA, undefined, targetVal);
     } else if ((dim.kind === "diameter" || dim.kind === "radius") && entA?.bbox) {
       const curD = Math.max(
         1e-6,
@@ -1624,28 +1682,36 @@ class LocalFallbackStore {
     ) {
       const entB = tab.snap.entities.find((e) => e.id === dim.b?.entity_id);
       if (entB) {
-        const pa = this.resolveAnchorWeb(tab.snap.entities, tab.bezierPaths, dim.a);
-        const pb = this.resolveAnchorWeb(tab.snap.entities, tab.bezierPaths, dim.b);
-        let dx = 0;
-        let dy = 0;
-        if (dim.kind === "distance_x") {
-          const sign = pb.x >= pa.x ? 1 : -1;
-          dx = pa.x + sign * targetVal - pb.x;
-        } else if (dim.kind === "distance_y") {
-          const sign = pb.y >= pa.y ? 1 : -1;
-          dy = pa.y + sign * targetVal - pb.y;
-        } else {
-          const vx = pb.x - pa.x;
-          const vy = pb.y - pa.y;
-          const len = Math.hypot(vx, vy);
-          if (len < 1e-6) {
-            dx = targetVal;
+        if (dim.a.entity_id === entB.id && dim.kind !== "distance_aligned") {
+          if (dim.kind === "distance_x") {
+            this.resizeAxisPreservingRadiiWeb(entB, targetVal, undefined);
           } else {
-            dx = pa.x + (vx / len) * targetVal - pb.x;
-            dy = pa.y + (vy / len) * targetVal - pb.y;
+            this.resizeAxisPreservingRadiiWeb(entB, undefined, targetVal);
           }
+        } else {
+          const pa = this.resolveAnchorWeb(tab.snap.entities, tab.bezierPaths, dim.a);
+          const pb = this.resolveAnchorWeb(tab.snap.entities, tab.bezierPaths, dim.b);
+          let dx = 0;
+          let dy = 0;
+          if (dim.kind === "distance_x") {
+            const sign = pb.x >= pa.x ? 1 : -1;
+            dx = pa.x + sign * targetVal - pb.x;
+          } else if (dim.kind === "distance_y") {
+            const sign = pb.y >= pa.y ? 1 : -1;
+            dy = pa.y + sign * targetVal - pb.y;
+          } else {
+            const vx = pb.x - pa.x;
+            const vy = pb.y - pa.y;
+            const len = Math.hypot(vx, vy);
+            if (len < 1e-6) {
+              dx = targetVal;
+            } else {
+              dx = pa.x + (vx / len) * targetVal - pb.x;
+              dy = pa.y + (vy / len) * targetVal - pb.y;
+            }
+          }
+          this.applyTransformToEntityNoCheckpoint(entB, dx, dy, 1, 1, 0, 0);
         }
-        this.applyTransformToEntityNoCheckpoint(entB, dx, dy, 1, 1, 0, 0);
       }
     }
     return this.measureDimWeb(tab.snap.entities, tab.bezierPaths, dim) ?? targetVal;
@@ -1663,11 +1729,12 @@ class LocalFallbackStore {
     const expr = req.target_expr.trim();
     if (!expr) throw new Error("Informe um valor ou expressão para a cota");
     const tab = this.active();
-    const vars = tab.snap.global_vars ?? defaultGlobalVarsWeb();
-    evalSketchExprWeb(expr, vars);
+    const gVars = tab.snap.global_vars ?? defaultGlobalVarsWeb();
+    const dims = (tab.snap.dimensions = tab.snap.dimensions ?? []);
+    const preVars = buildDimEvalVarsWeb(gVars, dims, req.id);
+    evalSketchExprWeb(normalizeDimExprWeb(expr), preVars);
 
     this.checkpoint();
-    const dims = (tab.snap.dimensions = tab.snap.dimensions ?? []);
     const existing = req.id != null ? dims.find((d) => d.id === req.id) : undefined;
     const dim: CanvasDimension = existing
       ? {
@@ -1689,9 +1756,22 @@ class LocalFallbackStore {
           offset_pt: req.offset_pt,
           reference_only: req.reference_only ?? false,
         };
-    dim.value_mm = this.applyCanvasDimWeb(dim, vars);
+    const evalVars = buildDimEvalVarsWeb(gVars, dims, dim.id);
+    dim.value_mm = this.applyCanvasDimWeb(dim, evalVars);
     if (!existing) dims.push(dim);
     else Object.assign(existing, dim);
+
+    for (let pass = 0; pass < 2; pass++) {
+      for (const other of dims) {
+        if (other.id === dim.id || other.reference_only) continue;
+        try {
+          const cVars = buildDimEvalVarsWeb(gVars, dims, other.id);
+          other.value_mm = this.applyCanvasDimWeb(other, cVars);
+        } catch {
+          // keep previous value if expression references missing symbol
+        }
+      }
+    }
     return this.buildSnapshot();
   }
 
@@ -1733,9 +1813,11 @@ class LocalFallbackStore {
       }
       this.syncSketchWeb();
     }
-    for (const d of tab.snap.dimensions ?? []) {
+    const dims = tab.snap.dimensions ?? [];
+    for (const d of dims) {
       if (!d.reference_only) {
-        d.value_mm = this.applyCanvasDimWeb(d, vars);
+        const evalVars = buildDimEvalVarsWeb(vars, dims, d.id);
+        d.value_mm = this.applyCanvasDimWeb(d, evalVars);
       }
     }
     return this.buildSnapshot();

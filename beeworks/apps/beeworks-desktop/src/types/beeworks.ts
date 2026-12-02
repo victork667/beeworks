@@ -402,7 +402,15 @@ export type DimAnchorKind =
   | "entity_vertex"
   | "entity_midpoint"
   | "entity_circle"
-  | "bed_point";
+  | "bed_point"
+  | "edge_left"
+  | "edge_right"
+  | "edge_top"
+  | "edge_bottom"
+  | "corner_top_left"
+  | "corner_top_right"
+  | "corner_bottom_right"
+  | "corner_bottom_left";
 
 export interface DimAnchor {
   entity_id: number | null;
