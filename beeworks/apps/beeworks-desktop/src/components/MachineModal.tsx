@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { beeworksApi } from "../bridge/api";
 import type {
   CamRunReq,
   GuardedMachineActionReq,
@@ -583,13 +584,19 @@ export function MachineModal({
                     className="btn-primary"
                     disabled={!isConnected}
                     onClick={() => {
-                      if (window.confirm(`Enviar trabalho compilado '${docName}' para a memória da controladora?`)) {
-                        onExecuteGuarded({
-                          action: "download",
-                          doc_name: docName,
-                          confirmed_by_operator: true,
+                      void beeworksApi
+                        .confirmDialog(
+                          `Enviar trabalho compilado '${docName}' para a memória da controladora?`,
+                        )
+                        .then((ok) => {
+                          if (ok) {
+                            onExecuteGuarded({
+                              action: "download",
+                              doc_name: docName,
+                              confirmed_by_operator: true,
+                            });
+                          }
                         });
-                      }
                     }}
                   >
                     Enviar Job
@@ -614,9 +621,15 @@ export function MachineModal({
                       className="btn-secondary"
                       disabled={!isConnected}
                       onClick={() => {
-                        if (window.confirm(`Excluir '${d.name}' (Slot #${d.slot}) da memória da máquina?`)) {
-                          onDeleteInternalDoc(d.slot, true);
-                        }
+                        void beeworksApi
+                          .confirmDialog(
+                            `Excluir '${d.name}' (Slot #${d.slot}) da memória da máquina?`,
+                          )
+                          .then((ok) => {
+                            if (ok) {
+                              onDeleteInternalDoc(d.slot, true);
+                            }
+                          });
                       }}
                     >
                       Excluir

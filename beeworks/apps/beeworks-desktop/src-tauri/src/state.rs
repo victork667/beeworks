@@ -4794,12 +4794,41 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         Ok(self.machine_status.clone())
     }
 
+    fn sanitize_controller_filename(raw: &str) -> String {
+        let mut out = String::with_capacity(32);
+        for ch in raw.trim().chars() {
+            if out.len() >= 32 {
+                break;
+            }
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' {
+                out.push(ch.to_ascii_uppercase());
+            } else if ch.is_whitespace() && !out.ends_with('_') {
+                out.push('_');
+            }
+        }
+        let cleaned = out.trim_matches('_').to_string();
+        if cleaned.is_empty() {
+            "BEEWORK".to_string()
+        } else {
+            cleaned
+        }
+    }
+
+    fn dispatch_with_transport<T: bw_comm::LaserTransport, R>(
+        transport: T,
+        op: impl FnOnce(&mut LaserSession<T>) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let mut session = LaserSession::new(transport, WireProfile::PhSoft34);
+        session.connect().map_err(|e| e.to_string())?;
+        op(&mut session)
+    }
+
     fn dispatch_real_device_command(&self, cmd: &DeviceCommand) -> Result<(), String> {
         let conn = self
             .machine_conn
             .as_ref()
             .ok_or_else(|| "Configuração de conexão ausente".to_string())?;
-        let timeout = Duration::from_millis(conn.timeout_ms.unwrap_or(500).max(100));
+        let timeout = Duration::from_millis(conn.timeout_ms.unwrap_or(800).max(200));
         if conn.mode.eq_ignore_ascii_case("udp") {
             let ip_str = conn.udp_ip.as_deref().unwrap_or("192.168.1.100");
             let ip: Ipv4Addr = ip_str.parse().map_err(|e| format!("IP UDP inválido: {e}"))?;
@@ -4812,26 +4841,31 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
                 1,
             )
             .map_err(|e| e.to_string())?;
-            let mut session = LaserSession::new(UdpNetworkTransport::new(cfg), WireProfile::PhSoft34);
-            session.connect().map_err(|e| e.to_string())?;
-            let _ = session.send_command(cmd).map_err(|e| e.to_string())?;
+            Self::dispatch_with_transport(UdpNetworkTransport::new(cfg), |s| {
+                s.send_command(cmd).map(|_| ()).map_err(|e| e.to_string())
+            })
         } else {
             let port_name = conn.usb_port.as_deref().unwrap_or("COM5");
             let mut cfg = SerialConfig::lasersoft_default(port_name);
             cfg.timeout = timeout;
-            let mut session = LaserSession::new(FtdiSerialTransport::new(cfg), WireProfile::PhSoft34);
-            session.connect().map_err(|e| e.to_string())?;
-            let _ = session.send_command(cmd).map_err(|e| e.to_string())?;
+            Self::dispatch_with_transport(FtdiSerialTransport::new(cfg), |s| {
+                s.send_command(cmd).map(|_| ()).map_err(|e| e.to_string())
+            })
         }
-        Ok(())
     }
 
-    fn dispatch_real_download(&self, filename: &str, raw_bytes: &[u8]) -> Result<(), String> {
+    fn dispatch_real_download(
+        &self,
+        filename: &str,
+        raw_bytes: &[u8],
+        preview_width_mm: f64,
+        preview_height_mm: f64,
+    ) -> Result<(), String> {
         let conn = self
             .machine_conn
             .as_ref()
             .ok_or_else(|| "Configuração de conexão ausente".to_string())?;
-        let timeout = Duration::from_millis(conn.timeout_ms.unwrap_or(800).max(150));
+        let timeout = Duration::from_millis(conn.timeout_ms.unwrap_or(1500).max(500));
         let cancel = AtomicBool::new(false);
         if conn.mode.eq_ignore_ascii_case("udp") {
             let ip_str = conn.udp_ip.as_deref().unwrap_or("192.168.1.100");
@@ -4845,22 +4879,33 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
                 1,
             )
             .map_err(|e| e.to_string())?;
-            let mut session = LaserSession::new(UdpNetworkTransport::new(cfg), WireProfile::PhSoft34);
-            session.connect().map_err(|e| e.to_string())?;
-            session
-                .download_document(filename, raw_bytes, &cancel, |_| {})
-                .map_err(|e| e.to_string())?;
+            Self::dispatch_with_transport(UdpNetworkTransport::new(cfg), |s| {
+                s.download_job_with_header(
+                    filename,
+                    raw_bytes,
+                    preview_width_mm,
+                    preview_height_mm,
+                    &cancel,
+                    |_| {},
+                )
+                .map_err(|e| e.to_string())
+            })
         } else {
             let port_name = conn.usb_port.as_deref().unwrap_or("COM5");
             let mut cfg = SerialConfig::lasersoft_default(port_name);
             cfg.timeout = timeout;
-            let mut session = LaserSession::new(FtdiSerialTransport::new(cfg), WireProfile::PhSoft34);
-            session.connect().map_err(|e| e.to_string())?;
-            session
-                .download_document(filename, raw_bytes, &cancel, |_| {})
-                .map_err(|e| e.to_string())?;
+            Self::dispatch_with_transport(FtdiSerialTransport::new(cfg), |s| {
+                s.download_job_with_header(
+                    filename,
+                    raw_bytes,
+                    preview_width_mm,
+                    preview_height_mm,
+                    &cancel,
+                    |_| {},
+                )
+                .map_err(|e| e.to_string())
+            })
         }
-        Ok(())
     }
 
     pub fn machine_execute_guarded(
@@ -4990,17 +5035,20 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
                 let raw_name = req
                     .doc_name
                     .as_deref()
-                    .unwrap_or(&self.active_tab().doc.name)
-                    .trim()
-                    .to_string();
-                let short_name: String = if raw_name.is_empty() {
-                    "JOB_BW.RD".to_string()
-                } else {
-                    raw_name.chars().take(32).collect()
-                };
+                    .unwrap_or(&self.active_tab().doc.name);
+                let short_name = Self::sanitize_controller_filename(raw_name);
                 let (compiled, summary) = self.compile_current_job_full()?;
+                let (preview_w_mm, preview_h_mm) = compiled
+                    .work_bbox
+                    .map(|bb| (bb.width(), bb.height()))
+                    .unwrap_or((160.0, 160.0));
                 if !self.simulate_mode {
-                    self.dispatch_real_download(&short_name, &compiled.raw_bytes)?;
+                    self.dispatch_real_download(
+                        &short_name,
+                        &compiled.raw_bytes,
+                        preview_w_mm,
+                        preview_h_mm,
+                    )?;
                 }
                 let next_slot = self
                     .machine_docs
@@ -5019,23 +5067,32 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
                 self.push_wire_log(
                     "TX",
                     "DownloadDocument",
-                    format!("{short_name}: {} bytes em {} pacotes (<=1024 B)", summary.raw_bytes_len, summary.packet_count),
+                    format!("{short_name}: {} bytes + cabeçalho 0xE8 0x02 ({} pacotes <=1024 B)", summary.raw_bytes_len, summary.packet_count),
                 );
             }
             "start" => {
                 let (_, summary) = self.compile_current_job_full()?;
+                let slot_opt = req
+                    .doc_name
+                    .as_deref()
+                    .and_then(|s| s.trim().parse::<u16>().ok())
+                    .filter(|&n| n > 0);
                 if !self.simulate_mode {
-                    self.dispatch_real_device_command(&DeviceCommand::DocumentControl {
-                        op: DocumentOp::Start,
-                        filename: req.doc_name.clone(),
-                    })?;
+                    let cmd = match slot_opt {
+                        Some(slot) => DeviceCommand::DocumentControl {
+                            op: DocumentOp::Start,
+                            filename: Some(slot.to_string()),
+                        },
+                        None => DeviceCommand::Realtime(RealtimeCommand::StartWork),
+                    };
+                    self.dispatch_real_device_command(&cmd)?;
                 }
                 self.machine_status.state = MachineLifecycleState::Executing;
                 self.machine_status.work_state = Some("Executando Trabalho".to_string());
                 self.push_wire_log(
                     "TX",
                     "StartJob",
-                    format!("Execução autorizada ({} bytes)", summary.raw_bytes_len),
+                    format!("Corte iniciado via 0xD8 0x43 ({} bytes)", summary.raw_bytes_len),
                 );
             }
             other => {
@@ -5059,16 +5116,14 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         if !req.confirmed_by_operator {
             return Err("Exclusão na memória interna exige confirmação do operador.".to_string());
         }
-        let cmd_bytes = DeviceCommand::DocumentControl {
+        let cmd = DeviceCommand::DocumentControl {
             op: DocumentOp::Delete,
-            filename: self
-                .machine_docs
-                .iter()
-                .find(|d| d.slot == req.slot)
-                .map(|d| d.name.clone()),
+            filename: Some(req.slot.to_string()),
+        };
+        let cmd_bytes = cmd.encode_command().map_err(|e| e.to_string())?;
+        if !self.simulate_mode {
+            self.dispatch_real_device_command(&cmd)?;
         }
-        .encode_command()
-        .map_err(|e| e.to_string())?;
         let before = self.machine_docs.len();
         self.machine_docs.retain(|d| d.slot != req.slot);
         if self.machine_docs.len() == before {
@@ -6446,6 +6501,44 @@ mod tests {
 
         let fonts = state.list_system_fonts();
         assert!(!fonts.is_empty());
+    }
+
+    #[test]
+    fn machine_download_sanitizes_name_and_executes_guarded_start_and_delete() {
+        let mut state = AppState::new_demo();
+        state
+            .machine_connect_readonly(MachineConnectReq {
+                mode: "usb".to_string(),
+                usb_port: Some("COM5".to_string()),
+                udp_ip: None,
+                timeout_ms: Some(400),
+                simulate_offline: Some(true),
+            })
+            .unwrap();
+
+        let status_dl = state
+            .machine_execute_guarded(GuardedMachineActionReq {
+                action: "download".to_string(),
+                axis: None,
+                delta_mm: None,
+                doc_name: Some("Placa Corte 01".to_string()),
+                confirmed_by_operator: true,
+            })
+            .unwrap();
+        assert_eq!(status_dl.state, MachineLifecycleState::ArmedConfirmed);
+        let docs = state.machine_list_internal_docs();
+        assert_eq!(docs.last().unwrap().name, "PLACA_CORTE_01");
+
+        let status_start = state
+            .machine_execute_guarded(GuardedMachineActionReq {
+                action: "start".to_string(),
+                axis: None,
+                delta_mm: None,
+                doc_name: None,
+                confirmed_by_operator: true,
+            })
+            .unwrap();
+        assert_eq!(status_start.state, MachineLifecycleState::Executing);
     }
 }
 

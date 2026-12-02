@@ -1835,7 +1835,7 @@ export function App() {
             setCamConfig(nextCfg);
             beeworksApi.runCamPlan(nextCfg).then(applySnap).catch((e) => notify(String(e), true));
           }}
-          onConnectSafe={(req) => {
+          onConnectSafe={(req) =>
             beeworksApi
               .machineConnectReadonly(req)
               .then((st) => {
@@ -1843,8 +1843,11 @@ export function App() {
                 beeworksApi.machineListInternalDocs().then(setInternalDocs).catch(() => {});
                 notify(`Controladora conectada (somente leitura): ${st.endpoint ?? "OK"}`);
               })
-              .catch((e) => notify(String(e), true));
-          }}
+              .catch((e) => {
+                notify(String(e), true);
+                throw e;
+              })
+          }
           onDisconnectSafe={() => {
             beeworksApi.machineDisconnect().then((st) => {
               setMachineStatus(st);
@@ -1852,7 +1855,7 @@ export function App() {
             });
           }}
           onSaveRdQuick={() => void handleExportSvg("rd")}
-          onExecuteGuarded={(req: GuardedMachineActionReq) => {
+          onExecuteGuarded={(req: GuardedMachineActionReq) =>
             beeworksApi
               .machineExecuteGuarded(req)
               .then((st) => {
@@ -1862,8 +1865,11 @@ export function App() {
                 }
                 notify(`Ação '${req.action}' executada (${st.work_state ?? st.state}).`);
               })
-              .catch((e) => notify(String(e), true));
-          }}
+              .catch((e) => {
+                notify(String(e), true);
+                throw e;
+              })
+          }
           onSelectLayer={setSelectedLayerId}
           onSelectIds={(ids) => {
             setSelectedIds(ids);

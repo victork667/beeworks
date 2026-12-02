@@ -2,15 +2,16 @@ use crate::serial::{discover_ftdi_ports, DiscoveredUsbDevice, SerialConfig};
 use crate::transport::LaserTransport;
 use crate::udp::UdpConfig;
 use bw_protocol::{
-    chunk_payload, decode_register_replies, lookup_register, registers_in_group, AccessMode,
-    DecodedCardIdentity, DeviceCommand, FramingMode, LaserError, LiveTelemetry, RegisterGroup,
-    RegisterReply, RegisterSnapshot, RegisterSnapshotEntry, Result, TransportPacket, WireProfile,
-    DEFAULT_CHUNK_SIZE, MAX_UDP_RX_BUFFER,
+    chunk_payload, decode_register_replies, encode_download_header_envelope, lookup_register,
+    registers_in_group, AccessMode, DecodedCardIdentity, DeviceCommand, FramingMode, LaserError,
+    LiveTelemetry, RegisterGroup, RegisterReply, RegisterSnapshot, RegisterSnapshotEntry, Result,
+    TransportPacket, WireProfile, DEFAULT_CHUNK_SIZE, MAX_UDP_RX_BUFFER,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Transport configuration variant for a registered laser controller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +179,15 @@ impl<T: LaserTransport> LaserSession<T> {
     /// Encodes and dispatches a structured `DeviceCommand`, returning decoded protocol payload bytes.
     pub fn send_command(&mut self, cmd: &DeviceCommand) -> Result<Vec<u8>> {
         let raw_cmd = cmd.encode_command()?;
+        if self.transport.framing_mode() == FramingMode::RawStream && !cmd.expects_usb_rx_reply() {
+            if !self.transport.is_connected() {
+                return Err(LaserError::NotConnected);
+            }
+            let _ = self.transport.purge();
+            let wire_tx = self.frame_tx(&raw_cmd);
+            self.transport.send_raw(&wire_tx)?;
+            return Ok(Vec::new());
+        }
         let rx = self.probe_raw(&raw_cmd)?;
         self.unframe_rx(&rx)
     }
@@ -297,13 +307,73 @@ impl<T: LaserTransport> LaserSession<T> {
         Ok(readback)
     }
 
+    fn stream_phases<F>(
+        &mut self,
+        phases: &[&[u8]],
+        cancel: &AtomicBool,
+        mut on_progress: F,
+    ) -> Result<()>
+    where
+        F: FnMut(TransferProgress),
+    {
+        if !self.transport.is_connected() {
+            return Err(LaserError::NotConnected);
+        }
+        let raw_usb_tx_only = self.transport.framing_mode() == FramingMode::RawStream;
+        if raw_usb_tx_only {
+            let _ = self.transport.purge();
+        }
+
+        let phase_chunks: Vec<Vec<Vec<u8>>> = phases
+            .iter()
+            .map(|p| chunk_payload(p, DEFAULT_CHUNK_SIZE))
+            .collect();
+        let total_chunks: usize = phase_chunks.iter().map(|c| c.len()).sum();
+        let total_bytes: usize = phases.iter().map(|p| p.len()).sum();
+        let mut bytes_sent = 0usize;
+        let mut chunks_sent = 0usize;
+        let mut rx_buf = [0u8; 64];
+
+        for (phase_idx, chunks) in phase_chunks.iter().enumerate() {
+            if phase_idx > 0 {
+                thread::sleep(Duration::from_millis(10));
+            }
+            for (idx, chunk) in chunks.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(LaserError::Transmission(
+                        "document upload cancelled by operator".to_string(),
+                    ));
+                }
+                let chunk_len = chunk.len();
+                let wire_tx = self.frame_tx(chunk);
+                if raw_usb_tx_only {
+                    self.transport.send_raw(&wire_tx)?;
+                    if idx + 1 < chunks.len() {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                } else {
+                    let _rx_len = self.transport.exchange(&wire_tx, &mut rx_buf)?;
+                }
+                bytes_sent += chunk_len;
+                chunks_sent += 1;
+                on_progress(TransferProgress {
+                    bytes_sent,
+                    total_bytes,
+                    chunks_sent,
+                    total_chunks,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Transfers a compiled job payload in 1024-byte framed chunks with cancellation and progress callbacks.
     pub fn download_document<F>(
         &mut self,
         filename: &str,
         payload: &[u8],
         cancel: &AtomicBool,
-        mut on_progress: F,
+        on_progress: F,
     ) -> Result<()>
     where
         F: FnMut(TransferProgress),
@@ -329,30 +399,33 @@ impl<T: LaserTransport> LaserSession<T> {
             ));
         }
 
-        let chunks = chunk_payload(payload, DEFAULT_CHUNK_SIZE);
-        let total_chunks = chunks.len();
-        let total_bytes = payload.len();
-        let mut bytes_sent = 0usize;
-        let mut rx_buf = [0u8; 64];
+        self.stream_phases(&[payload], cancel, on_progress)
+    }
 
-        for (idx, chunk) in chunks.into_iter().enumerate() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(LaserError::Transmission(
-                    "document upload cancelled by operator".to_string(),
-                ));
-            }
-            let chunk_len = chunk.len();
-            let wire_tx = self.frame_tx(&chunk);
-            let _rx_len = self.transport.exchange(&wire_tx, &mut rx_buf)?;
-            bytes_sent += chunk_len;
-            on_progress(TransferProgress {
-                bytes_sent,
-                total_bytes,
-                chunks_sent: idx + 1,
-                total_chunks,
-            });
+    /// Transfers a complete two-phase laser job (`ParamDl_DownDoc`: Phase 1 `0xE8 0x02 + preview + 0xE7 0x01 + name`, Phase 2 work stream).
+    pub fn download_job_with_header<F>(
+        &mut self,
+        filename: &str,
+        work_payload: &[u8],
+        preview_width_mm: f64,
+        preview_height_mm: f64,
+        cancel: &AtomicBool,
+        on_progress: F,
+    ) -> Result<()>
+    where
+        F: FnMut(TransferProgress),
+    {
+        if !self.transport.is_connected() {
+            return Err(LaserError::NotConnected);
         }
+        if work_payload.is_empty() {
+            return Err(LaserError::InvalidParameter(
+                "document payload cannot be empty".to_string(),
+            ));
+        }
+        let phase1 =
+            encode_download_header_envelope(filename, preview_width_mm, preview_height_mm)?;
 
-        Ok(())
+        self.stream_phases(&[&phase1, work_payload], cancel, on_progress)
     }
 }

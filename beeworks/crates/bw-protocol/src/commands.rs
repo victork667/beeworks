@@ -297,6 +297,8 @@ pub enum RealtimeCommand {
         speed_mms: f64,
     },
     Datum,
+    /// Starts execution of the currently loaded/active job (`LaserSoft.exe` button 1023: `0xD8 0x43`).
+    StartWork,
     RunBox,
     ClipBox,
     PauseContinue,
@@ -328,7 +330,7 @@ pub enum DeviceCommand {
     ReadCardInfo,
     /// Query status register `0x0200` (`ParamMgr_GetDeviceStatus` — live-verified on COM5).
     GetDeviceStatus,
-    /// List documents stored in controller internal memory (`ParamMgr_ReadDoc`).
+    /// List document count stored in controller internal memory (`ParamMgr_ReadDoc` reg `0x0205`).
     ListDocuments,
     /// Execute a document memory management operation (`ParamMgr_OptDoc`).
     DocumentControl {
@@ -339,7 +341,106 @@ pub enum DeviceCommand {
     Realtime(RealtimeCommand),
 }
 
+fn validate_doc_name(filename: &Option<String>) -> Result<Option<u16>> {
+    let Some(name) = filename else {
+        return Ok(None);
+    };
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(LaserError::InvalidParameter(
+            "document filename cannot be empty".to_string(),
+        ));
+    }
+    if trimmed.len() > 32 {
+        return Err(LaserError::FilenameTooLong {
+            max: 32,
+            actual: trimmed.len(),
+        });
+    }
+    Ok(trimmed.parse::<u16>().ok().filter(|&idx| idx > 0))
+}
+
+/// Builds Phase 1 of `ParamDl_DownDoc` (`0xE8 0x02 + 30-byte header + 160x160 1bpp preview + 0xE7 0x01 + name + 0x00 0x00`).
+pub fn encode_download_header_envelope(
+    filename: &str,
+    preview_width_mm: f64,
+    preview_height_mm: f64,
+) -> Result<Vec<u8>> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty() {
+        return Err(LaserError::InvalidParameter(
+            "document filename cannot be empty".to_string(),
+        ));
+    }
+    if trimmed.len() > 32 {
+        return Err(LaserError::FilenameTooLong {
+            max: 32,
+            actual: trimmed.len(),
+        });
+    }
+
+    const PREVIEW_W: u32 = 160;
+    const PREVIEW_H: u32 = 160;
+    const BITMAP_BYTES: usize = (PREVIEW_W as usize * PREVIEW_H as usize) / 8;
+    const HEADER_BYTES: usize = 30;
+    const TOTAL_PREVIEW_LEN: u32 = (HEADER_BYTES + BITMAP_BYTES) as u32;
+
+    let mut out = Vec::with_capacity(2 + HEADER_BYTES + BITMAP_BYTES + 2 + trimmed.len() + 2);
+    out.extend_from_slice(&[0xE8, 0x02]);
+
+    // Preview metadata matching `LaserSoft.exe` (0x004F5248..0x004F5285).
+    let w_um = if preview_width_mm.is_finite() && preview_width_mm > 0.0 {
+        (preview_width_mm * 1000.0).round() as u32
+    } else {
+        PREVIEW_W
+    };
+    let h_um = if preview_height_mm.is_finite() && preview_height_mm > 0.0 {
+        (preview_height_mm * 1000.0).round() as u32
+    } else {
+        PREVIEW_H
+    };
+    out.extend_from_slice(&w_um.to_le_bytes());
+    out.extend_from_slice(&h_um.to_le_bytes());
+    out.push(0x06);
+    out.extend_from_slice(&[0u8; 8]);
+    out.extend_from_slice(&TOTAL_PREVIEW_LEN.to_le_bytes());
+    out.extend_from_slice(&(PREVIEW_W as u16).to_le_bytes());
+    out.extend_from_slice(&(PREVIEW_H as u16).to_le_bytes());
+    out.extend_from_slice(&[0u8; 5]);
+
+    // 1bpp 160x160 monochrome frame silhouette for controller LCD preview.
+    let mut bitmap = vec![0u8; BITMAP_BYTES];
+    let stride = (PREVIEW_W / 8) as usize;
+    for y in 4..(PREVIEW_H as usize - 4) {
+        if y == 4 || y == PREVIEW_H as usize - 5 {
+            for byte in &mut bitmap[y * stride..(y + 1) * stride] {
+                *byte = 0xFF;
+            }
+        } else {
+            bitmap[y * stride] = 0x80;
+            bitmap[y * stride + stride - 1] = 0x01;
+        }
+    }
+    out.extend_from_slice(&bitmap);
+
+    out.extend_from_slice(&[0xE7, 0x01]);
+    out.extend_from_slice(trimmed.as_bytes());
+    out.extend_from_slice(&[0x00, 0x00]);
+    Ok(out)
+}
+
 impl DeviceCommand {
+    /// Returns whether USB Serial (`RawStream`) expects a controller RX reply after sending this command.
+    ///
+    /// Verified from `ParamMgr.dll`: `ParamMgr_OptDoc` (`0xE8`) and `ParamMgr_WriteData` (`0xD8`/`0xDD`)
+    /// only call `Com_WaitForSendingData` on USB and do not read any RX reply bytes.
+    pub fn expects_usb_rx_reply(&self) -> bool {
+        !matches!(
+            self,
+            DeviceCommand::DocumentControl { .. } | DeviceCommand::Realtime(_)
+        )
+    }
+
     /// Encodes the command into raw 7-bit protocol bytes (before wire profile encoding).
     pub fn encode_command(&self) -> Result<Vec<u8>> {
         match self {
@@ -351,34 +452,31 @@ impl DeviceCommand {
             DeviceCommand::WriteRegisters(entries) => encode_write_registers(entries),
             DeviceCommand::ReadCardInfo => Ok(encode_read_register(0x01E5)?.to_vec()),
             DeviceCommand::GetDeviceStatus => Ok(encode_read_register(0x0200)?.to_vec()),
-            DeviceCommand::ListDocuments => Ok(encode_read_register(0x0201)?.to_vec()),
+            DeviceCommand::ListDocuments => Ok(encode_read_register(0x0205)?.to_vec()),
             DeviceCommand::DocumentControl { op, filename } => {
-                let mut buf = Vec::with_capacity(40);
-                buf.push(0xE8);
-                let op_code = match op {
-                    DocumentOp::Start => 0x01,
-                    DocumentOp::Delete => 0x02,
-                    DocumentOp::DeleteAll => 0x03,
-                    DocumentOp::Format => 0x04,
-                };
-                buf.push(op_code);
-                if let Some(name) = filename {
-                    let bytes = name.as_bytes();
-                    if bytes.is_empty() {
-                        return Err(LaserError::InvalidParameter(
-                            "document filename cannot be empty".to_string(),
-                        ));
+                let slot = validate_doc_name(filename)?;
+                match op {
+                    // `ParamMgr_OptDoc` op=1 (`0xE8 0x00 hi7 lo7 hi7 lo7`) runs slot `idx`;
+                    // if no numeric slot is given, triggers current job start (`0xD8 0x43`).
+                    DocumentOp::Start => {
+                        if let Some(idx) = slot {
+                            let [hi, lo] = encode_u14(idx)?;
+                            Ok(vec![0xE8, 0x00, hi, lo, hi, lo])
+                        } else {
+                            Ok(vec![0xD8, 0x43])
+                        }
                     }
-                    if bytes.len() > 32 {
-                        return Err(LaserError::FilenameTooLong {
-                            max: 32,
-                            actual: bytes.len(),
-                        });
+                    // `ParamMgr_OptDoc` op=2 (`0xE8 0x03 hi7 lo7`) deletes selected slot `idx`.
+                    DocumentOp::Delete => {
+                        let idx = slot.unwrap_or(1);
+                        let [hi, lo] = encode_u14(idx)?;
+                        Ok(vec![0xE8, 0x03, hi, lo])
                     }
-                    buf.extend_from_slice(bytes);
-                    buf.push(0x00);
+                    // `ParamMgr_OptDoc` op=0 (`0xE8 0x00 00 00 00 00`) clears/formats memory.
+                    DocumentOp::DeleteAll | DocumentOp::Format => {
+                        Ok(vec![0xE8, 0x00, 0x00, 0x00, 0x00, 0x00])
+                    }
                 }
-                Ok(buf)
             }
             DeviceCommand::Realtime(rt) => match rt {
                 RealtimeCommand::Jog {
@@ -400,11 +498,12 @@ impl DeviceCommand {
                     buf.extend_from_slice(&encode_u32_5byte(speed_um_s));
                     Ok(buf)
                 }
-                RealtimeCommand::Datum => Ok(vec![0xD9, 0x10]),
-                RealtimeCommand::RunBox => Ok(vec![0xD8, 0x12]),
-                RealtimeCommand::ClipBox => Ok(vec![0xD8, 0x13]),
-                RealtimeCommand::PauseContinue => Ok(vec![0xD8, 0x01]),
-                RealtimeCommand::Stop => Ok(vec![0xD8, 0x02]),
+                RealtimeCommand::Datum => Ok(vec![0xD8, 0x5E]),
+                RealtimeCommand::StartWork => Ok(vec![0xD8, 0x43]),
+                RealtimeCommand::RunBox => Ok(vec![0xD8, 0x40]),
+                RealtimeCommand::ClipBox => Ok(vec![0xD8, 0x41]),
+                RealtimeCommand::PauseContinue => Ok(vec![0xD8, 0x44]),
+                RealtimeCommand::Stop => Ok(vec![0xD8, 0x44, 0xD8, 0x45]),
                 RealtimeCommand::Focus => Ok(vec![0xD9, 0x20]),
                 RealtimeCommand::AirBlow(enabled) => {
                     Ok(vec![0xD8, if *enabled { 0x14 } else { 0x15 }])

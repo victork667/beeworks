@@ -147,6 +147,7 @@ impl LaserTransport for FtdiSerialTransport {
 
         let _ = port.write_data_terminal_ready(self.config.dtr);
         let _ = port.write_request_to_send(self.config.rts);
+        std::thread::sleep(Duration::from_millis(10));
         let _ = port.clear(ClearBuffer::All);
         tracing::debug!(
             port = %self.config.port_name,

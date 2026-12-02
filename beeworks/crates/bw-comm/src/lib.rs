@@ -269,4 +269,36 @@ mod tests {
         assert_eq!(resp, vec![0xDA, 0x00, 0x03, 0x65, 0x42]);
         handle.join().unwrap();
     }
+
+    #[test]
+    fn usb_raw_stream_two_phase_download_and_start_work_without_rx_timeout() {
+        let mock = MockTransport::new("MOCK:COM5").with_framing(FramingMode::RawStream);
+        let mut session = LaserSession::new(mock, WireProfile::PhSoft34);
+        session.connect().unwrap();
+
+        let work = vec![0xC0, 0x01, 0xE7, 0x00, 0xD7];
+        let cancel = AtomicBool::new(false);
+        let mut events = Vec::new();
+        session
+            .download_job_with_header("CORTE01", &work, 120.0, 80.0, &cancel, |p| events.push(p))
+            .unwrap();
+
+        assert!(!events.is_empty());
+        assert_eq!(
+            events.last().unwrap().bytes_sent,
+            events.last().unwrap().total_bytes
+        );
+
+        let rx = session
+            .send_command(&DeviceCommand::Realtime(bw_protocol::RealtimeCommand::StartWork))
+            .unwrap();
+        assert!(rx.is_empty());
+
+        let sent = &session.transport_mut().sent_frames;
+        assert!(sent.len() >= 3);
+        let phase1_first = WireProfile::PhSoft34.decode_payload(&sent[0]);
+        assert_eq!(&phase1_first[..2], &[0xE8, 0x02]);
+        let start_cmd = WireProfile::PhSoft34.decode_payload(sent.last().unwrap());
+        assert_eq!(start_cmd, vec![0xD8, 0x43]);
+    }
 }

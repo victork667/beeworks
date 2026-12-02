@@ -139,8 +139,8 @@ pub fn compile_to_phsoft(
         cur_pos = Some((ex, ey));
     }
 
-    // End of job marker.
-    raw.push(0xD7);
+    // End of job marker matching `WorkProcess.dll` (`0xE7 0x00` followed by `0xD7`).
+    raw.extend_from_slice(&[0xE7, 0x00, 0xD7]);
 
     let chunk_cap = match framing {
         FramingMode::RawStream => DEFAULT_CHUNK_SIZE,

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { beeworksApi } from "../bridge/api";
 import { IconBeeHex, IconHoneycombCluster } from "./Icons";
 import type {
   AlignOp,
@@ -31,10 +32,10 @@ interface Props {
   machineStatus?: MachineStatusDto;
   originMode?: JobOriginMode;
   onChangeOriginMode?: (mode: JobOriginMode) => void;
-  onConnectSafe?: (req: MachineConnectReq) => void;
+  onConnectSafe?: (req: MachineConnectReq) => Promise<void> | void;
   onDisconnectSafe?: () => void;
   onSaveRdQuick?: () => void;
-  onExecuteGuarded?: (req: GuardedMachineActionReq) => void;
+  onExecuteGuarded?: (req: GuardedMachineActionReq) => Promise<void> | void;
   onSelectLayer: (id: number) => void;
   onSelectIds: (ids: number[]) => void;
   onEditLayer: (layer: Layer) => void;
@@ -117,6 +118,7 @@ export function RightDock({
   const [distToBed, setDistToBed] = useState(false);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
   const [jogStepMm, setJogStepMm] = useState(10);
+  const [jobDocName, setJobDocName] = useState("BEEWORK");
   const activeLayer = layers.find((l) => l.id === selectedLayerId) ?? layers[0];
   const issueCount = camPlan?.issues.length ?? 0;
   const selSet = new Set(selectedIds);
@@ -677,43 +679,78 @@ export function RightDock({
             const isSim = connTarget === "sim:offline";
             const connectReq = (): MachineConnectReq =>
               isSim
-                ? { mode: "usb", usb_port: "COM5", timeout_ms: 200, simulate_offline: true }
+                ? { mode: "usb", usb_port: "COM5", timeout_ms: 400, simulate_offline: true }
                 : connTarget.startsWith("udp:")
-                  ? { mode: "udp", udp_ip: connTarget.slice(4), timeout_ms: 500, simulate_offline: false }
-                  : { mode: "usb", usb_port: connTarget, timeout_ms: 500, simulate_offline: false };
+                  ? { mode: "udp", udp_ip: connTarget.slice(4), timeout_ms: 1200, simulate_offline: false }
+                  : { mode: "usb", usb_port: connTarget, timeout_ms: 1200, simulate_offline: false };
 
-            const confirmAndRun = (label: string, req: GuardedMachineActionReq) => {
-              if (!onExecuteGuarded) return;
-              if (!isOnline) {
-                if (onConnectSafe && window.confirm("Controladora offline. Deseja conectar agora antes de executar?")) {
-                  onConnectSafe(connectReq());
-                }
-                return;
-              }
-              if (window.confirm(`Confirmar ação física na controladora: ${label}?`)) {
-                onExecuteGuarded({ ...req, confirmed_by_operator: true });
+            const ensureConnected = async (): Promise<boolean> => {
+              if (isOnline) return true;
+              if (!onConnectSafe) return false;
+              try {
+                await onConnectSafe(connectReq());
+                return true;
+              } catch {
+                return false;
               }
             };
 
-            const triggerDownload = (andStart = false) => {
-              setDownloadMenuOpen(false);
+            const confirmAndRun = async (label: string, req: GuardedMachineActionReq) => {
               if (!onExecuteGuarded) return;
               if (!isOnline) {
-                if (onConnectSafe) {
-                  onConnectSafe(connectReq());
-                }
+                const okConn = await beeworksApi.confirmDialog(
+                  "Controladora offline. Deseja conectar agora antes de executar?",
+                );
+                if (!okConn) return;
+                await ensureConnected();
                 return;
               }
-              const defaultName = "JOB_BW.RD";
-              const name = window.prompt("Nome do arquivo na memória da máquina (máx. 32 caracteres):", defaultName);
-              if (!name || !name.trim()) return;
-              onExecuteGuarded({
-                action: "download",
-                doc_name: name.trim().slice(0, 32),
-                confirmed_by_operator: true,
-              });
-              if (andStart && window.confirm(`Download iniciado para '${name.trim()}'. Iniciar corte agora?`)) {
-                onExecuteGuarded({ action: "start", doc_name: name.trim().slice(0, 32), confirmed_by_operator: true });
+              const confirmed = await beeworksApi.confirmDialog(
+                `Confirmar ação física na controladora: ${label}?`,
+              );
+              if (confirmed) {
+                try {
+                  await onExecuteGuarded({ ...req, confirmed_by_operator: true });
+                } catch {
+                  // Erro já exibido por notify() em App.tsx
+                }
+              }
+            };
+
+            const triggerDownload = async (andStart = false) => {
+              setDownloadMenuOpen(false);
+              if (!onExecuteGuarded) return;
+              if (!(await ensureConnected())) return;
+
+              const cleanName = (jobDocName.trim() || "BEEWORK")
+                .toUpperCase()
+                .replace(/[^A-Z0-9_.-]+/g, "_")
+                .slice(0, 32) || "BEEWORK";
+
+              try {
+                await onExecuteGuarded({
+                  action: "download",
+                  doc_name: cleanName,
+                  confirmed_by_operator: true,
+                });
+              } catch {
+                return;
+              }
+
+              if (andStart) {
+                const startNow = await beeworksApi.confirmDialog(
+                  `Arquivo '${cleanName}' enviado para a controladora. Iniciar corte agora?`,
+                );
+                if (startNow) {
+                  try {
+                    await onExecuteGuarded({
+                      action: "start",
+                      confirmed_by_operator: true,
+                    });
+                  } catch {
+                    // Erro já exibido por notify() em App.tsx
+                  }
+                }
               }
             };
 
@@ -760,6 +797,19 @@ export function RightDock({
                 </div>
 
                 {/* Linha principal estilo LaserSoft: Parâmetros + Split-Button Download */}
+                <div className="machine-conn-row" style={{ marginBottom: 4 }}>
+                  <span className="muted" style={{ fontSize: 10, whiteSpace: "nowrap" }}>Arquivo:</span>
+                  <input
+                    type="text"
+                    className="input-box mono"
+                    maxLength={32}
+                    value={jobDocName}
+                    onChange={(e) => setJobDocName(e.target.value)}
+                    placeholder="BEEWORK"
+                    title="Nome do trabalho salvo na memória interna da controladora (máx. 32 chars ASCII)"
+                    style={{ flex: 1, height: 22, fontSize: 11, padding: "0 6px" }}
+                  />
+                </div>
                 <div className="machine-btn-grid">
                   <button type="button" className="btn-secondary" onClick={onOpenMachineModal}>
                     Parâmetros
@@ -768,7 +818,7 @@ export function RightDock({
                     <button
                       type="button"
                       className="btn-primary split-btn-main"
-                      onClick={() => triggerDownload(false)}
+                      onClick={() => void triggerDownload(false)}
                       title="Compilar PhSoft34 (origem canto sup. esq.) e enviar para a máquina"
                     >
                       ⬇ Download
@@ -783,10 +833,10 @@ export function RightDock({
                     </button>
                     {downloadMenuOpen && (
                       <div className="split-btn-menu">
-                        <button type="button" className="menu-item" onClick={() => triggerDownload(false)}>
+                        <button type="button" className="menu-item" onClick={() => void triggerDownload(false)}>
                           Enviar para Controladora (COM5/UDP)
                         </button>
-                        <button type="button" className="menu-item" onClick={() => triggerDownload(true)}>
+                        <button type="button" className="menu-item" onClick={() => void triggerDownload(true)}>
                           Enviar e Iniciar Corte
                         </button>
                         <button
@@ -822,7 +872,7 @@ export function RightDock({
                     className="btn-secondary"
                     disabled={!isOnline}
                     title={isOnline ? "Iniciar corte após confirmação" : "Conecte a controladora primeiro"}
-                    onClick={() => confirmAndRun("Iniciar Execução do Trabalho", { action: "start", confirmed_by_operator: true })}
+                    onClick={() => void confirmAndRun("Iniciar Execução do Trabalho", { action: "start", confirmed_by_operator: true })}
                   >
                     Iniciar
                   </button>
@@ -830,7 +880,7 @@ export function RightDock({
                     type="button"
                     className="btn-secondary"
                     disabled={!isOnline}
-                    onClick={() => confirmAndRun(isPaused ? "Continuar Trabalho" : "Pausar Trabalho", { action: "pause", confirmed_by_operator: true })}
+                    onClick={() => void confirmAndRun(isPaused ? "Continuar Trabalho" : "Pausar Trabalho", { action: "pause", confirmed_by_operator: true })}
                   >
                     {isPaused ? "Continuar" : "Pausar"}
                   </button>
@@ -852,8 +902,14 @@ export function RightDock({
                     className="btn-secondary"
                     onClick={() => {
                       onFitBed();
-                      if (isOnline && onExecuteGuarded && window.confirm("Executar RunBox (enquadramento físico) na máquina?")) {
-                        onExecuteGuarded({ action: "run_box", confirmed_by_operator: true });
+                      if (isOnline && onExecuteGuarded) {
+                        void beeworksApi
+                          .confirmDialog("Executar RunBox (enquadramento físico) na máquina?")
+                          .then((ok) => {
+                            if (ok) {
+                              void onExecuteGuarded({ action: "run_box", confirmed_by_operator: true });
+                            }
+                          });
                       }
                     }}
                     title="Enquadrar na tela e (se conectada) executar Run Box na máquina"
@@ -864,7 +920,7 @@ export function RightDock({
                     type="button"
                     className="btn-secondary"
                     disabled={!isOnline}
-                    onClick={() => confirmAndRun("Executar Clip Box", { action: "clip_box", confirmed_by_operator: true })}
+                    onClick={() => void confirmAndRun("Executar Clip Box", { action: "clip_box", confirmed_by_operator: true })}
                     title="Recortar contorno da área de trabalho"
                   >
                     Clip Box
@@ -873,7 +929,7 @@ export function RightDock({
                     type="button"
                     className="btn-secondary"
                     disabled={!isOnline}
-                    onClick={() => confirmAndRun("Disparar Pulso Teste (15% / 80ms)", { action: "pulse", confirmed_by_operator: true })}
+                    onClick={() => void confirmAndRun("Disparar Pulso Teste (15% / 80ms)", { action: "pulse", confirmed_by_operator: true })}
                     title="Pulso momentâneo para alinhamento óptico"
                   >
                     Luz / Pulso

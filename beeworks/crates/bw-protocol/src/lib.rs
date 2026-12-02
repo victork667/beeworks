@@ -6,10 +6,10 @@ pub mod registers;
 pub mod telemetry;
 
 pub use commands::{
-    decode_register_replies, encode_read_register, encode_read_registers, regs, AxisCalibration,
-    AxisCode, CardInfo, CardState, DatumDirection, DeviceCommand, DocumentOp, EngraveDirection,
-    FactoryConfig, LayerParams, MotorControlMode, PulseEdge, RealtimeCommand, RegisterReply,
-    SignalPolarity, TubeType, WorkMode, WorkState,
+    decode_register_replies, encode_download_header_envelope, encode_read_register,
+    encode_read_registers, regs, AxisCalibration, AxisCode, CardInfo, CardState, DatumDirection,
+    DeviceCommand, DocumentOp, EngraveDirection, FactoryConfig, LayerParams, MotorControlMode,
+    PulseEdge, RealtimeCommand, RegisterReply, SignalPolarity, TubeType, WorkMode, WorkState,
 };
 pub use encoding::{
     decode_i32_um, decode_u14, decode_u32_5byte, encode_i32_um, encode_power_pct, encode_u14,
@@ -337,5 +337,105 @@ mod tests {
             layer.validate(false),
             Err(LaserError::InvalidParameter(_))
         ));
+    }
+
+    #[test]
+    fn lasersoft_realtime_and_document_opcodes_match_reference() {
+        assert_eq!(
+            DeviceCommand::ListDocuments.encode_command().unwrap(),
+            vec![0xDA, 0x00, 0x04, 0x05]
+        );
+        assert_eq!(
+            DeviceCommand::Realtime(RealtimeCommand::StartWork)
+                .encode_command()
+                .unwrap(),
+            vec![0xD8, 0x43]
+        );
+        assert_eq!(
+            DeviceCommand::Realtime(RealtimeCommand::RunBox)
+                .encode_command()
+                .unwrap(),
+            vec![0xD8, 0x40]
+        );
+        assert_eq!(
+            DeviceCommand::Realtime(RealtimeCommand::ClipBox)
+                .encode_command()
+                .unwrap(),
+            vec![0xD8, 0x41]
+        );
+        assert_eq!(
+            DeviceCommand::Realtime(RealtimeCommand::PauseContinue)
+                .encode_command()
+                .unwrap(),
+            vec![0xD8, 0x44]
+        );
+        assert_eq!(
+            DeviceCommand::Realtime(RealtimeCommand::Stop)
+                .encode_command()
+                .unwrap(),
+            vec![0xD8, 0x44, 0xD8, 0x45]
+        );
+        assert_eq!(
+            DeviceCommand::Realtime(RealtimeCommand::Datum)
+                .encode_command()
+                .unwrap(),
+            vec![0xD8, 0x5E]
+        );
+        assert_eq!(
+            DeviceCommand::DocumentControl {
+                op: DocumentOp::Start,
+                filename: Some("2".to_string()),
+            }
+            .encode_command()
+            .unwrap(),
+            vec![0xE8, 0x00, 0x00, 0x02, 0x00, 0x02]
+        );
+        assert_eq!(
+            DeviceCommand::DocumentControl {
+                op: DocumentOp::Start,
+                filename: Some("BEEWORK".to_string()),
+            }
+            .encode_command()
+            .unwrap(),
+            vec![0xD8, 0x43]
+        );
+        assert_eq!(
+            DeviceCommand::DocumentControl {
+                op: DocumentOp::Delete,
+                filename: Some("3".to_string()),
+            }
+            .encode_command()
+            .unwrap(),
+            vec![0xE8, 0x03, 0x00, 0x03]
+        );
+        assert_eq!(
+            DeviceCommand::DocumentControl {
+                op: DocumentOp::Format,
+                filename: None,
+            }
+            .encode_command()
+            .unwrap(),
+            vec![0xE8, 0x00, 0x00, 0x00, 0x00, 0x00]
+        );
+
+        assert!(DeviceCommand::GetDeviceStatus.expects_usb_rx_reply());
+        assert!(!DeviceCommand::Realtime(RealtimeCommand::StartWork).expects_usb_rx_reply());
+        assert!(!DeviceCommand::DocumentControl {
+            op: DocumentOp::Start,
+            filename: None,
+        }
+        .expects_usb_rx_reply());
+    }
+
+    #[test]
+    fn download_header_envelope_builds_paramdl_phase1_and_validates_name() {
+        let env = encode_download_header_envelope("TESTJOB", 120.0, 80.0).unwrap();
+        assert_eq!(&env[..2], &[0xE8, 0x02]);
+        // 2 (E8 02) + 30 (preview meta) + 3200 (160x160 1bpp) = 3232 before E7 01
+        assert_eq!(&env[3232..3234], &[0xE7, 0x01]);
+        assert_eq!(&env[3234..], b"TESTJOB\x00\x00");
+
+        assert!(encode_download_header_envelope("   ", 10.0, 10.0).is_err());
+        assert!(encode_download_header_envelope(&"A".repeat(33), 10.0, 10.0).is_err());
     }
 }
