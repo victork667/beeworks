@@ -13,8 +13,10 @@ interface Props {
   rightDockCollapsed: boolean;
   showDimensions: boolean;
   onNewTab: () => void;
+  onOpenWelcome: () => void;
   onOpenBw: () => void;
   onSaveBw: () => void;
+  onSaveBwAs: () => void;
   onImportClick: () => void;
   onExportSvg: () => void;
   onToggleRightDock: () => void;
@@ -120,13 +122,21 @@ export function MenuBar(props: Props) {
                   <span>Nova Aba / Documento</span>
                   <span className="menu-kbd">Ctrl+N</span>
                 </button>
+                <button type="button" className="menu-item" onClick={() => act(props.onOpenWelcome)}>
+                  <span>Tela Inicial (Recentes & Modelos)</span>
+                  <span className="menu-kbd">Início</span>
+                </button>
                 <button type="button" className="menu-item" onClick={() => act(props.onOpenBw)}>
                   <span>Abrir Projeto (.bw)...</span>
                   <span className="menu-kbd">Ctrl+O</span>
                 </button>
                 <button type="button" className="menu-item" onClick={() => act(props.onSaveBw)}>
-                  <span>Salvar Projeto (.bw)...</span>
+                  <span>Salvar Projeto (.bw)</span>
                   <span className="menu-kbd">Ctrl+S</span>
+                </button>
+                <button type="button" className="menu-item" onClick={() => act(props.onSaveBwAs)}>
+                  <span>Salvar Como (.bw)...</span>
+                  <span className="menu-kbd">Ctrl+Shift+S</span>
                 </button>
                 <div className="menu-divider" />
                 <button type="button" className="menu-item" onClick={() => act(props.onImportClick)}>

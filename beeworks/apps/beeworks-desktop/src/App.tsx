@@ -15,6 +15,7 @@ import { StatusBar } from "./components/StatusBar";
 import { Toolbar } from "./components/Toolbar";
 import { VectorCanvas } from "./components/VectorCanvas";
 import { VerticalPalette } from "./components/VerticalPalette";
+import { WelcomeView } from "./components/WelcomeView";
 import type {
   AlignOp,
   Anchor9,
@@ -31,11 +32,13 @@ import type {
   JobOriginMode,
   Layer,
   LayerParams,
+  LoadedProjectDto,
   MachineBackupDto,
   MachineStatusDto,
   Point2,
   PulseCalibrationDto,
   QuickConstraintOp,
+  RecentFileEntry,
   RotaryCalibrationDto,
   SelectedNodeRef,
   SerialPortDto,
@@ -153,10 +156,16 @@ export function App() {
   const [rightDockCollapsed, setRightDockCollapsed] = useState(false);
   const [showDimensions, setShowDimensions] = useState(true);
   const [dimensionBusy, setDimensionBusy] = useState(false);
+  const [showWelcome, setShowWelcome] = useState(true);
+  const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>([]);
 
   const [toast, setToast] = useState<{ msg: string; alert?: boolean } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bwFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshRecentFiles = useCallback(() => {
+    beeworksApi.listRecentFiles().then(setRecentFiles).catch(() => {});
+  }, []);
 
   const notify = useCallback((msg: string, alert = false) => {
     setToast({ msg, alert });
@@ -176,7 +185,8 @@ export function App() {
         if (ws.layers.length > 0) setSelectedLayerId(ws.layers[0].id);
       })
       .catch((e) => notify(String(e), true));
-  }, [notify]);
+    refreshRecentFiles();
+  }, [notify, refreshRecentFiles]);
 
   const refreshNodes = useCallback((ids: number[], tool: ToolKind) => {
     if (tool === "shape" && ids.length === 1) {
@@ -327,32 +337,137 @@ export function App() {
     setShowExportModal(true);
   }, []);
 
-  const handleSaveBw = useCallback(async () => {
-    try {
-      const exported = await beeworksApi.saveProjectBw({
-        guides,
-        unit_mode: unitMode,
-        grid_step_mm: gridStepMm,
-        nudge_mm: nudgeMm,
-        cam_config: camConfig as unknown as Record<string, unknown>,
-      });
-      const bin = atob(exported.content_base64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      const blob = new Blob([bytes], { type: exported.mime });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = exported.filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      notify(`Projeto salvo: ${exported.filename}`);
-    } catch (e) {
-      notify(String(e), true);
+  const applyLoadedProjectDto = useCallback(
+    (loaded: LoadedProjectDto, label?: string) => {
+      applySnap(loaded.snapshot);
+      setGuides(loaded.guides ?? []);
+      if (loaded.unit_mode === "mm" || loaded.unit_mode === "cm") {
+        setUnitMode(loaded.unit_mode);
+      }
+      if (Number.isFinite(loaded.grid_step_mm) && loaded.grid_step_mm > 0) {
+        setGridStepMm(loaded.grid_step_mm);
+      }
+      if (Number.isFinite(loaded.nudge_mm) && loaded.nudge_mm > 0) {
+        setNudgeMm(loaded.nudge_mm);
+      }
+      if (loaded.cam_config) {
+        setCamConfig((prev) => ({ ...prev, ...(loaded.cam_config as Partial<CamRunReq>) }));
+      }
+      setSelectedIds([]);
+      setShowWelcome(false);
+      setFitTrigger((n) => n + 1);
+      refreshRecentFiles();
+      notify(`Projeto aberto: ${label ?? loaded.snapshot.doc_name}`);
+    },
+    [applySnap, notify, refreshRecentFiles]
+  );
+
+  const handleSaveBw = useCallback(
+    async (forceSaveAs = false): Promise<boolean> => {
+      try {
+        if (beeworksApi.isDesktopNative()) {
+          let targetPath = !forceSaveAs ? snap?.doc_file_path ?? null : null;
+          if (!targetPath) {
+            const safeStem = (snap?.doc_name ?? "projeto_beeworks")
+              .replace(/[\\/:*?"<>|]/g, "_")
+              .trim();
+            targetPath = await beeworksApi.pickSaveFileDialog({
+              title: forceSaveAs ? "Salvar Projeto BeeWorks Como" : "Salvar Projeto BeeWorks",
+              defaultPath: `${safeStem || "projeto_beeworks"}.bw`,
+              filters: [{ name: "Projeto BeeWorks (*.bw)", extensions: ["bw"] }],
+            });
+            if (!targetPath) return false;
+          }
+          const nextSnap = await beeworksApi.saveProjectBwToPath({
+            path: targetPath,
+            guides,
+            unit_mode: unitMode,
+            grid_step_mm: gridStepMm,
+            nudge_mm: nudgeMm,
+            cam_config: camConfig as unknown as Record<string, unknown>,
+          });
+          applySnap(nextSnap);
+          refreshRecentFiles();
+          notify(`Projeto salvo em: ${nextSnap.doc_file_path ?? targetPath}`);
+          return true;
+        }
+
+        const exported = await beeworksApi.saveProjectBw({
+          guides,
+          unit_mode: unitMode,
+          grid_step_mm: gridStepMm,
+          nudge_mm: nudgeMm,
+          cam_config: camConfig as unknown as Record<string, unknown>,
+        });
+        const bin = atob(exported.content_base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const blob = new Blob([bytes], { type: exported.mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = exported.filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        notify(`Projeto salvo: ${exported.filename}`);
+        return true;
+      } catch (e) {
+        notify(String(e), true);
+        return false;
+      }
+    },
+    [applySnap, camConfig, gridStepMm, guides, notify, nudgeMm, refreshRecentFiles, snap, unitMode]
+  );
+
+  const handleOpenBw = useCallback(async () => {
+    if (beeworksApi.isDesktopNative()) {
+      try {
+        const picked = await beeworksApi.pickOpenFileDialog({
+          title: "Abrir Projeto BeeWorks (.bw)",
+          filters: [{ name: "Projeto BeeWorks (*.bw)", extensions: ["bw"] }],
+        });
+        if (!picked) return;
+        const loaded = await beeworksApi.loadProjectBwFromPath(picked);
+        applyLoadedProjectDto(loaded);
+      } catch (e) {
+        notify(String(e), true);
+      }
+      return;
     }
-  }, [camConfig, gridStepMm, guides, notify, nudgeMm, unitMode]);
+    bwFileInputRef.current?.click();
+  }, [applyLoadedProjectDto, notify]);
+
+  const handleOpenRecentPath = useCallback(
+    async (path: string) => {
+      try {
+        const loaded = await beeworksApi.loadProjectBwFromPath(path);
+        applyLoadedProjectDto(loaded);
+      } catch (e) {
+        notify(String(e), true);
+      }
+    },
+    [applyLoadedProjectDto, notify]
+  );
+
+  const handleCloseTabSafe = useCallback(
+    async (tabId: number) => {
+      const targetTab = snap?.tabs.find((t) => t.id === tabId);
+      if (targetTab?.dirty) {
+        const confirmed = await beeworksApi.confirmDialog(
+          `O documento "${targetTab.name}" possui alterações não salvas. Deseja fechar mesmo assim?`,
+          "Alterações não salvas"
+        );
+        if (!confirmed) return;
+      }
+      beeworksApi
+        .closeTab(tabId)
+        .then(applySnap)
+        .catch((e) => notify(String(e), true));
+    },
+    [applySnap, notify, snap]
+  );
 
   const handleLoadBwFile = useCallback(
     (file: File) => {
@@ -364,29 +479,13 @@ export function App() {
         beeworksApi
           .loadProjectBw(btoa(bin), file.name)
           .then((loaded) => {
-            applySnap(loaded.snapshot);
-            setGuides(loaded.guides ?? []);
-            if (loaded.unit_mode === "mm" || loaded.unit_mode === "cm") {
-              setUnitMode(loaded.unit_mode);
-            }
-            if (Number.isFinite(loaded.grid_step_mm) && loaded.grid_step_mm > 0) {
-              setGridStepMm(loaded.grid_step_mm);
-            }
-            if (Number.isFinite(loaded.nudge_mm) && loaded.nudge_mm > 0) {
-              setNudgeMm(loaded.nudge_mm);
-            }
-            if (loaded.cam_config) {
-              setCamConfig((prev) => ({ ...prev, ...(loaded.cam_config as Partial<CamRunReq>) }));
-            }
-            setSelectedIds([]);
-            setFitTrigger((n) => n + 1);
-            notify(`Projeto aberto: ${loaded.snapshot.doc_name}`);
+            applyLoadedProjectDto(loaded, file.name);
           })
           .catch((err) => notify(String(err), true));
       };
       reader.readAsArrayBuffer(file);
     },
-    [applySnap, notify]
+    [applyLoadedProjectDto, notify]
   );
 
   const commitNodeMove = useCallback(
@@ -674,17 +773,20 @@ export function App() {
       }
       if (e.ctrlKey && lower === "n") {
         e.preventDefault();
-        beeworksApi.createTab({}).then(applySnap);
+        beeworksApi.createTab({}).then((ws) => {
+          applySnap(ws);
+          setShowWelcome(false);
+        });
         return;
       }
       if (e.ctrlKey && lower === "o") {
         e.preventDefault();
-        bwFileInputRef.current?.click();
+        void handleOpenBw();
         return;
       }
       if (e.ctrlKey && lower === "s") {
         e.preventDefault();
-        void handleSaveBw();
+        void handleSaveBw(e.shiftKey);
         return;
       }
       if (e.ctrlKey && lower === "i") {
@@ -825,6 +927,7 @@ export function App() {
     handleDelete,
     handleDuplicate,
     handleExportSvg,
+    handleOpenBw,
     handlePaste,
     handleRedo,
     handleRunCam,
@@ -922,9 +1025,19 @@ export function App() {
         docName={snap.doc_name}
         rightDockCollapsed={rightDockCollapsed}
         showDimensions={showDimensions}
-        onNewTab={() => beeworksApi.createTab({}).then(applySnap)}
-        onOpenBw={() => bwFileInputRef.current?.click()}
-        onSaveBw={() => void handleSaveBw()}
+        onNewTab={() =>
+          beeworksApi.createTab({}).then((ws) => {
+            applySnap(ws);
+            setShowWelcome(false);
+          })
+        }
+        onOpenWelcome={() => {
+          refreshRecentFiles();
+          setShowWelcome(true);
+        }}
+        onOpenBw={() => void handleOpenBw()}
+        onSaveBw={() => void handleSaveBw(false)}
+        onSaveBwAs={() => void handleSaveBw(true)}
         onImportClick={() => fileInputRef.current?.click()}
         onExportSvg={handleExportSvg}
         onToggleRightDock={() => setRightDockCollapsed((v) => !v)}
@@ -995,9 +1108,14 @@ export function App() {
         snapOpen={snapMenuOpen}
         onToggleSnapMenu={() => setSnapMenuOpen((o) => !o)}
         onCloseSnapMenu={() => setSnapMenuOpen(false)}
-        onNewTab={() => beeworksApi.createTab({}).then(applySnap)}
-        onOpenBw={() => bwFileInputRef.current?.click()}
-        onSaveBw={() => void handleSaveBw()}
+        onNewTab={() =>
+          beeworksApi.createTab({}).then((ws) => {
+            applySnap(ws);
+            setShowWelcome(false);
+          })
+        }
+        onOpenBw={() => void handleOpenBw()}
+        onSaveBw={() => void handleSaveBw(false)}
         onImportClick={() => fileInputRef.current?.click()}
         onExportSvg={handleExportSvg}
         onUndo={handleUndo}
@@ -1148,12 +1266,69 @@ export function App() {
           <DocumentTabs
             tabs={snap.tabs}
             activeTabId={snap.active_tab_id}
-            onSelectTab={(id) => beeworksApi.switchTab(id).then(applySnap)}
-            onCloseTab={(id) => beeworksApi.closeTab(id).then(applySnap)}
-            onNewTab={() => beeworksApi.createTab({}).then(applySnap)}
+            showWelcome={showWelcome}
+            onOpenWelcome={() => {
+              refreshRecentFiles();
+              setShowWelcome(true);
+            }}
+            onSelectTab={(id) =>
+              beeworksApi.switchTab(id).then((ws) => {
+                applySnap(ws);
+                setShowWelcome(false);
+              })
+            }
+            onCloseTab={(id) => void handleCloseTabSafe(id)}
+            onNewTab={() =>
+              beeworksApi.createTab({}).then((ws) => {
+                applySnap(ws);
+                setShowWelcome(false);
+              })
+            }
           />
 
-          <VectorCanvas
+          {showWelcome ? (
+            <WelcomeView
+              recentFiles={recentFiles}
+              tabs={snap.tabs}
+              activeTabId={snap.active_tab_id}
+              onNewDocument={(bedW, bedH, name) =>
+                beeworksApi
+                  .createTab({ bed_width_mm: bedW, bed_height_mm: bedH, name })
+                  .then((ws) => {
+                    applySnap(ws);
+                    setShowWelcome(false);
+                    setFitTrigger((n) => n + 1);
+                  })
+              }
+              onOpenProject={() => void handleOpenBw()}
+              onOpenRecent={(path) => void handleOpenRecentPath(path)}
+              onTogglePinRecent={(path) => {
+                beeworksApi.togglePinRecentFile(path).then(setRecentFiles).catch((e) => notify(String(e), true));
+              }}
+              onRemoveRecent={(path) => {
+                beeworksApi.removeRecentFile(path).then(setRecentFiles).catch((e) => notify(String(e), true));
+              }}
+              onCreateTemplate={(templateId, bedW, bedH) =>
+                beeworksApi
+                  .createTemplateDocument(templateId, bedW, bedH)
+                  .then((ws) => {
+                    applySnap(ws);
+                    setShowWelcome(false);
+                    setFitTrigger((n) => n + 1);
+                    notify(`Modelo "${ws.doc_name}" criado.`);
+                  })
+                  .catch((e) => notify(String(e), true))
+              }
+              onSelectOpenTab={(id) =>
+                beeworksApi.switchTab(id).then((ws) => {
+                  applySnap(ws);
+                  setShowWelcome(false);
+                })
+              }
+              onContinueEditing={() => setShowWelcome(false)}
+            />
+          ) : (
+            <VectorCanvas
             bedWidthMm={snap.bed_width_mm}
             bedHeightMm={snap.bed_height_mm}
             layers={snap.layers}
@@ -1456,6 +1631,7 @@ export function App() {
               if (act === "delete") handleDelete();
             }}
           />
+          )}
         </section>
 
         <RightDock

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { open as dialogOpen, save as dialogSave, confirm as dialogConfirm } from "@tauri-apps/plugin-dialog";
 import {
   buildSampleSketchWeb,
   evalSketchExprWeb,
@@ -34,6 +35,7 @@ import type {
   Layer,
   LayerParams,
   LoadedProjectDto,
+  RecentFileEntry,
   MachineBackupDto,
   MachineConnectReq,
   MachineStatusDto,
@@ -3125,6 +3127,88 @@ export const beeworksApi = {
     isTauriRuntime()
       ? invoke("load_project_bw", { req: { bytes_base64, filename: filename ?? null } })
       : Promise.resolve(fallback.loadProjectBw(bytes_base64, filename)),
+
+  saveProjectBwToPath: (req: {
+    path: string;
+    guides: GuideLine[];
+    unit_mode: string;
+    grid_step_mm: number;
+    nudge_mm: number;
+    cam_config: Record<string, unknown> | null;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("save_project_bw_to_path", { req })
+      : Promise.resolve({ ...fallback.getWorkspace(), doc_file_path: req.path, doc_dirty: false }),
+
+  loadProjectBwFromPath: (path: string): Promise<LoadedProjectDto> =>
+    isTauriRuntime()
+      ? invoke("load_project_bw_from_path", { req: { path } })
+      : Promise.reject(new Error("Abertura direta por caminho requer runtime desktop Tauri")),
+
+  listRecentFiles: (): Promise<RecentFileEntry[]> =>
+    isTauriRuntime()
+      ? invoke("list_recent_files")
+      : Promise.resolve([]),
+
+  togglePinRecentFile: (path: string): Promise<RecentFileEntry[]> =>
+    isTauriRuntime()
+      ? invoke("toggle_pin_recent_file", { path })
+      : Promise.resolve([]),
+
+  removeRecentFile: (path: string): Promise<RecentFileEntry[]> =>
+    isTauriRuntime()
+      ? invoke("remove_recent_file", { path })
+      : Promise.resolve([]),
+
+  createTemplateDocument: (
+    template_id: string,
+    bed_width_mm?: number,
+    bed_height_mm?: number
+  ): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("create_template_document", {
+          req: { template_id, bed_width_mm: bed_width_mm ?? null, bed_height_mm: bed_height_mm ?? null },
+        })
+      : Promise.resolve(fallback.createTab(`Modelo ${template_id}`, bed_width_mm, bed_height_mm)),
+
+  isDesktopNative: (): boolean => isTauriRuntime(),
+
+  pickOpenFileDialog: async (options: {
+    title: string;
+    filters: Array<{ name: string; extensions: string[] }>;
+  }): Promise<string | null> => {
+    if (!isTauriRuntime()) return null;
+    const selected = await dialogOpen({
+      title: options.title,
+      multiple: false,
+      directory: false,
+      filters: options.filters,
+    });
+    if (typeof selected === "string" && selected.trim()) return selected;
+    return null;
+  },
+
+  pickSaveFileDialog: async (options: {
+    title: string;
+    defaultPath?: string;
+    filters: Array<{ name: string; extensions: string[] }>;
+  }): Promise<string | null> => {
+    if (!isTauriRuntime()) return null;
+    const selected = await dialogSave({
+      title: options.title,
+      defaultPath: options.defaultPath,
+      filters: options.filters,
+    });
+    if (typeof selected === "string" && selected.trim()) return selected;
+    return null;
+  },
+
+  confirmDialog: async (message: string, title = "BeeWorks"): Promise<boolean> => {
+    if (!isTauriRuntime()) {
+      return window.confirm(message);
+    }
+    return dialogConfirm(message, { title, kind: "warning" });
+  },
 
   distributeSelection: (
     ids: number[],

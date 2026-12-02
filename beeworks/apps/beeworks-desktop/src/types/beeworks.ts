@@ -287,6 +287,20 @@ export interface WorkspaceSnapshot {
   global_vars?: SketchVariable[];
   rasters?: RenderRasterDto[];
   job_origin?: Point2 | null;
+  doc_file_path?: string | null;
+  doc_dirty?: boolean;
+}
+
+export interface RecentFileEntry {
+  path: string;
+  name: string;
+  last_opened_epoch: number;
+  file_size_bytes: number;
+  bed_width_mm: number;
+  bed_height_mm: number;
+  entity_count: number;
+  thumbnail_svg: string;
+  pinned: boolean;
 }
 
 export type JobOriginMode =

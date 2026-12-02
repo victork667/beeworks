@@ -7,6 +7,7 @@ use std::sync::Mutex;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(AppState::new_demo()))
         .invoke_handler(tauri::generate_handler![
             commands::get_workspace,
@@ -83,6 +84,12 @@ pub fn run() {
             commands::apply_quick_constraint,
             commands::save_project_bw,
             commands::load_project_bw,
+            commands::save_project_bw_to_path,
+            commands::load_project_bw_from_path,
+            commands::list_recent_files,
+            commands::toggle_pin_recent_file,
+            commands::remove_recent_file,
+            commands::create_template_document,
             commands::distribute_selection,
             commands::auto_boundary_selection,
             commands::array_rect_selection,

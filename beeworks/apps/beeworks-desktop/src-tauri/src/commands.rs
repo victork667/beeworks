@@ -3,14 +3,15 @@ use crate::state::{
     AddRectReq, AddStarPolygonReq, AddVectorTextReq, AlignReq, AppState, ArrayCircularReq,
     ArrayRectReq, AssignLayerReq, BooleanReq, CalPulseReq, CalRotaryReq, CamRunReq,
     CommitNodeEditReq, CompiledSummaryDto, CornerRadii4Req, CornerRadiusReq, CreateTabReq,
-    DeleteInternalDocReq, DiffBackupReq, DistributeReq, DuplicateReq, EntityFlagsReq,
-    EntityNodesDto, ExportDocReq, ExportedFileDto, FilletCornersReq, GuardedMachineActionReq,
-    HardwareProbeDto, HardwareProbeReq, ImportBytesReq, ImportPathReq, InternalDocDto,
-    LoadProjectBwReq, LoadedProjectDto, MachineBackupDto, MachineConnectReq, MachineStatusDto,
-    MirrorReq, MoveCanvasDimReq, MoveLayerReq, MoveNodesBatchReq, NodeTopologyReq,
-    OffsetCopiesReq, OffsetReq, PasteReq, PulseCalibrationDto, QuickConstraintReq, RegisterDiffDto,
-    RenameEntityReq, RotaryCalibrationDto, SafeWriteRegisterReq, SaveProjectBwReq, SerialPortDto,
-    SetBedSizeReq, SetBoundsReq, SketchCircleReq, SketchDimEditReq, SketchLineReq,
+    CreateTemplateReq, DeleteInternalDocReq, DiffBackupReq, DistributeReq, DuplicateReq,
+    EntityFlagsReq, EntityNodesDto, ExportDocReq, ExportedFileDto, FilletCornersReq,
+    GuardedMachineActionReq, HardwareProbeDto, HardwareProbeReq, ImportBytesReq, ImportPathReq,
+    InternalDocDto, LoadProjectBwReq, LoadProjectPathReq, LoadedProjectDto, MachineBackupDto,
+    MachineConnectReq, MachineStatusDto, MirrorReq, MoveCanvasDimReq, MoveLayerReq,
+    MoveNodesBatchReq, NodeTopologyReq, OffsetCopiesReq, OffsetReq, PasteReq,
+    PulseCalibrationDto, QuickConstraintReq, RecentFileEntry, RegisterDiffDto, RenameEntityReq,
+    RotaryCalibrationDto, SafeWriteRegisterReq, SaveProjectBwReq, SaveProjectPathReq,
+    SerialPortDto, SetBedSizeReq, SetBoundsReq, SketchCircleReq, SketchDimEditReq, SketchLineReq,
     SketchVariableReq, SmartDimReq, ToggleLayerOutputReq, TransformReq, UpdateLayerReq,
     UpdateRasterPipelineReq, UpsertCanvasDimReq, WorkspaceSnapshot,
 };
@@ -647,6 +648,59 @@ pub fn load_project_bw(
 ) -> Result<LoadedProjectDto, String> {
     let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
     guard.load_project_bw(req)
+}
+
+#[tauri::command]
+pub fn save_project_bw_to_path(
+    state: State<'_, Mutex<AppState>>,
+    req: SaveProjectPathReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.save_project_bw_to_path(req)
+}
+
+#[tauri::command]
+pub fn load_project_bw_from_path(
+    state: State<'_, Mutex<AppState>>,
+    req: LoadProjectPathReq,
+) -> Result<LoadedProjectDto, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.load_project_bw_from_path(req)
+}
+
+#[tauri::command]
+pub fn list_recent_files(
+    state: State<'_, Mutex<AppState>>,
+) -> Result<Vec<RecentFileEntry>, String> {
+    let guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.list_recent_files())
+}
+
+#[tauri::command]
+pub fn toggle_pin_recent_file(
+    state: State<'_, Mutex<AppState>>,
+    path: String,
+) -> Result<Vec<RecentFileEntry>, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.toggle_pin_recent_file(&path)
+}
+
+#[tauri::command]
+pub fn remove_recent_file(
+    state: State<'_, Mutex<AppState>>,
+    path: String,
+) -> Result<Vec<RecentFileEntry>, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.remove_recent_file(&path)
+}
+
+#[tauri::command]
+pub fn create_template_document(
+    state: State<'_, Mutex<AppState>>,
+    req: CreateTemplateReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.create_template_document(req)
 }
 
 #[tauri::command]

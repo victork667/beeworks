@@ -34,7 +34,7 @@ use bw_protocol::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -236,6 +236,10 @@ pub struct WorkspaceSnapshot {
     pub rasters: Vec<RenderRasterDto>,
     #[serde(default)]
     pub job_origin: Option<Point2>,
+    #[serde(default)]
+    pub doc_file_path: Option<String>,
+    #[serde(default)]
+    pub doc_dirty: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -942,9 +946,45 @@ pub struct SaveProjectBwReq {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveProjectPathReq {
+    pub path: String,
+    pub guides: Vec<GuideLineDto>,
+    pub unit_mode: String,
+    pub grid_step_mm: f64,
+    pub nudge_mm: f64,
+    pub cam_config: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadProjectBwReq {
     pub bytes_base64: String,
     pub filename: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoadProjectPathReq {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentFileEntry {
+    pub path: String,
+    pub name: String,
+    pub last_opened_epoch: u64,
+    pub file_size_bytes: u64,
+    pub bed_width_mm: f64,
+    pub bed_height_mm: f64,
+    pub entity_count: usize,
+    pub thumbnail_svg: String,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateTemplateReq {
+    pub template_id: String,
+    pub bed_width_mm: Option<f64>,
+    pub bed_height_mm: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -960,6 +1000,7 @@ pub struct LoadedProjectDto {
 pub struct DocumentTab {
     pub id: u64,
     pub doc: Document,
+    pub file_path: Option<String>,
     pub history: CommandHistory,
     pub cam_plan: Option<CamPlan>,
     pub dirty: bool,
@@ -985,6 +1026,7 @@ pub struct AppState {
     pub machine_docs: Vec<InternalDocDto>,
     pub simulated_regs: BTreeMap<u16, u32>,
     pub simulate_mode: bool,
+    pub recent_store_path: PathBuf,
 }
 
 impl Default for AppState {
@@ -1415,6 +1457,105 @@ fn apply_canvas_dim_to_doc(
     Ok(measure_canvas_dim(doc, dim).unwrap_or(target_val))
 }
 
+fn default_recent_store_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("com.beeworks.lasercam").join("recent_files.json")
+}
+
+fn generate_thumbnail_svg(doc: &Document) -> String {
+    use std::fmt::Write as _;
+    let bw = doc.bed_width_mm.max(10.0);
+    let bh = doc.bed_height_mm.max(10.0);
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+
+    for e in &doc.entities {
+        if !e.visible {
+            continue;
+        }
+        if let Some(bb) = e.path.bbox(0.8) {
+            min_x = min_x.min(bb.min_x);
+            min_y = min_y.min(bb.min_y);
+            max_x = max_x.max(bb.max_x);
+            max_y = max_y.max(bb.max_y);
+        }
+    }
+    if !min_x.is_finite() {
+        min_x = 0.0;
+        min_y = 0.0;
+        max_x = bw;
+        max_y = bh;
+    }
+    let span_x = (max_x - min_x).max(10.0);
+    let span_y = (max_y - min_y).max(10.0);
+    let pad_x = span_x * 0.14;
+    let pad_y = span_y * 0.14;
+    let vx = min_x - pad_x;
+    let vy = min_y - pad_y;
+    let vw = span_x + pad_x * 2.0;
+    let vh = span_y + pad_y * 2.0;
+    let stroke_w = (vw.max(vh) * 0.012).max(0.35);
+
+    let mut out = String::with_capacity(1024);
+    let _ = write!(
+        out,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{vx:.2} {vy:.2} {vw:.2} {vh:.2}\" preserveAspectRatio=\"xMidYMid meet\">"
+    );
+    let _ = write!(
+        out,
+        "<rect x=\"{vx:.2}\" y=\"{vy:.2}\" width=\"{vw:.2}\" height=\"{vh:.2}\" fill=\"#0D0E10\"/>"
+    );
+    let _ = write!(
+        out,
+        "<rect x=\"0\" y=\"0\" width=\"{bw:.2}\" height=\"{bh:.2}\" fill=\"none\" stroke=\"#2A2E37\" stroke-width=\"{:.2}\" stroke-dasharray=\"{:.2} {:.2}\"/>",
+        stroke_w * 0.8,
+        stroke_w * 3.0,
+        stroke_w * 2.0
+    );
+
+    for e in doc.entities.iter().filter(|e| e.visible).take(120) {
+        let color = doc
+            .layers
+            .iter()
+            .find(|l| l.id == e.layer_id)
+            .map(|l| l.color_hex.as_str())
+            .unwrap_or("#F5B800");
+        let polylines = e.path.flatten(0.8);
+        for (pts, closed) in polylines {
+            if pts.len() < 2 {
+                continue;
+            }
+            let mut d = String::new();
+            for (idx, pt) in pts.iter().enumerate() {
+                if idx == 0 {
+                    let _ = write!(d, "M{:.2} {:.2}", pt.x, pt.y);
+                } else {
+                    let _ = write!(d, " L{:.2} {:.2}", pt.x, pt.y);
+                }
+            }
+            if closed {
+                d.push('Z');
+            }
+            let dash = if e.is_construction {
+                " stroke-dasharray=\"2 2\""
+            } else {
+                ""
+            };
+            let _ = write!(
+                out,
+                "<path d=\"{d}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"{stroke_w:.2}\" stroke-linejoin=\"round\"{dash}/>"
+            );
+        }
+    }
+    out.push_str("</svg>");
+    out
+}
+
 impl AppState {
     /// Initializes BeeWorks desktop state with a sample nested tab (`1300x900 mm`).
     pub fn new_demo() -> Self {
@@ -1422,6 +1563,7 @@ impl AppState {
         let tab = DocumentTab {
             id: 1,
             doc,
+            file_path: None,
             history: CommandHistory::default(),
             cam_plan: None,
             dirty: false,
@@ -1451,6 +1593,7 @@ impl AppState {
             machine_docs: Vec::new(),
             simulated_regs: BTreeMap::new(),
             simulate_mode: false,
+            recent_store_path: default_recent_store_path(),
         }
     }
 
@@ -1677,6 +1820,8 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             global_vars: active.global_vars.clone(),
             rasters,
             job_origin,
+            doc_file_path: active.file_path.clone(),
+            doc_dirty: active.dirty,
         }
     }
 
@@ -1693,6 +1838,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         self.tabs.push(DocumentTab {
             id,
             doc: empty_doc,
+            file_path: None,
             history: CommandHistory::default(),
             cam_plan: None,
             dirty: false,
@@ -1721,9 +1867,12 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         if self.tabs.len() == 1 {
             let new_id = self.next_tab_id;
             self.next_tab_id += 1;
+            let mut doc = Document::new(format!("Sem Título-{new_id}"), 1300.0, 900.0);
+            doc.prune_empty_layers();
             self.tabs[0] = DocumentTab {
                 id: new_id,
-                doc: Document::new(format!("Sem Título-{new_id}"), 1300.0, 900.0),
+                doc,
+                file_path: None,
                 history: CommandHistory::default(),
                 cam_plan: None,
                 dirty: false,
@@ -1748,6 +1897,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         self.checkpoint_active();
         let tab = self.active_tab_mut();
         tab.doc = Document::new(name, bed_w, bed_h);
+        tab.file_path = None;
         tab.cam_plan = None;
         tab.sketch = None;
         tab.sketch_report = None;
@@ -3550,22 +3700,156 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         Ok(self.snapshot())
     }
 
-    pub fn save_project_bw(&mut self, req: SaveProjectBwReq) -> Result<ExportedFileDto, String> {
-        let tab = self.active_tab_mut();
+    fn build_bw_project_bytes(
+        tab: &DocumentTab,
+        guides: Vec<GuideLineDto>,
+        unit_mode: String,
+        grid_step_mm: f64,
+        nudge_mm: f64,
+        cam_config: Option<serde_json::Value>,
+    ) -> Result<Vec<u8>, String> {
         let proj = BeeWorksProjectFile {
             format: "beeworks-project".to_string(),
             version: 1,
             doc: tab.doc.clone(),
             dimensions: tab.dimensions.clone(),
             variables: tab.global_vars.clone(),
-            guides: req.guides,
-            unit_mode: req.unit_mode,
-            grid_step_mm: req.grid_step_mm,
-            nudge_mm: req.nudge_mm,
-            cam_config: req.cam_config,
+            guides,
+            unit_mode,
+            grid_step_mm,
+            nudge_mm,
+            cam_config,
         };
-        let bytes = serde_json::to_vec_pretty(&proj)
-            .map_err(|e| format!("Falha ao serializar projeto .bw: {e}"))?;
+        serde_json::to_vec_pretty(&proj)
+            .map_err(|e| format!("Falha ao serializar projeto .bw: {e}"))
+    }
+
+    fn open_bw_project_bytes(
+        &mut self,
+        bytes: &[u8],
+        filename: Option<&str>,
+        file_path: Option<String>,
+    ) -> Result<LoadedProjectDto, String> {
+        let mut proj: BeeWorksProjectFile = serde_json::from_slice(bytes)
+            .map_err(|e| format!("Arquivo .bw inválido: {e}"))?;
+        if proj.format != "beeworks-project" || proj.version != 1 {
+            return Err(format!(
+                "Formato/versão .bw não suportado ({} v{})",
+                proj.format, proj.version
+            ));
+        }
+        if proj.doc.name.trim().is_empty() {
+            if let Some(fname) = filename {
+                let stem = Path::new(fname)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Projeto");
+                proj.doc.name = stem.to_string();
+            }
+        }
+        proj.doc.prune_empty_layers();
+        let next_dim_id = proj
+            .dimensions
+            .iter()
+            .map(|d| d.id)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let vars = if proj.variables.is_empty() {
+            default_global_vars()
+        } else {
+            proj.variables
+        };
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(DocumentTab {
+            id,
+            doc: proj.doc,
+            file_path: file_path.clone(),
+            history: CommandHistory::default(),
+            cam_plan: None,
+            dirty: false,
+            sketch: None,
+            sketch_report: None,
+            dimensions: proj.dimensions,
+            next_dim_id,
+            global_vars: vars,
+        });
+        self.active_tab_id = id;
+        if let Some(path) = file_path {
+            let byte_len = bytes.len() as u64;
+            let tab_ref = self.active_tab();
+            let entry = RecentFileEntry {
+                path,
+                name: tab_ref.doc.name.clone(),
+                last_opened_epoch: Self::now_unix_secs(),
+                file_size_bytes: byte_len,
+                bed_width_mm: tab_ref.doc.bed_width_mm,
+                bed_height_mm: tab_ref.doc.bed_height_mm,
+                entity_count: tab_ref.doc.entities.len(),
+                thumbnail_svg: generate_thumbnail_svg(&tab_ref.doc),
+                pinned: false,
+            };
+            self.upsert_recent_entry(entry);
+        }
+        Ok(LoadedProjectDto {
+            snapshot: self.snapshot(),
+            guides: proj.guides,
+            unit_mode: proj.unit_mode,
+            grid_step_mm: proj.grid_step_mm,
+            nudge_mm: proj.nudge_mm,
+            cam_config: proj.cam_config,
+        })
+    }
+
+    fn read_recent_files_raw(&self) -> Vec<RecentFileEntry> {
+        let Ok(bytes) = std::fs::read(&self.recent_store_path) else {
+            return Vec::new();
+        };
+        serde_json::from_slice::<Vec<RecentFileEntry>>(&bytes).unwrap_or_default()
+    }
+
+    fn write_recent_files_raw(&self, list: &[RecentFileEntry]) -> Result<(), String> {
+        if let Some(parent) = self.recent_store_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Falha ao criar pasta de recentes: {e}"))?;
+        }
+        let bytes = serde_json::to_vec_pretty(list)
+            .map_err(|e| format!("Falha ao serializar recentes: {e}"))?;
+        std::fs::write(&self.recent_store_path, bytes)
+            .map_err(|e| format!("Falha ao gravar recentes: {e}"))
+    }
+
+    fn upsert_recent_entry(&self, mut entry: RecentFileEntry) {
+        let mut list = self.read_recent_files_raw();
+        let norm_new = entry.path.to_ascii_lowercase();
+        if let Some(existing) = list
+            .iter()
+            .find(|r| r.path.to_ascii_lowercase() == norm_new)
+        {
+            entry.pinned = existing.pinned;
+        }
+        list.retain(|r| r.path.to_ascii_lowercase() != norm_new);
+        list.push(entry);
+        list.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.last_opened_epoch.cmp(&a.last_opened_epoch))
+        });
+        list.truncate(24);
+        let _ = self.write_recent_files_raw(&list);
+    }
+
+    pub fn save_project_bw(&mut self, req: SaveProjectBwReq) -> Result<ExportedFileDto, String> {
+        let tab = self.active_tab_mut();
+        let bytes = Self::build_bw_project_bytes(
+            tab,
+            req.guides,
+            req.unit_mode,
+            req.grid_step_mm,
+            req.nudge_mm,
+            req.cam_config,
+        )?;
         let base_name: String = tab
             .doc
             .name
@@ -3599,62 +3883,267 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         })
     }
 
+    pub fn save_project_bw_to_path(
+        &mut self,
+        req: SaveProjectPathReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let raw_path = req.path.trim();
+        if raw_path.is_empty() {
+            return Err("Caminho de destino inválido".to_string());
+        }
+        let target_path = if raw_path.to_ascii_lowercase().ends_with(".bw") {
+            PathBuf::from(raw_path)
+        } else {
+            PathBuf::from(format!("{raw_path}.bw"))
+        };
+        if let Some(parent) = target_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Falha ao preparar pasta de destino: {e}"))?;
+            }
+        }
+        let stem_name = target_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string());
+
+        let (bytes, doc_name, bed_w, bed_h, entity_count, thumb) = {
+            let tab = self.active_tab_mut();
+            if let Some(ref title) = stem_name {
+                tab.doc.name = title.clone();
+            }
+            let bytes = Self::build_bw_project_bytes(
+                tab,
+                req.guides,
+                req.unit_mode,
+                req.grid_step_mm,
+                req.nudge_mm,
+                req.cam_config,
+            )?;
+            let thumb = generate_thumbnail_svg(&tab.doc);
+            (
+                bytes,
+                tab.doc.name.clone(),
+                tab.doc.bed_width_mm,
+                tab.doc.bed_height_mm,
+                tab.doc.entities.len(),
+                thumb,
+            )
+        };
+
+        let tmp_path = target_path.with_extension("bw.tmp");
+        std::fs::write(&tmp_path, &bytes)
+            .map_err(|e| format!("Falha ao gravar arquivo temporário: {e}"))?;
+        if let Err(_rename_err) = std::fs::rename(&tmp_path, &target_path) {
+            std::fs::write(&target_path, &bytes)
+                .map_err(|e| format!("Falha ao gravar projeto .bw: {e}"))?;
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+
+        let canonical_str = target_path.to_string_lossy().to_string();
+        {
+            let tab = self.active_tab_mut();
+            tab.file_path = Some(canonical_str.clone());
+            tab.dirty = false;
+        }
+        self.upsert_recent_entry(RecentFileEntry {
+            path: canonical_str,
+            name: doc_name,
+            last_opened_epoch: Self::now_unix_secs(),
+            file_size_bytes: bytes.len() as u64,
+            bed_width_mm: bed_w,
+            bed_height_mm: bed_h,
+            entity_count,
+            thumbnail_svg: thumb,
+            pinned: false,
+        });
+        Ok(self.snapshot())
+    }
+
     pub fn load_project_bw(&mut self, req: LoadProjectBwReq) -> Result<LoadedProjectDto, String> {
         let bytes = BASE64_STANDARD
             .decode(req.bytes_base64.trim())
             .map_err(|e| format!("Base64 inválido do projeto .bw: {e}"))?;
-        let mut proj: BeeWorksProjectFile = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("Arquivo .bw inválido: {e}"))?;
-        if proj.format != "beeworks-project" || proj.version != 1 {
-            return Err(format!(
-                "Formato/versão .bw não suportado ({} v{})",
-                proj.format, proj.version
-            ));
+        self.open_bw_project_bytes(&bytes, req.filename.as_deref(), None)
+    }
+
+    pub fn load_project_bw_from_path(
+        &mut self,
+        req: LoadProjectPathReq,
+    ) -> Result<LoadedProjectDto, String> {
+        let path_str = req.path.trim().to_string();
+        if path_str.is_empty() {
+            return Err("Caminho do projeto vazio".to_string());
         }
-        if proj.doc.name.trim().is_empty() {
-            if let Some(ref fname) = req.filename {
-                let stem = Path::new(fname)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Projeto");
-                proj.doc.name = stem.to_string();
+        let bytes = std::fs::read(&path_str)
+            .map_err(|e| format!("Falha ao ler arquivo '{}': {e}", path_str))?;
+        let fname = Path::new(&path_str)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string());
+        self.open_bw_project_bytes(&bytes, fname.as_deref(), Some(path_str))
+    }
+
+    pub fn list_recent_files(&self) -> Vec<RecentFileEntry> {
+        let mut list = self.read_recent_files_raw();
+        list.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.last_opened_epoch.cmp(&a.last_opened_epoch))
+        });
+        list
+    }
+
+    pub fn toggle_pin_recent_file(&mut self, path: &str) -> Result<Vec<RecentFileEntry>, String> {
+        let target = path.trim().to_ascii_lowercase();
+        let mut list = self.read_recent_files_raw();
+        let mut found = false;
+        for item in &mut list {
+            if item.path.to_ascii_lowercase() == target {
+                item.pinned = !item.pinned;
+                found = true;
             }
         }
-        let next_dim_id = proj
-            .dimensions
-            .iter()
-            .map(|d| d.id)
-            .max()
-            .unwrap_or(0)
-            + 1;
-        let vars = if proj.variables.is_empty() {
-            default_global_vars()
-        } else {
-            proj.variables
+        if !found {
+            return Err("Arquivo recente não encontrado na lista".to_string());
+        }
+        list.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.last_opened_epoch.cmp(&a.last_opened_epoch))
+        });
+        self.write_recent_files_raw(&list)?;
+        Ok(list)
+    }
+
+    pub fn remove_recent_file(&mut self, path: &str) -> Result<Vec<RecentFileEntry>, String> {
+        let target = path.trim().to_ascii_lowercase();
+        let mut list = self.read_recent_files_raw();
+        list.retain(|r| r.path.to_ascii_lowercase() != target);
+        self.write_recent_files_raw(&list)?;
+        Ok(list)
+    }
+
+    pub fn create_template_document(
+        &mut self,
+        req: CreateTemplateReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let bed_w = req.bed_width_mm.unwrap_or(1300.0).max(50.0);
+        let bed_h = req.bed_height_mm.unwrap_or(900.0).max(50.0);
+        let tpl = req.template_id.trim();
+
+        let (title, mut doc) = match tpl {
+            "box_finger" => {
+                let mut d = Document::new("Modelo Caixa Encaixe 100x70", bed_w, bed_h);
+                let cut = d.ensure_layer_for_pen(0);
+                let mark = d.ensure_layer_for_pen(1);
+                if let Ok(base) = Path2D::rectangle(120.0, 120.0, 100.0, 70.0, 2.0) {
+                    d.add_entity(cut, base, Some("Base 100x70".into()));
+                }
+                if let Ok(side_a) = Path2D::rectangle(235.0, 120.0, 100.0, 45.0, 2.0) {
+                    d.add_entity(cut, side_a, Some("Lateral Frontal".into()));
+                }
+                if let Ok(side_b) = Path2D::rectangle(235.0, 180.0, 70.0, 45.0, 2.0) {
+                    d.add_entity(cut, side_b, Some("Lateral Esquerda".into()));
+                }
+                if let Ok(lbl) = vectorize_text("MDF 3MM", "Sans", 7.0, Point2::new(136.0, 152.0), 100.0) {
+                    d.add_entity(mark, lbl, Some("Etiqueta MDF".into()));
+                }
+                ("Modelo Caixa Encaixe 100x70".to_string(), d)
+            }
+            "keychain" => {
+                let mut d = Document::new("Modelo Chaveiro Tag 55x35", bed_w, bed_h);
+                let cut = d.ensure_layer_for_pen(0);
+                let engrave = d.ensure_layer_for_pen(1);
+                if let Ok(tag) = Path2D::rectangle(120.0, 120.0, 55.0, 35.0, 8.0) {
+                    let id = d.add_entity(cut, tag, Some("Corpo Chaveiro".into()));
+                    d.set_entity_corner_radii(id, Some([8.0, 8.0, 8.0, 8.0]));
+                }
+                if let Ok(hole) = Path2D::ellipse(130.0, 137.5, 2.6, 2.6) {
+                    d.add_entity(cut, hole, Some("Furo Argola".into()));
+                }
+                if let Ok(txt) = vectorize_text("BEEWORKS", "Sans", 6.5, Point2::new(136.0, 141.0), 105.0) {
+                    d.add_entity(engrave, txt, Some("Gravação Nome".into()));
+                }
+                ("Modelo Chaveiro Tag 55x35".to_string(), d)
+            }
+            "power_matrix" => {
+                let mut d = Document::new("Matriz Teste Potência x Vel", bed_w, bed_h);
+                let frame = d.ensure_layer_for_pen(0);
+                let mut idx = 0u8;
+                for row in 0..4 {
+                    for col in 0..5 {
+                        let pen = (idx % 6) + 1;
+                        let lyr = d.ensure_layer_for_pen(pen);
+                        if let Some(layer) = d.layers.iter_mut().find(|l| l.id == lyr) {
+                            layer.params.speed_mms = 20.0 + (col as f64) * 35.0;
+                            layer.params.laser1_work_power_pct = 20.0 + (row as f32) * 20.0;
+                            layer.params.laser1_corner_power_pct =
+                                layer.params.laser1_work_power_pct * 0.8;
+                        }
+                        let x = 120.0 + (col as f64) * 22.0;
+                        let y = 120.0 + (row as f64) * 22.0;
+                        if let Ok(cell) = Path2D::rectangle(x, y, 16.0, 16.0, 1.0) {
+                            d.add_entity(
+                                lyr,
+                                cell,
+                                Some(format!("Teste R{}C{}", row + 1, col + 1)),
+                            );
+                        }
+                        idx = idx.wrapping_add(1);
+                    }
+                }
+                if let Ok(outer) = Path2D::rectangle(112.0, 112.0, 120.0, 98.0, 4.0) {
+                    d.add_entity(frame, outer, Some("Moldura Teste".into()));
+                }
+                ("Matriz Teste Potência x Vel".to_string(), d)
+            }
+            "tech_plate" => {
+                let mut d = Document::new("Placa Técnica 200x120", bed_w, bed_h);
+                let cut = d.ensure_layer_for_pen(0);
+                let engrave = d.ensure_layer_for_pen(1);
+                if let Ok(plate) = Path2D::rectangle(120.0, 120.0, 200.0, 120.0, 6.0) {
+                    let id = d.add_entity(cut, plate, Some("Chapa Principal".into()));
+                    d.set_entity_corner_radii(id, Some([6.0, 6.0, 6.0, 6.0]));
+                }
+                for (hx, hy, lbl) in [
+                    (132.0, 132.0, "Furo Sup Esq"),
+                    (308.0, 132.0, "Furo Sup Dir"),
+                    (132.0, 228.0, "Furo Inf Esq"),
+                    (308.0, 228.0, "Furo Inf Dir"),
+                ] {
+                    if let Ok(h) = Path2D::ellipse(hx, hy, 2.5, 2.5) {
+                        d.add_entity(cut, h, Some(lbl.into()));
+                    }
+                }
+                if let Ok(txt) = vectorize_text("SERIE 001", "Sans", 10.0, Point2::new(160.0, 185.0), 110.0) {
+                    d.add_entity(engrave, txt, Some("Identificação".into()));
+                }
+                ("Placa Técnica 200x120".to_string(), d)
+            }
+            other => return Err(format!("Modelo '{other}' desconhecido")),
         };
+
+        doc.name = title;
+        doc.prune_empty_layers();
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         self.tabs.push(DocumentTab {
             id,
-            doc: proj.doc,
+            doc,
+            file_path: None,
             history: CommandHistory::default(),
             cam_plan: None,
             dirty: false,
             sketch: None,
             sketch_report: None,
-            dimensions: proj.dimensions,
-            next_dim_id,
-            global_vars: vars,
+            dimensions: Vec::new(),
+            next_dim_id: 1,
+            global_vars: default_global_vars(),
         });
         self.active_tab_id = id;
-        Ok(LoadedProjectDto {
-            snapshot: self.snapshot(),
-            guides: proj.guides,
-            unit_mode: proj.unit_mode,
-            grid_step_mm: proj.grid_step_mm,
-            nudge_mm: proj.nudge_mm,
-            cam_config: proj.cam_config,
-        })
+        Ok(self.snapshot())
     }
 
     pub fn update_raster_pipeline(
@@ -5470,6 +5959,67 @@ mod tests {
             })
             .unwrap();
         assert_eq!(pulsed.state, MachineLifecycleState::ArmedConfirmed);
+    }
+
+    #[test]
+    fn desktop_state_entrega7b_save_load_path_and_recent_files() {
+        let mut state = AppState::new_demo();
+        let tmp_dir = std::env::temp_dir().join("bw_test_entrega7b");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        state.recent_store_path = tmp_dir.join("recents.json");
+        let target = tmp_dir.join("suporte_motor.bw");
+
+        let saved_snap = state
+            .save_project_bw_to_path(SaveProjectPathReq {
+                path: target.to_string_lossy().to_string(),
+                guides: Vec::new(),
+                unit_mode: "mm".into(),
+                grid_step_mm: 10.0,
+                nudge_mm: 1.0,
+                cam_config: None,
+            })
+            .unwrap();
+        assert_eq!(saved_snap.doc_name, "suporte_motor");
+        assert!(!saved_snap.doc_dirty);
+        assert_eq!(
+            saved_snap.doc_file_path.as_deref(),
+            Some(target.to_string_lossy().as_ref())
+        );
+        assert!(target.exists());
+
+        let recents = state.list_recent_files();
+        assert_eq!(recents.len(), 1);
+        assert!(recents[0].thumbnail_svg.contains("<svg"));
+        assert!(!recents[0].pinned);
+
+        let pinned = state
+            .toggle_pin_recent_file(&target.to_string_lossy())
+            .unwrap();
+        assert!(pinned[0].pinned);
+
+        let loaded = state
+            .load_project_bw_from_path(LoadProjectPathReq {
+                path: target.to_string_lossy().to_string(),
+            })
+            .unwrap();
+        assert_eq!(loaded.snapshot.doc_name, "suporte_motor");
+
+        let tpl = state
+            .create_template_document(CreateTemplateReq {
+                template_id: "keychain".into(),
+                bed_width_mm: Some(600.0),
+                bed_height_mm: Some(400.0),
+            })
+            .unwrap();
+        assert_eq!(tpl.bed_width_mm, 600.0);
+        assert!(tpl.entities.len() >= 2);
+
+        let after_remove = state
+            .remove_recent_file(&target.to_string_lossy())
+            .unwrap();
+        assert!(after_remove.is_empty());
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
 
