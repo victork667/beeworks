@@ -447,4 +447,49 @@ mod tests {
             .iter()
             .all(|s| s.layer_id == l1));
     }
+
+    #[test]
+    fn construction_geometry_is_excluded_from_cam_toolpath() {
+        let mut doc = Document::new("sketch_construction", 600.0, 400.0);
+        let cut_layer = doc.ensure_layer_for_pen(0);
+        let engrave_layer = doc.ensure_layer_for_pen(1);
+        if let Some(l) = doc.layers.iter_mut().find(|l| l.id == engrave_layer) {
+            l.params.work_mode = WorkMode::Engrave;
+        }
+
+        // Open construction line on Engrave layer must NEVER trigger OpenContourInEngrave or enter CAM toolpath.
+        let constr_id = doc.add_entity(
+            engrave_layer,
+            Path2D::line(Point2::new(50.0, 100.0), Point2::new(250.0, 100.0)),
+            Some("Eixo Simetria".into()),
+        );
+        if let Some(e) = doc.entity_mut(constr_id) {
+            e.is_construction = true;
+        }
+        let real_id = doc.add_entity(
+            cut_layer,
+            rect_path(20.0, 20.0, 120.0, 80.0),
+            Some("Peca".into()),
+        );
+
+        let plan = build_cam_plan(
+            &doc,
+            &CheckConfig::default(),
+            &OptimizeConfig::default(),
+            120.0,
+            45.0,
+        );
+        assert_eq!(plan.blocking_error_count, 0);
+        assert!(plan.issues.iter().all(|i| i.entity_id != constr_id));
+        assert!(plan
+            .toolpath
+            .segments
+            .iter()
+            .all(|s| s.entity_id != Some(constr_id)));
+        assert!(plan
+            .toolpath
+            .segments
+            .iter()
+            .any(|s| s.entity_id == Some(real_id)));
+    }
 }

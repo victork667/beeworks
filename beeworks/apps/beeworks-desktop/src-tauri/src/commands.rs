@@ -3,10 +3,11 @@ use crate::state::{
     AddRectReq, AddStarPolygonReq, AddVectorTextReq, AlignReq, AppState, AssignLayerReq,
     BooleanReq, CalPulseReq, CalRotaryReq, CamRunReq, CommitNodeEditReq, CompiledSummaryDto,
     CornerRadii4Req, CornerRadiusReq, CreateTabReq, DuplicateReq, EntityFlagsReq, EntityNodesDto,
-    HardwareProbeDto, HardwareProbeReq, ImportBytesReq, ImportPathReq, MirrorReq, MoveLayerReq,
-    NodeTopologyReq, OffsetReq, PasteReq, PulseCalibrationDto, RotaryCalibrationDto, SerialPortDto,
-    SetBedSizeReq, SetBoundsReq, ToggleLayerOutputReq, TransformReq, UpdateLayerReq,
-    WorkspaceSnapshot,
+    ExportDocReq, ExportedFileDto, FilletCornersReq, HardwareProbeDto, HardwareProbeReq,
+    ImportBytesReq, ImportPathReq, MirrorReq, MoveLayerReq, MoveNodesBatchReq, NodeTopologyReq,
+    OffsetReq, PasteReq, PulseCalibrationDto, RotaryCalibrationDto, SerialPortDto, SetBedSizeReq,
+    SetBoundsReq, SketchCircleReq, SketchDimEditReq, SketchLineReq, SketchVariableReq, SmartDimReq,
+    ToggleLayerOutputReq, TransformReq, UpdateLayerReq, WorkspaceSnapshot,
 };
 use std::sync::Mutex;
 use tauri::State;
@@ -449,4 +450,124 @@ pub fn convert_to_curves(
 ) -> Result<WorkspaceSnapshot, String> {
     let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
     Ok(guard.convert_to_curves(&ids))
+}
+
+#[tauri::command]
+pub fn move_nodes_batch(
+    state: State<'_, Mutex<AppState>>,
+    req: MoveNodesBatchReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.move_nodes_batch(req)
+}
+
+#[tauri::command]
+pub fn fillet_entity_corners(
+    state: State<'_, Mutex<AppState>>,
+    req: FilletCornersReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.fillet_entity_corners(req)
+}
+
+#[tauri::command]
+pub fn export_document(
+    state: State<'_, Mutex<AppState>>,
+    req: ExportDocReq,
+) -> Result<ExportedFileDto, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.export_document(req)
+}
+
+#[tauri::command]
+pub fn toggle_construction(
+    state: State<'_, Mutex<AppState>>,
+    ids: Vec<u64>,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.toggle_construction(&ids))
+}
+
+#[tauri::command]
+pub fn create_or_open_sketch(
+    state: State<'_, Mutex<AppState>>,
+    preset_plate: bool,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.create_or_open_sketch(preset_plate))
+}
+
+#[tauri::command]
+pub fn close_sketch(state: State<'_, Mutex<AppState>>) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.close_sketch())
+}
+
+#[tauri::command]
+pub fn add_sketch_line(
+    state: State<'_, Mutex<AppState>>,
+    req: SketchLineReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.add_sketch_line(req))
+}
+
+#[tauri::command]
+pub fn add_sketch_circle(
+    state: State<'_, Mutex<AppState>>,
+    req: SketchCircleReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.add_sketch_circle(req))
+}
+
+#[tauri::command]
+pub fn add_sketch_constraint(
+    state: State<'_, Mutex<AppState>>,
+    constraint: bw_cad::SketchConstraint,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_sketch_constraint(constraint)
+}
+
+#[tauri::command]
+pub fn add_smart_dimension(
+    state: State<'_, Mutex<AppState>>,
+    req: SmartDimReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_smart_dimension(req)
+}
+
+#[tauri::command]
+pub fn edit_dimension_expression(
+    state: State<'_, Mutex<AppState>>,
+    req: SketchDimEditReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.edit_dimension_expression(req)
+}
+
+#[tauri::command]
+pub fn upsert_sketch_variable(
+    state: State<'_, Mutex<AppState>>,
+    req: SketchVariableReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.upsert_sketch_variable(req)
+}
+
+#[tauri::command]
+pub fn delete_sketch_variable(
+    state: State<'_, Mutex<AppState>>,
+    name: String,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.delete_sketch_variable(&name))
+}
+
+#[tauri::command]
+pub fn solve_and_sync_sketch(state: State<'_, Mutex<AppState>>) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.solve_and_sync_sketch())
 }

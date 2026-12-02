@@ -507,7 +507,7 @@ pub fn generate_toolpath(doc: &Document, cfg: &OptimizeConfig) -> ToolpathProgra
     let mut items: Vec<ContourWorkItem> = Vec::new();
 
     for entity in &doc.entities {
-        if !entity.visible {
+        if !entity.visible || entity.is_construction {
             continue;
         }
         let Some((layer_order, layer)) = doc
@@ -556,7 +556,7 @@ pub fn generate_toolpath(doc: &Document, cfg: &OptimizeConfig) -> ToolpathProgra
     let visible_ids: Vec<u64> = doc
         .entities
         .iter()
-        .filter(|e| e.visible)
+        .filter(|e| e.visible && !e.is_construction)
         .map(|e| e.id)
         .chain(doc.rasters.iter().map(|r| r.id))
         .collect();

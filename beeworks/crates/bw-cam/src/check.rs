@@ -178,7 +178,7 @@ pub fn check_document(doc: &Document, cfg: &CheckConfig) -> Vec<GeometryIssue> {
     let mut seen_signatures: Vec<ContourSignature> = Vec::new();
 
     for entity in &doc.entities {
-        if !entity.visible {
+        if !entity.visible || entity.is_construction {
             continue;
         }
         let layer = doc.layers.iter().find(|l| l.id == entity.layer_id);
@@ -309,7 +309,7 @@ pub fn auto_fix_minimal_entities(doc: &mut Document, cfg: &CheckConfig) -> usize
     let mut seen_signatures: Vec<ContourSignature> = Vec::new();
 
     for entity in &doc.entities {
-        if !entity.visible {
+        if !entity.visible || entity.is_construction {
             continue;
         }
         let (flat, total_len) = entity_flattened_stats(entity, cfg.flatten_tolerance_mm);

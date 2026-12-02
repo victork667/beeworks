@@ -40,6 +40,9 @@ interface Props {
   onCompilePhSoft: () => void;
   onOpenMachineModal: () => void;
   onShowShortcuts: () => void;
+  onToggleConstruction?: () => void;
+  onOpenSketchModal?: () => void;
+  onSelectDimensionTool?: () => void;
 }
 
 type MenuKey = "file" | "edit" | "view" | "object" | "cam" | "machine" | "help";
@@ -115,7 +118,7 @@ export function MenuBar(props: Props) {
                 </button>
                 <div className="menu-divider" />
                 <button type="button" className="menu-item" onClick={() => act(props.onExportSvg)}>
-                  <span>Exportar SVG (mm)...</span>
+                  <span>Exportar Multi-Formato (SVG/DXF/PLT/PDF/RD)...</span>
                   <span className="menu-kbd">Ctrl+E</span>
                 </button>
               </div>
@@ -229,6 +232,12 @@ export function MenuBar(props: Props) {
                   <span>Converter em Curvas</span>
                   <span className="menu-kbd">Ctrl+Q</span>
                 </button>
+                {props.onToggleConstruction && (
+                  <button type="button" className="menu-item" disabled={props.selectedCount < 1} onClick={() => act(props.onToggleConstruction!)}>
+                    <span>Alternar Geometria de Construção</span>
+                    <span className="menu-kbd">X</span>
+                  </button>
+                )}
                 <div className="menu-divider" />
                 <button type="button" className="menu-item" disabled={props.selectedCount !== 2} onClick={() => act(() => props.onBoolean("weld"))}>
                   <span>Modelagem: Soldar</span>
@@ -255,6 +264,19 @@ export function MenuBar(props: Props) {
                   <span>Otimizar & Simular Trajetória</span>
                   <span className="menu-kbd">S</span>
                 </button>
+                {props.onOpenSketchModal && (
+                  <button type="button" className="menu-item" onClick={() => act(props.onOpenSketchModal!)}>
+                    <span>Esboço Paramétrico & Variáveis...</span>
+                    <span className="menu-kbd" />
+                  </button>
+                )}
+                {props.onSelectDimensionTool && (
+                  <button type="button" className="menu-item" onClick={() => act(props.onSelectDimensionTool!)}>
+                    <span>Ferramenta Cota Inteligente</span>
+                    <span className="menu-kbd">D</span>
+                  </button>
+                )}
+                <div className="menu-divider" />
                 <button type="button" className="menu-item" onClick={() => act(props.onAutoFix)}>
                   <span>Verificar & Corrigir Defeitos</span>
                   <span className="menu-kbd" />

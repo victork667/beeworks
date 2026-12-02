@@ -61,6 +61,20 @@ pub fn run() {
             commands::add_vector_text,
             commands::apply_corner_radii_4,
             commands::convert_to_curves,
+            commands::move_nodes_batch,
+            commands::fillet_entity_corners,
+            commands::export_document,
+            commands::toggle_construction,
+            commands::create_or_open_sketch,
+            commands::close_sketch,
+            commands::add_sketch_line,
+            commands::add_sketch_circle,
+            commands::add_sketch_constraint,
+            commands::add_smart_dimension,
+            commands::edit_dimension_expression,
+            commands::upsert_sketch_variable,
+            commands::delete_sketch_variable,
+            commands::solve_and_sync_sketch,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BeeWorks desktop application");

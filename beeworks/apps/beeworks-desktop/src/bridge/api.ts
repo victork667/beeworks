@@ -1,4 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
+import {
+  buildSampleSketchWeb,
+  evalSketchExprWeb,
+  exportDocumentWeb,
+  filletSubPathCorners,
+  parseVectorBytesWeb,
+  sketchToEntitiesWeb,
+  solveSketchWeb,
+} from "./webVectorIO";
 import type {
   AlignOp,
   Anchor9,
@@ -7,8 +16,11 @@ import type {
   CamPlan,
   CamRunReq,
   CompiledSummaryDto,
+  DistanceAxis,
   EllipseMode,
   EntityNodesDto,
+  ExportedFileDto,
+  ExportFormat,
   HardwareProbeDto,
   Layer,
   LayerParams,
@@ -20,6 +32,8 @@ import type {
   RenderSubpathDto,
   RotaryCalibrationDto,
   SerialPortDto,
+  SketchConstraint,
+  SketchSolveReport,
   SubPath,
   ToolpathSegment,
   WorkspaceSnapshot,
@@ -495,9 +509,20 @@ class LocalFallbackStore {
     const layer = this.ensureLayer(pen);
     const tab = this.active();
     const id = tab.nextEntityId++;
-    const renderSubpaths = initialSubpaths
-      ? initialSubpaths.map(sampleSubPath)
-      : [{ points: pts, closed }];
+    const subpathsToStore: SubPath[] = initialSubpaths
+      ? this.clone(initialSubpaths)
+      : [
+          {
+            closed,
+            nodes: pts.map((p) => ({
+              pos: { ...p },
+              handle_in: null,
+              handle_out: null,
+              node_type: "Cusp" as NodeType,
+            })),
+          },
+        ];
+    const renderSubpaths = subpathsToStore.map(sampleSubPath);
     const bbox = computeBBox(renderSubpaths.flatMap((s) => s.points));
     tab.snap.entities.push({
       id,
@@ -509,12 +534,11 @@ class LocalFallbackStore {
       color_hex: layer.color_hex,
       bbox,
       subpaths: renderSubpaths,
-      bezier_subpaths: initialSubpaths ? this.clone(initialSubpaths) : undefined,
+      bezier_subpaths: this.clone(subpathsToStore),
       corner_radii: cornerRadii,
+      is_construction: false,
     });
-    if (initialSubpaths) {
-      tab.bezierPaths[id] = this.clone(initialSubpaths);
-    }
+    tab.bezierPaths[id] = subpathsToStore;
     return this.buildSnapshot();
   }
 
@@ -960,21 +984,316 @@ class LocalFallbackStore {
     if (targets.length === 0) return this.buildSnapshot();
     this.checkpoint();
     for (const ent of targets) {
-      const bb = ent.bbox!;
-      const w = Math.max(0.2, bb.max_x - bb.min_x);
-      const h = Math.max(0.2, bb.max_y - bb.min_y);
-      const maxR = Math.max(0, Math.min(w, h) * 0.5 - 1e-4);
-      const clamped = radii.map((r) => Math.max(0, Math.min(maxR, r))) as [
-        number,
-        number,
-        number,
-        number,
-      ];
-      const sp = buildRoundedRectSubPath(bb.min_x, bb.min_y, w, h, clamped);
-      tab.bezierPaths[ent.id] = [sp];
-      ent.corner_radii = clamped;
-      this.syncEntityFromBezier(ent, [sp]);
+      if (ent.corner_radii != null) {
+        const bb = ent.bbox!;
+        const w = Math.max(0.2, bb.max_x - bb.min_x);
+        const h = Math.max(0.2, bb.max_y - bb.min_y);
+        const maxR = Math.max(0, Math.min(w, h) * 0.5 - 1e-4);
+        const clamped = radii.map((r) => Math.max(0, Math.min(maxR, r))) as [
+          number,
+          number,
+          number,
+          number,
+        ];
+        const sp = buildRoundedRectSubPath(bb.min_x, bb.min_y, w, h, clamped);
+        tab.bezierPaths[ent.id] = [sp];
+        ent.corner_radii = clamped;
+        this.syncEntityFromBezier(ent, [sp]);
+      } else {
+        const sps = filletSubPathCorners(this.ensureBezier(ent), radii[0]);
+        tab.bezierPaths[ent.id] = sps;
+        ent.corner_radii = null;
+        this.syncEntityFromBezier(ent, sps);
+      }
     }
+    return this.buildSnapshot();
+  }
+
+  moveNodesBatch(entityId: number, nodes: Array<[number, number]>, dx: number, dy: number): WorkspaceSnapshot {
+    const tab = this.active();
+    const ent = tab.snap.entities.find((e) => e.id === entityId);
+    if (!ent || nodes.length === 0) return this.buildSnapshot();
+    this.checkpoint();
+    const sps = this.ensureBezier(ent);
+    for (const [spIdx, nodeIdx] of nodes) {
+      const n = sps[spIdx]?.nodes[nodeIdx];
+      if (!n) continue;
+      n.pos = { x: n.pos.x + dx, y: n.pos.y + dy };
+      if (n.handle_in) n.handle_in = { x: n.handle_in.x + dx, y: n.handle_in.y + dy };
+      if (n.handle_out) n.handle_out = { x: n.handle_out.x + dx, y: n.handle_out.y + dy };
+    }
+    ent.corner_radii = null;
+    this.syncEntityFromBezier(ent, sps);
+    return this.buildSnapshot();
+  }
+
+  filletEntityCorners(entityId: number, radiusMm: number, nodes?: Array<[number, number]>): WorkspaceSnapshot {
+    const tab = this.active();
+    const ent = tab.snap.entities.find((e) => e.id === entityId);
+    if (!ent) return this.buildSnapshot();
+    this.checkpoint();
+    const sps = filletSubPathCorners(this.ensureBezier(ent), radiusMm, nodes);
+    tab.bezierPaths[ent.id] = sps;
+    ent.corner_radii = null;
+    this.syncEntityFromBezier(ent, sps);
+    return this.buildSnapshot();
+  }
+
+  importBytesWeb(filename: string, base64: string, centerOnBed: boolean): WorkspaceSnapshot {
+    const tab = this.active();
+    const shapes = parseVectorBytesWeb(
+      filename,
+      base64,
+      tab.snap.bed_width_mm,
+      tab.snap.bed_height_mm,
+      centerOnBed
+    );
+    this.checkpoint();
+    tab.snap.entities = [];
+    tab.bezierPaths = {};
+    tab.snap.cam_plan = null;
+    tab.snap.sketch = null;
+    tab.snap.sketch_report = null;
+    for (const sh of shapes) {
+      const layer = this.ensureLayer(sh.penIndex);
+      const id = tab.nextEntityId++;
+      const renderSubpaths = sh.subpaths.map(sampleSubPath);
+      const bbox = computeBBox(renderSubpaths.flatMap((s) => s.points));
+      tab.bezierPaths[id] = this.clone(sh.subpaths);
+      tab.snap.entities.push({
+        id,
+        layer_id: layer.id,
+        group_id: null,
+        name: sh.name,
+        visible: true,
+        locked: false,
+        color_hex: layer.color_hex,
+        bbox,
+        subpaths: renderSubpaths,
+        bezier_subpaths: this.clone(sh.subpaths),
+        corner_radii: null,
+        is_construction: false,
+      });
+    }
+    return this.buildSnapshot();
+  }
+
+  exportDocument(format: ExportFormat, onlyOutputLayers: boolean): ExportedFileDto {
+    const tab = this.active();
+    return exportDocumentWeb(
+      tab.snap.doc_name,
+      tab.snap.bed_width_mm,
+      tab.snap.bed_height_mm,
+      tab.snap.layers,
+      tab.snap.entities,
+      format,
+      onlyOutputLayers
+    );
+  }
+
+  toggleConstruction(ids: number[]): WorkspaceSnapshot {
+    if (ids.length === 0) return this.buildSnapshot();
+    this.checkpoint();
+    const set = new Set(ids);
+    for (const ent of this.active().snap.entities) {
+      if (set.has(ent.id)) ent.is_construction = !ent.is_construction;
+    }
+    return this.buildSnapshot();
+  }
+
+  private syncSketchWeb() {
+    const tab = this.active();
+    const sk = tab.snap.sketch;
+    if (!sk) {
+      tab.snap.sketch_report = null;
+      return;
+    }
+    const report: SketchSolveReport = solveSketchWeb(sk);
+    tab.snap.sketch_report = report;
+    const synced = sketchToEntitiesWeb(sk);
+    tab.snap.entities = tab.snap.entities.filter(
+      (e) => !(e.name?.startsWith("Esboço ") || e.name?.startsWith("Construção "))
+    );
+    const layer0 = this.ensureLayer(0);
+    for (const sh of synced) {
+      const id = tab.nextEntityId++;
+      const renderSubpaths = sh.subpaths.map(sampleSubPath);
+      const bbox = computeBBox(renderSubpaths.flatMap((s) => s.points));
+      tab.bezierPaths[id] = this.clone(sh.subpaths);
+      tab.snap.entities.push({
+        id,
+        layer_id: layer0.id,
+        group_id: null,
+        name: sh.name,
+        visible: true,
+        locked: false,
+        color_hex: layer0.color_hex,
+        bbox,
+        subpaths: renderSubpaths,
+        bezier_subpaths: this.clone(sh.subpaths),
+        corner_radii: null,
+        is_construction: sh.construction,
+      });
+    }
+  }
+
+  createOrOpenSketch(presetPlate: boolean): WorkspaceSnapshot {
+    this.checkpoint();
+    const tab = this.active();
+    if (!tab.snap.sketch || presetPlate) {
+      tab.snap.sketch = presetPlate
+        ? buildSampleSketchWeb(tab.snap.bed_width_mm * 0.5, tab.snap.bed_height_mm * 0.5)
+        : {
+            id: 1,
+            name: "Esboço 01",
+            points: [],
+            entities: [],
+            variables: [],
+            constraints: [],
+            next_id: 1,
+          };
+    }
+    this.syncSketchWeb();
+    return this.buildSnapshot();
+  }
+
+  closeSketch(): WorkspaceSnapshot {
+    this.checkpoint();
+    const tab = this.active();
+    tab.snap.sketch = null;
+    tab.snap.sketch_report = null;
+    return this.buildSnapshot();
+  }
+
+  addSketchLine(req: { x1: number; y1: number; x2: number; y2: number; construction: boolean; auto_h: boolean; auto_v: boolean }): WorkspaceSnapshot {
+    this.checkpoint();
+    const tab = this.active();
+    if (!tab.snap.sketch) this.createOrOpenSketch(false);
+    const sk = tab.snap.sketch!;
+    const findOrAdd = (x: number, y: number) => {
+      const ex = sk.points.find((p) => Math.hypot(p.x - x, p.y - y) <= 0.5);
+      if (ex) return ex.id;
+      const pid = sk.next_id++;
+      sk.points.push({ id: pid, x, y, fixed: false });
+      return pid;
+    };
+    const p1 = findOrAdd(req.x1, req.y1);
+    const p2 = findOrAdd(req.x2, req.y2);
+    const lid = sk.next_id++;
+    sk.entities.push({ kind: "line", id: lid, p1, p2, construction: req.construction });
+    if (req.auto_h) sk.constraints.push({ type: "horizontal", line_id: lid });
+    else if (req.auto_v) sk.constraints.push({ type: "vertical", line_id: lid });
+    this.syncSketchWeb();
+    return this.buildSnapshot();
+  }
+
+  addSketchCircle(req: { cx: number; cy: number; radius: number; construction: boolean }): WorkspaceSnapshot {
+    this.checkpoint();
+    const tab = this.active();
+    if (!tab.snap.sketch) this.createOrOpenSketch(false);
+    const sk = tab.snap.sketch!;
+    const ex = sk.points.find((p) => Math.hypot(p.x - req.cx, p.y - req.cy) <= 0.5);
+    const cid = ex ? ex.id : sk.next_id++;
+    if (!ex) sk.points.push({ id: cid, x: req.cx, y: req.cy, fixed: false });
+    sk.entities.push({
+      kind: "circle",
+      id: sk.next_id++,
+      center: cid,
+      radius: Math.max(0.5, req.radius),
+      construction: req.construction,
+    });
+    this.syncSketchWeb();
+    return this.buildSnapshot();
+  }
+
+  addSketchConstraint(constraint: SketchConstraint): WorkspaceSnapshot {
+    const tab = this.active();
+    if (!tab.snap.sketch) return this.buildSnapshot();
+    this.checkpoint();
+    tab.snap.sketch.constraints.push(constraint);
+    this.syncSketchWeb();
+    return this.buildSnapshot();
+  }
+
+  addSmartDimension(req: { axis: DistanceAxis; p1?: number; p2?: number; circle_id?: number; is_diameter?: boolean; target_expr: string }): WorkspaceSnapshot {
+    const tab = this.active();
+    const sk = tab.snap.sketch;
+    if (!sk) throw new Error("Abra ou crie um Esboço Paramétrico primeiro.");
+    const val = evalSketchExprWeb(req.target_expr, sk.variables);
+    this.checkpoint();
+    const id = sk.next_id++;
+    if (req.circle_id !== undefined) {
+      sk.constraints.push({
+        type: "radius_or_diameter",
+        id,
+        circle_id: req.circle_id,
+        is_diameter: req.is_diameter ?? true,
+        target_expr: req.target_expr,
+        value_mm: Math.max(0.1, val),
+        reference_only: false,
+      });
+    } else if (req.p1 !== undefined && req.p2 !== undefined) {
+      sk.constraints.push({
+        type: "distance_x_y",
+        id,
+        p1: req.p1,
+        p2: req.p2,
+        axis: req.axis,
+        target_expr: req.target_expr,
+        value_mm: Math.abs(val),
+        reference_only: false,
+      });
+    }
+    this.syncSketchWeb();
+    return this.buildSnapshot();
+  }
+
+  editDimensionExpression(dimId: number, targetExpr: string, referenceOnly?: boolean): WorkspaceSnapshot {
+    const tab = this.active();
+    const sk = tab.snap.sketch;
+    if (!sk) return this.buildSnapshot();
+    const val = evalSketchExprWeb(targetExpr, sk.variables);
+    this.checkpoint();
+    for (const c of sk.constraints) {
+      if ((c.type === "distance_x_y" || c.type === "radius_or_diameter" || c.type === "angle") && c.id === dimId) {
+        c.target_expr = targetExpr;
+        if (c.type === "distance_x_y") c.value_mm = Math.abs(val);
+        else if (c.type === "radius_or_diameter") c.value_mm = Math.max(0.1, val);
+        else c.value_deg = val;
+        if (referenceOnly !== undefined) c.reference_only = referenceOnly;
+      }
+    }
+    this.syncSketchWeb();
+    return this.buildSnapshot();
+  }
+
+  upsertSketchVariable(name: string, valueMm: number, description?: string | null): WorkspaceSnapshot {
+    this.checkpoint();
+    const tab = this.active();
+    if (!tab.snap.sketch) this.createOrOpenSketch(false);
+    const sk = tab.snap.sketch!;
+    const existing = sk.variables.find((v) => v.name === name);
+    if (existing) {
+      existing.value_mm = valueMm;
+      if (description !== undefined) existing.description = description;
+    } else {
+      sk.variables.push({ name, value_mm: valueMm, description: description ?? null });
+    }
+    this.syncSketchWeb();
+    return this.buildSnapshot();
+  }
+
+  deleteSketchVariable(name: string): WorkspaceSnapshot {
+    const tab = this.active();
+    if (!tab.snap.sketch) return this.buildSnapshot();
+    this.checkpoint();
+    tab.snap.sketch.variables = tab.snap.sketch.variables.filter((v) => v.name !== name);
+    this.syncSketchWeb();
+    return this.buildSnapshot();
+  }
+
+  solveAndSyncSketch(): WorkspaceSnapshot {
+    this.syncSketchWeb();
     return this.buildSnapshot();
   }
 
@@ -1001,7 +1320,7 @@ class LocalFallbackStore {
     let totalRapid = 0;
     let jumps = 0;
     for (const ent of tab.snap.entities) {
-      if (!ent.visible) continue;
+      if (!ent.visible || ent.is_construction) continue;
       const layer = tab.snap.layers.find((l) => l.id === ent.layer_id);
       if (!layer || !layer.params.is_output) continue;
       for (const sp of ent.subpaths) {
@@ -1044,7 +1363,7 @@ class LocalFallbackStore {
       }
     }
     const visiblePts = tab.snap.entities
-      .filter((e) => e.visible)
+      .filter((e) => e.visible && !e.is_construction)
       .flatMap((e) => e.subpaths.flatMap((s) => s.points));
     const work_bbox = computeBBox(visiblePts);
     const timeS = totalCut / 25 + totalRapid / 300;
@@ -1321,15 +1640,26 @@ export const beeworksApi = {
     center_on_bed: boolean;
     merge_tol_mm: number;
     dedup_tol_mm: number;
-  }): Promise<WorkspaceSnapshot> =>
-    isTauriRuntime()
-      ? invoke("import_bytes_doc", { req })
-      : Promise.reject(new Error("Importação multi-formato executa no runtime desktop Tauri.")),
+  }): Promise<WorkspaceSnapshot> => {
+    if (isTauriRuntime()) return invoke("import_bytes_doc", { req });
+    try {
+      return Promise.resolve(
+        fallback.importBytesWeb(req.filename, req.content_base64, req.center_on_bed)
+      );
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  },
 
   exportSvgString: (): Promise<string> =>
     isTauriRuntime()
       ? invoke("export_svg_string")
-      : Promise.resolve(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`),
+      : Promise.resolve(atob(fallback.exportDocument("svg", false).content_base64)),
+
+  exportDocument: (req: { format: ExportFormat; only_output_layers: boolean }): Promise<ExportedFileDto> =>
+    isTauriRuntime()
+      ? invoke("export_document", { req })
+      : Promise.resolve(fallback.exportDocument(req.format, req.only_output_layers)),
 
   runCamPlan: (req: CamRunReq): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
@@ -1525,4 +1855,106 @@ export const beeworksApi = {
     isTauriRuntime()
       ? invoke("convert_to_curves", { ids })
       : Promise.resolve(fallback.convertToCurves(ids)),
+
+  moveNodesBatch: (
+    entity_id: number,
+    nodes: Array<[number, number]>,
+    dx: number,
+    dy: number
+  ): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("move_nodes_batch", { req: { entity_id, nodes, dx, dy } })
+      : Promise.resolve(fallback.moveNodesBatch(entity_id, nodes, dx, dy)),
+
+  filletEntityCorners: (
+    entity_id: number,
+    radius_mm: number,
+    nodes?: Array<[number, number]>
+  ): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("fillet_entity_corners", { req: { entity_id, radius_mm, nodes: nodes ?? null } })
+      : Promise.resolve(fallback.filletEntityCorners(entity_id, radius_mm, nodes)),
+
+  toggleConstruction: (ids: number[]): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("toggle_construction", { ids })
+      : Promise.resolve(fallback.toggleConstruction(ids)),
+
+  createOrOpenSketch: (preset_plate: boolean): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("create_or_open_sketch", { presetPlate: preset_plate })
+      : Promise.resolve(fallback.createOrOpenSketch(preset_plate)),
+
+  closeSketch: (): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime() ? invoke("close_sketch") : Promise.resolve(fallback.closeSketch()),
+
+  addSketchLine: (req: {
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    construction: boolean;
+    auto_h: boolean;
+    auto_v: boolean;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_sketch_line", { req })
+      : Promise.resolve(fallback.addSketchLine(req)),
+
+  addSketchCircle: (req: {
+    cx: number;
+    cy: number;
+    radius: number;
+    construction: boolean;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_sketch_circle", { req })
+      : Promise.resolve(fallback.addSketchCircle(req)),
+
+  addSketchConstraint: (constraint: SketchConstraint): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_sketch_constraint", { constraint })
+      : Promise.resolve(fallback.addSketchConstraint(constraint)),
+
+  addSmartDimension: (req: {
+    axis: DistanceAxis;
+    p1?: number;
+    p2?: number;
+    circle_id?: number;
+    is_diameter?: boolean;
+    target_expr: string;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("add_smart_dimension", { req })
+      : Promise.resolve(fallback.addSmartDimension(req)),
+
+  editDimensionExpression: (req: {
+    dim_id: number;
+    target_expr: string;
+    reference_only?: boolean;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("edit_dimension_expression", { req })
+      : Promise.resolve(
+          fallback.editDimensionExpression(req.dim_id, req.target_expr, req.reference_only)
+        ),
+
+  upsertSketchVariable: (req: {
+    name: string;
+    value_mm: number;
+    description?: string | null;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("upsert_sketch_variable", { req })
+      : Promise.resolve(fallback.upsertSketchVariable(req.name, req.value_mm, req.description)),
+
+  deleteSketchVariable: (name: string): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("delete_sketch_variable", { name })
+      : Promise.resolve(fallback.deleteSketchVariable(name)),
+
+  solveAndSyncSketch: (): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("solve_and_sync_sketch")
+      : Promise.resolve(fallback.solveAndSyncSketch()),
 };

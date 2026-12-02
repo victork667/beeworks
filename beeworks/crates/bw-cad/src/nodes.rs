@@ -539,3 +539,109 @@ pub fn rectangle_with_4_radii(
         subpaths: vec![SubPath { nodes, closed: true }],
     })
 }
+
+/// Moves multiple Bézier nodes `(subpath_idx, node_idx)` together by `(dx, dy)`.
+pub fn move_nodes_batch(
+    path: &mut Path2D,
+    nodes: &[(usize, usize)],
+    dx: f64,
+    dy: f64,
+) -> Result<()> {
+    for &(sp_idx, node_idx) in nodes {
+        move_node(path, sp_idx, node_idx, dx, dy)?;
+    }
+    Ok(())
+}
+
+/// Rounds sharp straight-line corners across any `Path2D` (closed or open) into smooth cubic Bézier arcs.
+/// When `only_nodes` is `Some`, only those `(subpath_idx, node_idx)` corners are rounded.
+pub fn fillet_path_corners(
+    path: &Path2D,
+    radius_mm: f64,
+    only_nodes: Option<&[(usize, usize)]>,
+) -> Path2D {
+    if !radius_mm.is_finite() || radius_mm <= 1e-4 {
+        return path.clone();
+    }
+    let mut out_subpaths = Vec::with_capacity(path.subpaths.len());
+    for (sp_idx, sp) in path.subpaths.iter().enumerate() {
+        let n = sp.nodes.len();
+        if n < 3 {
+            out_subpaths.push(sp.clone());
+            continue;
+        }
+        let mut new_nodes: Vec<BezierNode> = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            let curr = &sp.nodes[i];
+            let eligible_index = sp.closed || (i > 0 && i + 1 < n);
+            let in_filter = match only_nodes {
+                Some(filter) => filter.contains(&(sp_idx, i)),
+                None => true,
+            };
+            if !eligible_index || !in_filter || curr.handle_in.is_some() || curr.handle_out.is_some() {
+                new_nodes.push(*curr);
+                continue;
+            }
+            let prev = &sp.nodes[(i + n - 1) % n];
+            let next = &sp.nodes[(i + 1) % n];
+            if prev.handle_out.is_some() || next.handle_in.is_some() {
+                new_nodes.push(*curr);
+                continue;
+            }
+            let vpx = prev.pos.x - curr.pos.x;
+            let vpy = prev.pos.y - curr.pos.y;
+            let vnx = next.pos.x - curr.pos.x;
+            let vny = next.pos.y - curr.pos.y;
+            let len_p = vpx.hypot(vpy);
+            let len_n = vnx.hypot(vny);
+            if len_p < 1e-5 || len_n < 1e-5 {
+                new_nodes.push(*curr);
+                continue;
+            }
+            let upx = vpx / len_p;
+            let upy = vpy / len_p;
+            let unx = vnx / len_n;
+            let uny = vny / len_n;
+            let dot = (upx * unx + upy * uny).clamp(-1.0, 1.0);
+            let theta = dot.acos();
+            if theta < 0.05 || theta > std::f64::consts::PI - 0.05 {
+                new_nodes.push(*curr);
+                continue;
+            }
+            let tan_half = (theta * 0.5).tan();
+            if tan_half <= 1e-6 {
+                new_nodes.push(*curr);
+                continue;
+            }
+            let d = (radius_mm / tan_half).min(len_p.min(len_n) * 0.45);
+            if d <= 1e-5 {
+                new_nodes.push(*curr);
+                continue;
+            }
+            let r_eff = d * tan_half;
+            let sweep = std::f64::consts::PI - theta;
+            let k = (4.0 / 3.0) * (sweep * 0.25).tan() * r_eff;
+            let t1 = Point2::new(curr.pos.x + upx * d, curr.pos.y + upy * d);
+            let t2 = Point2::new(curr.pos.x + unx * d, curr.pos.y + uny * d);
+            new_nodes.push(BezierNode {
+                pos: t1,
+                handle_in: None,
+                handle_out: Some(Point2::new(t1.x - upx * k, t1.y - upy * k)),
+                node_type: NodeType::Smooth,
+            });
+            new_nodes.push(BezierNode {
+                pos: t2,
+                handle_in: Some(Point2::new(t2.x - unx * k, t2.y - uny * k)),
+                handle_out: None,
+                node_type: NodeType::Smooth,
+            });
+        }
+        out_subpaths.push(SubPath {
+            nodes: new_nodes,
+            closed: sp.closed,
+        });
+    }
+    Path2D {
+        subpaths: out_subpaths,
+    }
+}

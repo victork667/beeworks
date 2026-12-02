@@ -87,6 +87,8 @@ pub struct Entity {
     pub path: Path2D,
     #[serde(default)]
     pub corner_radii: Option<[f64; 4]>,
+    #[serde(default)]
+    pub is_construction: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -183,6 +185,7 @@ impl Document {
             locked: false,
             path,
             corner_radii: None,
+            is_construction: false,
         });
         id
     }
@@ -255,7 +258,7 @@ impl Document {
             let has_open_shapes = self
                 .entities
                 .iter()
-                .filter(|e| e.layer_id == layer.id && e.visible)
+                .filter(|e| e.layer_id == layer.id && e.visible && !e.is_construction)
                 .any(|e| !e.path.is_all_closed());
             if let Err(err) = layer.params.validate(has_open_shapes) {
                 errs.push((layer.id, err));

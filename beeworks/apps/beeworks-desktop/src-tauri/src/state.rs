@@ -1,13 +1,14 @@
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use bw_cad::{
     align_entities, boolean_paths, break_apart_entity, break_subpath_at_node, close_subpath,
-    combine_entities, create_ellipse_mode, create_star_or_polygon, delete_node, group_entities,
-    insert_node_de_casteljau, join_end_nodes, move_node, move_node_handle, offset_path,
-    rectangle_with_4_radii, reverse_subpath, segment_to_curve, segment_to_line, set_node_type,
-    set_segment_handles, set_start_node, simplify_polyline_rdp, swatch_for_pen, transform_entities,
-    ungroup_entities, vectorize_text, AlignOp, BBox2, BooleanOpKind, CommandHistory, Document,
-    EllipseMode, Entity, Layer, NodeType, Path2D, Point2, SubPath, Transform2D,
-    BEEWORKS_DEFAULT_PALETTE,
+    combine_entities, create_ellipse_mode, create_star_or_polygon, delete_node,
+    fillet_path_corners, group_entities, insert_node_de_casteljau, join_end_nodes, move_node,
+    move_node_handle, move_nodes_batch, offset_path, rectangle_with_4_radii, reverse_subpath,
+    segment_to_curve, segment_to_line, set_node_type, set_segment_handles, set_start_node,
+    simplify_polyline_rdp, solve_sketch, swatch_for_pen, transform_entities, ungroup_entities,
+    vectorize_text, AlignOp, BBox2, BooleanOpKind, CommandHistory, DistanceAxis, Document,
+    EllipseMode, Entity, Layer, NodeType, ParametricSketch, Path2D, Point2, SketchConstraint,
+    SketchSolveReport, SubPath, Transform2D, BEEWORKS_DEFAULT_PALETTE,
 };
 use bw_cam::{
     auto_fix_minimal_entities, build_cam_plan, compile_to_phsoft, CamPlan, CheckConfig, LeadType,
@@ -17,13 +18,15 @@ use bw_comm::{
     discover_ftdi_ports, list_all_serial_ports, FtdiSerialTransport, LaserSession, SerialConfig,
     UdpConfig, UdpNetworkTransport, DEFAULT_DEVICE_UDP_PORT, DEFAULT_LOCAL_UDP_PORT,
 };
-use bw_import::{import_bytes, import_file, DxfUnitMode, FileFormat, ImportOptions};
+use bw_import::{
+    export_dxf, export_pdf, export_plt, export_svg, import_bytes, import_file, DxfUnitMode,
+    ExportOptions, FileFormat, ImportOptions,
+};
 use bw_protocol::{
     calc_pulse_unit_um, calc_rotary_pulse_unit_um, calc_rotary_pulses_per_round, FramingMode,
     LayerParams, WireProfile, WorkMode,
 };
 use serde::{Deserialize, Serialize};
-use std::fmt::Write as _;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::Duration;
@@ -56,6 +59,7 @@ pub struct RenderEntityDto {
     pub subpaths: Vec<RenderSubpathDto>,
     pub bezier_subpaths: Vec<SubPath>,
     pub corner_radii: Option<[f64; 4]>,
+    pub is_construction: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +84,8 @@ pub struct WorkspaceSnapshot {
     pub can_redo: bool,
     pub layer_errors: Vec<String>,
     pub cam_plan: Option<CamPlan>,
+    pub sketch: Option<ParametricSketch>,
+    pub sketch_report: Option<SketchSolveReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -531,12 +537,86 @@ pub struct RotaryCalibrationDto {
     pub rotary_pulse_unit_um: Option<f64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveNodesBatchReq {
+    pub entity_id: u64,
+    pub nodes: Vec<(usize, usize)>,
+    pub dx: f64,
+    pub dy: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilletCornersReq {
+    pub entity_id: u64,
+    pub radius_mm: f64,
+    pub nodes: Option<Vec<(usize, usize)>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportDocReq {
+    pub format: String,
+    pub only_output_layers: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedFileDto {
+    pub filename: String,
+    pub mime: String,
+    pub content_base64: String,
+    pub byte_len: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SketchLineReq {
+    pub x1: f64,
+    pub y1: f64,
+    pub x2: f64,
+    pub y2: f64,
+    pub construction: bool,
+    pub auto_h: bool,
+    pub auto_v: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SketchCircleReq {
+    pub cx: f64,
+    pub cy: f64,
+    pub radius: f64,
+    pub construction: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SketchVariableReq {
+    pub name: String,
+    pub value_mm: f64,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SketchDimEditReq {
+    pub dim_id: u64,
+    pub target_expr: String,
+    pub reference_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmartDimReq {
+    pub axis: DistanceAxis,
+    pub p1: Option<u64>,
+    pub p2: Option<u64>,
+    pub circle_id: Option<u64>,
+    pub is_diameter: Option<bool>,
+    pub target_expr: String,
+}
+
 pub struct DocumentTab {
     pub id: u64,
     pub doc: Document,
     pub history: CommandHistory,
     pub cam_plan: Option<CamPlan>,
     pub dirty: bool,
+    pub sketch: Option<ParametricSketch>,
+    pub sketch_report: Option<SketchSolveReport>,
 }
 
 pub struct AppState {
@@ -601,6 +681,8 @@ impl AppState {
             history: CommandHistory::default(),
             cam_plan: None,
             dirty: false,
+            sketch: None,
+            sketch_report: None,
         };
         Self {
             tabs: vec![tab],
@@ -691,6 +773,7 @@ impl AppState {
                     subpaths,
                     bezier_subpaths: e.path.subpaths.clone(),
                     corner_radii: e.corner_radii,
+                    is_construction: e.is_construction,
                 }
             })
             .collect();
@@ -736,6 +819,8 @@ impl AppState {
             can_redo: active.history.can_redo(),
             layer_errors,
             cam_plan: active.cam_plan.clone(),
+            sketch: active.sketch.clone(),
+            sketch_report: active.sketch_report.clone(),
         }
     }
 
@@ -753,6 +838,8 @@ impl AppState {
             history: CommandHistory::default(),
             cam_plan: None,
             dirty: false,
+            sketch: None,
+            sketch_report: None,
         });
         self.active_tab_id = id;
         self.snapshot()
@@ -779,6 +866,8 @@ impl AppState {
                 history: CommandHistory::default(),
                 cam_plan: None,
                 dirty: false,
+                sketch: None,
+                sketch_report: None,
             };
             self.active_tab_id = new_id;
             return Ok(self.snapshot());
@@ -1089,26 +1178,31 @@ impl AppState {
 
     pub fn apply_corner_radius(&mut self, req: CornerRadiusReq) -> Result<WorkspaceSnapshot, String> {
         if req.ids.is_empty() {
-            return Err("Selecione um ou mais retângulos para arredondar".to_string());
+            return Err("Selecione um ou mais objetos para arredondar".to_string());
         }
         if !req.radius_mm.is_finite() || req.radius_mm < 0.0 {
             return Err("Raio de canto deve ser >= 0 mm".to_string());
         }
-        let mut updates: Vec<(u64, Path2D, f64)> = Vec::new();
+        let mut updates: Vec<(u64, Path2D, Option<[f64; 4]>)> = Vec::new();
         {
             let doc = &self.active_tab().doc;
             for &id in &req.ids {
                 let Some(ent) = doc.entity(id) else {
                     continue;
                 };
-                let Some(bb) = ent.path.bbox(0.05) else {
-                    continue;
-                };
-                let max_r = (bb.width().min(bb.height()) * 0.5 - 1e-4).max(0.0);
-                let r = req.radius_mm.min(max_r);
-                let rounded = Path2D::rectangle(bb.min_x, bb.min_y, bb.width(), bb.height(), r)
-                    .map_err(|e| e.to_string())?;
-                updates.push((id, rounded, r));
+                if ent.corner_radii.is_some() {
+                    let Some(bb) = ent.path.bbox(0.01) else {
+                        continue;
+                    };
+                    let max_r = (bb.width().min(bb.height()) * 0.5 - 1e-4).max(0.0);
+                    let r = req.radius_mm.min(max_r);
+                    let rounded = Path2D::rectangle(bb.min_x, bb.min_y, bb.width(), bb.height(), r)
+                        .map_err(|e| e.to_string())?;
+                    updates.push((id, rounded, Some([r, r, r, r])));
+                } else {
+                    let rounded = fillet_path_corners(&ent.path, req.radius_mm, None);
+                    updates.push((id, rounded, None));
+                }
             }
         }
         if updates.is_empty() {
@@ -1116,10 +1210,10 @@ impl AppState {
         }
         self.checkpoint_active();
         let tab = self.active_tab_mut();
-        for (id, path, r) in updates {
+        for (id, path, radii) in updates {
             if let Some(ent) = tab.doc.entity_mut(id) {
                 ent.path = path;
-                ent.corner_radii = Some([r, r, r, r]);
+                ent.corner_radii = radii;
             }
         }
         self.recompute_cam_if_present();
@@ -1370,42 +1464,79 @@ impl AppState {
     }
 
     pub fn export_svg_string(&self) -> Result<String, String> {
+        Ok(export_svg(&self.active_tab().doc, &ExportOptions::default()))
+    }
+
+    pub fn export_document(&mut self, req: ExportDocReq) -> Result<ExportedFileDto, String> {
+        let fmt = req.format.trim().to_ascii_lowercase();
         let doc = &self.active_tab().doc;
-        let mut svg = String::new();
-        let _ = writeln!(
-            svg,
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{:.3}mm" height="{:.3}mm" viewBox="0 0 {:.3} {:.3}">"#,
-            doc.bed_width_mm, doc.bed_height_mm, doc.bed_width_mm, doc.bed_height_mm
-        );
-        for ent in &doc.entities {
-            if !ent.visible {
-                continue;
-            }
-            let stroke = doc
-                .layers
-                .iter()
-                .find(|l| l.id == ent.layer_id)
-                .map(|l| l.color_hex.as_str())
-                .unwrap_or("#F5B800");
-            for (pts, closed) in ent.path.flatten(0.05) {
-                if pts.len() < 2 {
-                    continue;
-                }
-                let mut d = format!("M {:.3} {:.3}", pts[0].x, pts[0].y);
-                for p in &pts[1..] {
-                    let _ = write!(d, " L {:.3} {:.3}", p.x, p.y);
-                }
-                if closed {
-                    d.push_str(" Z");
-                }
-                let _ = writeln!(
-                    svg,
-                    r#"  <path d="{d}" fill="none" stroke="{stroke}" stroke-width="0.2" />"#
+        let opts = ExportOptions {
+            only_output_layers: req.only_output_layers,
+        };
+        let safe_name = doc
+            .name
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect::<String>();
+        let stem = if safe_name.is_empty() {
+            "projeto_beeworks".to_string()
+        } else {
+            safe_name
+        };
+
+        let (bytes, ext, mime): (Vec<u8>, &str, &str) = match fmt.as_str() {
+            "svg" => (
+                export_svg(doc, &opts).into_bytes(),
+                "svg",
+                "image/svg+xml",
+            ),
+            "dxf" => (
+                export_dxf(doc, &opts).into_bytes(),
+                "dxf",
+                "application/dxf",
+            ),
+            "plt" | "hpgl" => (
+                export_plt(doc, &opts).into_bytes(),
+                "plt",
+                "application/vnd.hp-hpgl",
+            ),
+            "pdf" => (
+                export_pdf(doc, &opts).map_err(|e| e.to_string())?,
+                "pdf",
+                "application/pdf",
+            ),
+            "rd" => {
+                let plan = build_cam_plan(
+                    doc,
+                    &self.check_cfg,
+                    &self.opt_cfg,
+                    self.hourly_rate,
+                    self.material_cost_m2,
                 );
+                if plan.blocking_error_count > 0 {
+                    return Err(format!(
+                        "{} erros bloqueantes impedem gerar .rd",
+                        plan.blocking_error_count
+                    ));
+                }
+                let compiled = compile_to_phsoft(
+                    &plan.toolpath,
+                    &doc.layers,
+                    WireProfile::PhSoft34,
+                    FramingMode::RawStream,
+                )
+                .map_err(|e| e.to_string())?;
+                (compiled.raw_bytes, "rd", "application/octet-stream")
             }
-        }
-        svg.push_str("</svg>\n");
-        Ok(svg)
+            other => return Err(format!("Formato de exportação não suportado: {other}")),
+        };
+
+        Ok(ExportedFileDto {
+            filename: format!("{stem}.{ext}"),
+            mime: mime.to_string(),
+            byte_len: bytes.len(),
+            content_base64: BASE64_STANDARD.encode(&bytes),
+        })
     }
 
     pub fn run_cam_plan(&mut self, req: CamRunReq) -> WorkspaceSnapshot {
@@ -1874,6 +2005,340 @@ impl AppState {
                 }
             }
         }
+        self.snapshot()
+    }
+
+    pub fn move_nodes_batch(&mut self, req: MoveNodesBatchReq) -> Result<WorkspaceSnapshot, String> {
+        if req.nodes.is_empty() {
+            return Ok(self.snapshot());
+        }
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        let ent = tab
+            .doc
+            .entity_mut(req.entity_id)
+            .ok_or_else(|| "Entidade não encontrada".to_string())?;
+        move_nodes_batch(&mut ent.path, &req.nodes, req.dx, req.dy).map_err(|e| e.to_string())?;
+        ent.corner_radii = None;
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn fillet_entity_corners(
+        &mut self,
+        req: FilletCornersReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        if !req.radius_mm.is_finite() || req.radius_mm < 0.0 {
+            return Err("Raio de canto deve ser >= 0 mm".to_string());
+        }
+        self.checkpoint_active();
+        {
+            let tab = self.active_tab_mut();
+            let ent = tab
+                .doc
+                .entity_mut(req.entity_id)
+                .ok_or_else(|| "Entidade não encontrada".to_string())?;
+            let filter_slice = req.nodes.as_deref();
+            ent.path = fillet_path_corners(&ent.path, req.radius_mm, filter_slice);
+            ent.corner_radii = None;
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn toggle_construction(&mut self, ids: &[u64]) -> WorkspaceSnapshot {
+        if ids.is_empty() {
+            return self.snapshot();
+        }
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        for &id in ids {
+            if let Some(ent) = tab.doc.entity_mut(id) {
+                ent.is_construction = !ent.is_construction;
+            }
+        }
+        self.recompute_cam_if_present();
+        self.snapshot()
+    }
+
+    fn sync_active_sketch_internal(&mut self) {
+        let tab = self.active_tab_mut();
+        let Some(sk) = &mut tab.sketch else {
+            tab.sketch_report = None;
+            return;
+        };
+        let report = solve_sketch(sk);
+        let paths = sk.to_document_paths();
+        tab.sketch_report = Some(report);
+
+        // Replace previously synchronized sketch entities in document.
+        tab.doc.entities.retain(|e| {
+            !e.name
+                .as_deref()
+                .is_some_and(|n| n.starts_with("Esboço ") || n.starts_with("Construção "))
+        });
+        let layer0 = tab.doc.ensure_layer_for_pen(0);
+        for (path, is_constr, label) in paths {
+            let eid = tab.doc.add_entity(layer0, path, Some(label));
+            if let Some(e) = tab.doc.entity_mut(eid) {
+                e.is_construction = is_constr;
+            }
+        }
+    }
+
+    pub fn create_or_open_sketch(&mut self, preset_plate: bool) -> WorkspaceSnapshot {
+        self.checkpoint_active();
+        {
+            let tab = self.active_tab_mut();
+            if tab.sketch.is_none() || preset_plate {
+                let cx = tab.doc.bed_width_mm * 0.5;
+                let cy = tab.doc.bed_height_mm * 0.5;
+                tab.sketch = Some(if preset_plate {
+                    ParametricSketch::sample_parametric_plate(cx, cy)
+                } else {
+                    ParametricSketch::new(1, "Esboço 01")
+                });
+            }
+        }
+        self.sync_active_sketch_internal();
+        self.recompute_cam_if_present();
+        self.snapshot()
+    }
+
+    pub fn close_sketch(&mut self) -> WorkspaceSnapshot {
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        tab.sketch = None;
+        tab.sketch_report = None;
+        self.snapshot()
+    }
+
+    pub fn add_sketch_line(&mut self, req: SketchLineReq) -> WorkspaceSnapshot {
+        self.checkpoint_active();
+        {
+            let tab = self.active_tab_mut();
+            if tab.sketch.is_none() {
+                tab.sketch = Some(ParametricSketch::new(1, "Esboço 01"));
+            }
+            if let Some(sk) = &mut tab.sketch {
+                let find_or_add = |sk: &mut ParametricSketch, x: f64, y: f64| -> u64 {
+                    if let Some(existing) = sk
+                        .points
+                        .iter()
+                        .find(|p| (p.x - x).hypot(p.y - y) <= 0.5)
+                        .map(|p| p.id)
+                    {
+                        existing
+                    } else {
+                        sk.add_point(x, y, false)
+                    }
+                };
+                let p1 = find_or_add(sk, req.x1, req.y1);
+                let p2 = find_or_add(sk, req.x2, req.y2);
+                let lid = sk.add_line(p1, p2, req.construction);
+                if req.auto_h {
+                    sk.constraints.push(SketchConstraint::Horizontal { line_id: lid });
+                } else if req.auto_v {
+                    sk.constraints.push(SketchConstraint::Vertical { line_id: lid });
+                }
+            }
+        }
+        self.sync_active_sketch_internal();
+        self.recompute_cam_if_present();
+        self.snapshot()
+    }
+
+    pub fn add_sketch_circle(&mut self, req: SketchCircleReq) -> WorkspaceSnapshot {
+        self.checkpoint_active();
+        {
+            let tab = self.active_tab_mut();
+            if tab.sketch.is_none() {
+                tab.sketch = Some(ParametricSketch::new(1, "Esboço 01"));
+            }
+            if let Some(sk) = &mut tab.sketch {
+                let cid = if let Some(existing) = sk
+                    .points
+                    .iter()
+                    .find(|p| (p.x - req.cx).hypot(p.y - req.cy) <= 0.5)
+                    .map(|p| p.id)
+                {
+                    existing
+                } else {
+                    sk.add_point(req.cx, req.cy, false)
+                };
+                sk.add_circle(cid, req.radius.max(0.5), req.construction);
+            }
+        }
+        self.sync_active_sketch_internal();
+        self.recompute_cam_if_present();
+        self.snapshot()
+    }
+
+    pub fn add_sketch_constraint(
+        &mut self,
+        constraint: SketchConstraint,
+    ) -> Result<WorkspaceSnapshot, String> {
+        self.checkpoint_active();
+        {
+            let tab = self.active_tab_mut();
+            let sk = tab
+                .sketch
+                .as_mut()
+                .ok_or_else(|| "Nenhum esboço paramétrico ativo".to_string())?;
+            sk.constraints.push(constraint);
+        }
+        self.sync_active_sketch_internal();
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn add_smart_dimension(&mut self, req: SmartDimReq) -> Result<WorkspaceSnapshot, String> {
+        self.checkpoint_active();
+        {
+            let tab = self.active_tab_mut();
+            let sk = tab
+                .sketch
+                .as_mut()
+                .ok_or_else(|| "Abra ou crie um Esboço Paramétrico primeiro".to_string())?;
+            let id = sk.alloc_id();
+            if let Some(circle_id) = req.circle_id {
+                let val = bw_cad::eval_sketch_expr(&req.target_expr, &sk.variables)
+                    .map_err(|e| e.to_string())?;
+                sk.constraints.push(SketchConstraint::RadiusOrDiameter {
+                    id,
+                    circle_id,
+                    is_diameter: req.is_diameter.unwrap_or(true),
+                    target_expr: req.target_expr,
+                    value_mm: val,
+                    reference_only: false,
+                });
+            } else if let (Some(p1), Some(p2)) = (req.p1, req.p2) {
+                let val = bw_cad::eval_sketch_expr(&req.target_expr, &sk.variables)
+                    .map_err(|e| e.to_string())?;
+                sk.constraints.push(SketchConstraint::DistanceXY {
+                    id,
+                    p1,
+                    p2,
+                    axis: req.axis,
+                    target_expr: req.target_expr,
+                    value_mm: val,
+                    reference_only: false,
+                });
+            } else {
+                return Err("Informe pontos ou círculo para a cota inteligente".to_string());
+            }
+        }
+        self.sync_active_sketch_internal();
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn edit_dimension_expression(
+        &mut self,
+        req: SketchDimEditReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        self.checkpoint_active();
+        {
+            let tab = self.active_tab_mut();
+            let sk = tab
+                .sketch
+                .as_mut()
+                .ok_or_else(|| "Nenhum esboço ativo".to_string())?;
+            let val = bw_cad::eval_sketch_expr(&req.target_expr, &sk.variables)
+                .map_err(|e| e.to_string())?;
+            let mut found = false;
+            for c in &mut sk.constraints {
+                match c {
+                    SketchConstraint::DistanceXY {
+                        id,
+                        target_expr,
+                        value_mm,
+                        reference_only,
+                        ..
+                    } if *id == req.dim_id => {
+                        *target_expr = req.target_expr.clone();
+                        *value_mm = val.abs();
+                        if let Some(ro) = req.reference_only {
+                            *reference_only = ro;
+                        }
+                        found = true;
+                    }
+                    SketchConstraint::RadiusOrDiameter {
+                        id,
+                        target_expr,
+                        value_mm,
+                        reference_only,
+                        ..
+                    } if *id == req.dim_id => {
+                        *target_expr = req.target_expr.clone();
+                        *value_mm = val.max(0.1);
+                        if let Some(ro) = req.reference_only {
+                            *reference_only = ro;
+                        }
+                        found = true;
+                    }
+                    SketchConstraint::Angle {
+                        id,
+                        target_expr,
+                        value_deg,
+                        reference_only,
+                        ..
+                    } if *id == req.dim_id => {
+                        *target_expr = req.target_expr.clone();
+                        *value_deg = val;
+                        if let Some(ro) = req.reference_only {
+                            *reference_only = ro;
+                        }
+                        found = true;
+                    }
+                    _ => {}
+                }
+            }
+            if !found {
+                return Err(format!("Cota {} não encontrada", req.dim_id));
+            }
+        }
+        self.sync_active_sketch_internal();
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn upsert_sketch_variable(
+        &mut self,
+        req: SketchVariableReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() || !req.value_mm.is_finite() {
+            return Err("Nome e valor válidos são obrigatórios para a variável".to_string());
+        }
+        self.checkpoint_active();
+        {
+            let tab = self.active_tab_mut();
+            if tab.sketch.is_none() {
+                tab.sketch = Some(ParametricSketch::new(1, "Esboço 01"));
+            }
+            if let Some(sk) = &mut tab.sketch {
+                sk.upsert_variable(name, req.value_mm, req.description);
+            }
+        }
+        self.sync_active_sketch_internal();
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn delete_sketch_variable(&mut self, name: &str) -> WorkspaceSnapshot {
+        self.checkpoint_active();
+        if let Some(sk) = &mut self.active_tab_mut().sketch {
+            sk.variables.retain(|v| v.name != name);
+        }
+        self.sync_active_sketch_internal();
+        self.recompute_cam_if_present();
+        self.snapshot()
+    }
+
+    pub fn solve_and_sync_sketch(&mut self) -> WorkspaceSnapshot {
+        self.sync_active_sketch_internal();
+        self.recompute_cam_if_present();
         self.snapshot()
     }
 }

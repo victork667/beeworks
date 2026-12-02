@@ -55,6 +55,7 @@ export type ToolKind =
   | "ellipse"
   | "polygon"
   | "text"
+  | "dimension"
   | "simulate";
 
 export type UnitMode = "mm" | "cm";
@@ -167,6 +168,7 @@ export interface RenderEntityDto {
   subpaths: RenderSubpathDto[];
   bezier_subpaths?: SubPath[];
   corner_radii?: [number, number, number, number] | null;
+  is_construction?: boolean;
 }
 
 export interface TabSummaryDto {
@@ -244,6 +246,8 @@ export interface WorkspaceSnapshot {
   can_redo: boolean;
   layer_errors: string[];
   cam_plan: CamPlan | null;
+  sketch?: ParametricSketch | null;
+  sketch_report?: SketchSolveReport | null;
 }
 
 export interface CamRunReq {
@@ -299,4 +303,94 @@ export interface PulseCalibrationDto {
 export interface RotaryCalibrationDto {
   pulses_per_round: number;
   rotary_pulse_unit_um: number | null;
+}
+
+export type ExportFormat = "svg" | "dxf" | "plt" | "pdf" | "rd";
+
+export interface ExportedFileDto {
+  filename: string;
+  mime: string;
+  content_base64: string;
+  byte_len: number;
+}
+
+export interface SketchPoint {
+  id: number;
+  x: number;
+  y: number;
+  fixed: boolean;
+}
+
+export type SketchEntity =
+  | { kind: "line"; id: number; p1: number; p2: number; construction: boolean }
+  | { kind: "circle"; id: number; center: number; radius: number; construction: boolean }
+  | { kind: "arc"; id: number; center: number; start: number; end: number; construction: boolean };
+
+export interface SketchVariable {
+  name: string;
+  value_mm: number;
+  description?: string | null;
+}
+
+export type DistanceAxis = "x" | "y" | "aligned";
+
+export type SketchConstraint =
+  | { type: "coincident"; p1: number; p2: number }
+  | { type: "horizontal"; line_id: number }
+  | { type: "vertical"; line_id: number }
+  | { type: "parallel"; l1: number; l2: number }
+  | { type: "perpendicular"; l1: number; l2: number }
+  | { type: "concentric"; c1: number; c2: number }
+  | { type: "tangent"; line_id: number; circle_id: number }
+  | { type: "equal_length"; l1: number; l2: number }
+  | { type: "equal_radius"; c1: number; c2: number }
+  | { type: "midpoint"; point_id: number; line_id: number }
+  | { type: "symmetric"; p1: number; p2: number; axis_line_id: number }
+  | { type: "fixed"; point_id: number }
+  | {
+      type: "distance_x_y";
+      id: number;
+      p1: number;
+      p2: number;
+      axis: DistanceAxis;
+      target_expr: string;
+      value_mm: number;
+      reference_only: boolean;
+    }
+  | {
+      type: "radius_or_diameter";
+      id: number;
+      circle_id: number;
+      is_diameter: boolean;
+      target_expr: string;
+      value_mm: number;
+      reference_only: boolean;
+    }
+  | {
+      type: "angle";
+      id: number;
+      l1: number;
+      l2: number;
+      target_expr: string;
+      value_deg: number;
+      reference_only: boolean;
+    };
+
+export type SketchStatus = "under_constrained" | "fully_constrained" | "over_constrained";
+
+export interface SketchSolveReport {
+  status: SketchStatus;
+  dof: number;
+  max_residual: number;
+  iterations: number;
+}
+
+export interface ParametricSketch {
+  id: number;
+  name: string;
+  points: SketchPoint[];
+  entities: SketchEntity[];
+  variables: SketchVariable[];
+  constraints: SketchConstraint[];
+  next_id: number;
 }

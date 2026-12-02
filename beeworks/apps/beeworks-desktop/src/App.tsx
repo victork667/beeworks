@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { beeworksApi } from "./bridge/api";
 import { DocumentTabs } from "./components/DocumentTabs";
+import { ExportModal } from "./components/ExportModal";
 import { LayerEditModal } from "./components/LayerEditModal";
 import { MachineModal } from "./components/MachineModal";
 import { MenuBar } from "./components/MenuBar";
 import { PropertyBar } from "./components/PropertyBar";
 import { RightDock } from "./components/RightDock";
+import { SketchVariablesModal } from "./components/SketchVariablesModal";
 import { SplashOverlay } from "./components/SplashOverlay";
 import { StandardBar } from "./components/StandardBar";
 import { StatusBar } from "./components/StatusBar";
@@ -107,6 +109,7 @@ export function App() {
   const [compiled, setCompiled] = useState<CompiledSummaryDto | null>(null);
   const [simPlaying, setSimPlaying] = useState(false);
   const [simProgress, setSimProgress] = useState(100);
+  const [simSpeed, setSimSpeed] = useState(1);
 
   const [ports, setPorts] = useState<SerialPortDto[]>([]);
   const [probe, setProbe] = useState<HardwareProbeDto | null>(null);
@@ -116,6 +119,9 @@ export function App() {
   const [editingLayer, setEditingLayer] = useState<Layer | null>(null);
   const [showMachineModal, setShowMachineModal] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [showSketchModal, setShowSketchModal] = useState(false);
+  const [snapMenuOpen, setSnapMenuOpen] = useState(false);
   const [quickNudgeOpen, setQuickNudgeOpen] = useState(false);
   const [bezierDraftActive, setBezierDraftActive] = useState(false);
   const [focusCanvasTrigger, setFocusCanvasTrigger] = useState(0);
@@ -168,11 +174,11 @@ export function App() {
           setSimPlaying(false);
           return 100;
         }
-        return Math.min(100, prev + 2);
+        return Math.min(100, prev + 2 * simSpeed);
       });
     }, 55);
     return () => window.clearInterval(timer);
-  }, [simPlaying]);
+  }, [simPlaying, simSpeed]);
 
   const applySnap = useCallback((ws: WorkspaceSnapshot) => {
     setSnap(ws);
@@ -197,6 +203,22 @@ export function App() {
   }, [applySnap, notify]);
 
   const handleDelete = useCallback(() => {
+    if (activeTool === "shape" && selectedNodeRef && entityNodes) {
+      const eid = entityNodes.entity_id;
+      beeworksApi
+        .commitNodeEdit(eid, {
+          op: "delete_node",
+          subpath_idx: selectedNodeRef.subpathIdx,
+          node_idx: selectedNodeRef.nodeIdx,
+        })
+        .then((ws) => {
+          applySnap(ws);
+          setSelectedNodeRef(null);
+          beeworksApi.getEntityNodes(eid).then(setEntityNodes).catch(() => {});
+        })
+        .catch((e) => notify(String(e), true));
+      return;
+    }
     if (selectedIds.length === 0) return;
     beeworksApi
       .deleteEntities(selectedIds)
@@ -205,7 +227,7 @@ export function App() {
         setSelectedIds([]);
       })
       .catch((e) => notify(String(e), true));
-  }, [applySnap, notify, selectedIds]);
+  }, [activeTool, applySnap, entityNodes, notify, selectedIds, selectedNodeRef]);
 
   const handleCopy = useCallback(() => {
     if (selectedIds.length === 0) return;
@@ -250,21 +272,31 @@ export function App() {
       .catch((e) => notify(String(e), true));
   }, [applySnap, camConfig, notify]);
 
-  const handleExportSvg = useCallback(() => {
+  const handleSelectTool = useCallback(
+    (tool: ToolKind) => {
+      if (tool === "simulate") {
+        handleRunCam();
+        return;
+      }
+      setActiveTool(tool);
+    },
+    [handleRunCam]
+  );
+
+  const handleToggleConstruction = useCallback(() => {
+    if (selectedIds.length === 0) return;
     beeworksApi
-      .exportSvgString()
-      .then((svgText) => {
-        const blob = new Blob([svgText], { type: "image/svg+xml" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `${snap?.doc_name ?? "beeworks"}.svg`;
-        a.click();
-        URL.revokeObjectURL(url);
-        notify("SVG exportado em milímetros.");
+      .toggleConstruction(selectedIds)
+      .then((ws) => {
+        applySnap(ws);
+        notify("Geometria de construção alternada.");
       })
       .catch((e) => notify(String(e), true));
-  }, [notify, snap?.doc_name]);
+  }, [applySnap, notify, selectedIds]);
+
+  const handleExportSvg = useCallback(() => {
+    setShowExportModal(true);
+  }, []);
 
   const commitNodeMove = useCallback(
     (entityId: number, subpathIdx: number, nodeIdx: number, dx: number, dy: number) => {
@@ -426,7 +458,9 @@ export function App() {
             (target.tagName === "INPUT" && (target as HTMLInputElement).type === "text") ||
             target.isContentEditable)
       );
-      const modalActive = Boolean(editingLayer || showMachineModal || showShortcutsModal);
+      const modalActive = Boolean(
+        editingLayer || showMachineModal || showShortcutsModal || showExportModal || showSketchModal
+      );
 
       if (quickNudgeOpen) {
         if (e.key === "Escape") {
@@ -488,6 +522,9 @@ export function App() {
         setEditingLayer(null);
         setShowMachineModal(false);
         setShowShortcutsModal(false);
+        setShowExportModal(false);
+        setShowSketchModal(false);
+        setSnapMenuOpen(false);
         setQuickNudgeOpen(false);
         setFocusCanvasTrigger((n) => n + 1);
         return;
@@ -638,6 +675,7 @@ export function App() {
         e: "ellipse",
         y: "polygon",
         t: "text",
+        d: "dimension",
       };
       if (singleToolKeys[lower]) {
         e.preventDefault();
@@ -645,9 +683,19 @@ export function App() {
         setFocusCanvasTrigger((n) => n + 1);
         return;
       }
+      if (lower === "u") {
+        e.preventDefault();
+        setSnapMenuOpen((o) => !o);
+        return;
+      }
+      if (lower === "x" && selectedIds.length >= 1) {
+        e.preventDefault();
+        handleToggleConstruction();
+        return;
+      }
       if (lower === "s") {
         e.preventDefault();
-        handleRunCam();
+        handleSelectTool("simulate");
       }
     };
 
@@ -667,14 +715,18 @@ export function App() {
     handlePaste,
     handleRedo,
     handleRunCam,
+    handleSelectTool,
+    handleToggleConstruction,
     handleUndo,
     notify,
     nudgeMm,
     quickNudgeOpen,
     selectedIds,
     selectedNodeRef,
+    showExportModal,
     showMachineModal,
     showShortcutsModal,
+    showSketchModal,
     snap,
   ]);
 
@@ -776,6 +828,9 @@ export function App() {
         }}
         onOpenMachineModal={() => setShowMachineModal(true)}
         onShowShortcuts={() => setShowShortcutsModal(true)}
+        onToggleConstruction={handleToggleConstruction}
+        onOpenSketchModal={() => setShowSketchModal(true)}
+        onSelectDimensionTool={() => setActiveTool("dimension")}
       />
 
       <StandardBar
@@ -788,6 +843,9 @@ export function App() {
         showGrid={showGrid}
         showGuides={showGuides}
         snap={snapSettings}
+        snapOpen={snapMenuOpen}
+        onToggleSnapMenu={() => setSnapMenuOpen((o) => !o)}
+        onCloseSnapMenu={() => setSnapMenuOpen(false)}
         onNewTab={() => beeworksApi.createTab({}).then(applySnap)}
         onImportClick={() => fileInputRef.current?.click()}
         onExportSvg={handleExportSvg}
@@ -903,10 +961,27 @@ export function App() {
         onAlign={handleAlign}
         onBoolean={(op) => beeworksApi.booleanSelection(selectedIds[0], selectedIds[1], op).then(applySnap).catch((e) => notify(String(e), true))}
         onOffset={(d) => beeworksApi.offsetSelection(selectedIds, d).then(applySnap).catch((e) => notify(String(e), true))}
+        sketch={snap.sketch}
+        sketchReport={snap.sketch_report}
+        onFilletCorners={(radiusMm) => {
+          if (selectedIds.length === 1) {
+            beeworksApi
+              .filletEntityCorners(selectedIds[0], radiusMm)
+              .then(applySnap)
+              .catch((e) => notify(String(e), true));
+          } else if (selectedIds.length > 1) {
+            beeworksApi
+              .applyCornerRadius(selectedIds, radiusMm)
+              .then(applySnap)
+              .catch((e) => notify(String(e), true));
+          }
+        }}
+        onToggleConstruction={handleToggleConstruction}
+        onOpenSketchModal={() => setShowSketchModal(true)}
       />
 
       <main className="workbench">
-        <Toolbar activeTool={activeTool} onSelectTool={setActiveTool} />
+        <Toolbar activeTool={activeTool} onSelectTool={handleSelectTool} />
 
         <section className="center-workspace">
           <DocumentTabs
@@ -1127,6 +1202,49 @@ export function App() {
               setSimPlaying(false);
               setSimProgress(pct);
             }}
+            sketch={snap.sketch}
+            sketchReport={snap.sketch_report}
+            simSpeed={simSpeed}
+            onChangeSimSpeed={setSimSpeed}
+            onCommitMoveNodesBatch={(entityId, nodes, dx, dy) => {
+              beeworksApi
+                .moveNodesBatch(entityId, nodes, dx, dy)
+                .then((ws) => {
+                  applySnap(ws);
+                  beeworksApi.getEntityNodes(entityId).then(setEntityNodes).catch(() => {});
+                })
+                .catch((e) => notify(String(e), true));
+            }}
+            onCommitFilletCorners={(entityId, radiusMm, nodes) => {
+              beeworksApi
+                .filletEntityCorners(entityId, radiusMm, nodes)
+                .then((ws) => {
+                  applySnap(ws);
+                  if (activeTool === "shape") {
+                    beeworksApi.getEntityNodes(entityId).then(setEntityNodes).catch(() => {});
+                  }
+                })
+                .catch((e) => notify(String(e), true));
+            }}
+            onAddSmartDimension={(req) => {
+              beeworksApi
+                .addSmartDimension(req)
+                .then((ws) => {
+                  applySnap(ws);
+                  notify("Cota inteligente adicionada.");
+                })
+                .catch((e) => notify(String(e), true));
+            }}
+            onEditDimension={(dim_id, target_expr) => {
+              beeworksApi
+                .editDimensionExpression({ dim_id, target_expr })
+                .then((ws) => {
+                  applySnap(ws);
+                  notify("Esboço recalculado pelo Solver.");
+                })
+                .catch((e) => notify(String(e), true));
+            }}
+            onOpenSketchModal={() => setShowSketchModal(true)}
             onContextAction={(act) => {
               if (act === "copy") handleCopy();
               if (act === "paste") handlePaste();
@@ -1229,6 +1347,66 @@ export function App() {
             beeworksApi.calcRotary({ microsteps, driven_teeth, motor_teeth, diameter_mm }).then(setRotaryRes).catch((e) => notify(String(e), true));
           }}
           onClose={() => setShowMachineModal(false)}
+        />
+      )}
+
+      {showExportModal && (
+        <ExportModal
+          docName={snap.doc_name}
+          onExport={(format, only_output_layers) =>
+            beeworksApi.exportDocument({ format, only_output_layers }).then((file) => {
+              notify(`Exportado: ${file.filename} (${file.byte_len} bytes)`);
+              return file;
+            })
+          }
+          onClose={() => setShowExportModal(false)}
+        />
+      )}
+
+      {showSketchModal && (
+        <SketchVariablesModal
+          sketch={snap.sketch}
+          report={snap.sketch_report}
+          onCreateOrOpenSketch={(presetPlate) => {
+            beeworksApi
+              .createOrOpenSketch(presetPlate)
+              .then((ws) => {
+                applySnap(ws);
+                notify(presetPlate ? "Placa paramétrica gerada." : "Esboço ativo atualizado.");
+              })
+              .catch((e) => notify(String(e), true));
+          }}
+          onCloseSketch={() => {
+            beeworksApi.closeSketch().then(applySnap);
+          }}
+          onUpsertVariable={(name, value_mm, description) => {
+            beeworksApi
+              .upsertSketchVariable({ name, value_mm, description })
+              .then((ws) => {
+                applySnap(ws);
+                notify(`Variável '${name}' atualizada e esboço resolvido.`);
+              })
+              .catch((e) => notify(String(e), true));
+          }}
+          onDeleteVariable={(name) => {
+            beeworksApi.deleteSketchVariable(name).then(applySnap);
+          }}
+          onEditDimension={(dim_id, target_expr, reference_only) => {
+            beeworksApi
+              .editDimensionExpression({ dim_id, target_expr, reference_only })
+              .then((ws) => {
+                applySnap(ws);
+                notify("Cota atualizada pelo Solver.");
+              })
+              .catch((e) => notify(String(e), true));
+          }}
+          onAddConstraint={(c) => {
+            beeworksApi.addSketchConstraint(c).then(applySnap).catch((e) => notify(String(e), true));
+          }}
+          onSolve={() => {
+            beeworksApi.solveAndSyncSketch().then(applySnap);
+          }}
+          onClose={() => setShowSketchModal(false)}
         />
       )}
 

@@ -26,6 +26,9 @@ interface Props {
   showGrid: boolean;
   showGuides: boolean;
   snap: SnapSettings;
+  snapOpen?: boolean;
+  onToggleSnapMenu?: () => void;
+  onCloseSnapMenu?: () => void;
   onNewTab: () => void;
   onImportClick: () => void;
   onExportSvg: () => void;
@@ -44,18 +47,37 @@ interface Props {
 }
 
 export function StandardBar(props: Props) {
-  const [snapOpen, setSnapOpen] = useState(false);
+  const [localSnapOpen, setLocalSnapOpen] = useState(false);
+  const [snapPos, setSnapPos] = useState<{ top: number; left: number }>({ top: 68, left: 420 });
   const snapRef = useRef<HTMLDivElement | null>(null);
+  const snapBtnRef = useRef<HTMLButtonElement | null>(null);
+  const isSnapOpen = props.snapOpen ?? localSnapOpen;
+
+  const setSnapClosed = () => {
+    setLocalSnapOpen(false);
+    props.onCloseSnapMenu?.();
+  };
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (snapRef.current && !snapRef.current.contains(e.target as Node)) {
-        setSnapOpen(false);
+        setLocalSnapOpen(false);
+        props.onCloseSnapMenu?.();
       }
     };
     window.addEventListener("mousedown", onDown);
     return () => window.removeEventListener("mousedown", onDown);
-  }, []);
+  }, [props.onCloseSnapMenu]);
+
+  useEffect(() => {
+    if (isSnapOpen && snapBtnRef.current) {
+      const r = snapBtnRef.current.getBoundingClientRect();
+      setSnapPos({
+        top: Math.round(r.bottom + 4),
+        left: Math.max(8, Math.min(window.innerWidth - 260, Math.round(r.left))),
+      });
+    }
+  }, [isSnapOpen]);
 
   const toggleSnapField = (k: keyof SnapSettings) => {
     props.onChangeSnap({ ...props.snap, [k]: !props.snap[k] });
@@ -70,7 +92,7 @@ export function StandardBar(props: Props) {
         <button type="button" className="icon-btn" onClick={props.onImportClick} title="Importar Vetor/Imagem (Ctrl+I)">
           <IconImport />
         </button>
-        <button type="button" className="icon-btn" onClick={props.onExportSvg} title="Exportar SVG (Ctrl+E)">
+        <button type="button" className="icon-btn" onClick={props.onExportSvg} title="Exportar Multi-Formato SVG/DXF/PLT/PDF/RD (Ctrl+E)">
           <IconExport />
         </button>
       </div>
@@ -160,18 +182,37 @@ export function StandardBar(props: Props) {
 
         <div className="menu-trigger-wrap" ref={snapRef}>
           <button
+            ref={snapBtnRef}
             type="button"
             className={`bar-toggle-btn snap-main ${props.snap.enabled ? "active" : ""}`}
-            onClick={() => setSnapOpen((o) => !o)}
-            title="Alinhar a (Snap Magnético ponto-a-ponto e linha-a-linha)"
+            onClick={() => {
+              if (snapBtnRef.current) {
+                const r = snapBtnRef.current.getBoundingClientRect();
+                setSnapPos({
+                  top: Math.round(r.bottom + 4),
+                  left: Math.max(8, Math.min(window.innerWidth - 260, Math.round(r.left))),
+                });
+              }
+              if (props.onToggleSnapMenu) props.onToggleSnapMenu();
+              else setLocalSnapOpen((o) => !o);
+            }}
+            title="Alinhar a (Snap Magnético ponto-a-ponto e linha-a-linha · Tecla U)"
           >
             <span className="toggle-dot" />
             <IconMagnet />
             <span>Snap ▾</span>
           </button>
 
-          {snapOpen && (
-            <div className="menu-dropdown" style={{ top: 28, left: 0 }}>
+          {isSnapOpen && (
+            <div
+              className="menu-dropdown"
+              style={{
+                position: "fixed",
+                top: snapPos.top,
+                left: snapPos.left,
+                zIndex: 1200,
+              }}
+            >
               {(
                 [
                   ["enabled", "Snap Magnético Ativo"],
@@ -191,6 +232,11 @@ export function StandardBar(props: Props) {
                   </span>
                 </button>
               ))}
+              <div className="menu-divider" />
+              <button type="button" className="menu-item" onClick={setSnapClosed}>
+                <span style={{ color: "var(--ink-muted)" }}>Fechar</span>
+                <span className="menu-kbd">U / Esc</span>
+              </button>
             </div>
           )}
         </div>

@@ -22,7 +22,9 @@ import type {
   BooleanOp,
   EllipseMode,
   NodeType,
+  ParametricSketch,
   RenderEntityDto,
+  SketchSolveReport,
   ToolKind,
   UnitMode,
 } from "../types/beeworks";
@@ -89,6 +91,11 @@ interface Props {
   onAlign: (op: AlignOp) => void;
   onBoolean: (op: BooleanOp) => void;
   onOffset: (deltaMm: number) => void;
+  sketch?: ParametricSketch | null;
+  sketchReport?: SketchSolveReport | null;
+  onFilletCorners?: (radiusMm: number) => void;
+  onToggleConstruction?: () => void;
+  onOpenSketchModal?: () => void;
 }
 
 const ANCHOR_ORDER: Anchor9[] = [
@@ -323,20 +330,22 @@ export function PropertyBar(props: Props) {
           </span>
         )}
 
-        {selEntity?.corner_radii && (
+        {selEntity && (
           <>
             <div className="bar-sep" />
-            <div className="prop-group" title="Arraste as alças circulares no canvas (Shift = canto individual)">
+            <div className="prop-group" title="Arraste as alças nos cantos no canvas (Shift = canto individual)">
               <span className="prop-label">Cantos</span>
-              <button
-                type="button"
-                className={`icon-btn ${lockCorners ? "active" : ""}`}
-                onClick={() => setLockCorners((v) => !v)}
-                title={lockCorners ? "Cantos sincronizados" : "4 cantos independentes"}
-              >
-                {lockCorners ? "≡" : "4"}
-              </button>
-              {lockCorners ? (
+              {selEntity.corner_radii && (
+                <button
+                  type="button"
+                  className={`icon-btn ${lockCorners ? "active" : ""}`}
+                  onClick={() => setLockCorners((v) => !v)}
+                  title={lockCorners ? "Cantos sincronizados" : "4 cantos independentes"}
+                >
+                  {lockCorners ? "≡" : "4"}
+                </button>
+              )}
+              {lockCorners || !selEntity.corner_radii ? (
                 <div className="prop-input-wrap">
                   <input
                     type="number"
@@ -347,7 +356,8 @@ export function PropertyBar(props: Props) {
                     onChange={(e) => updateCorner(0, Number(e.target.value) || 0)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
-                        props.onCornerRadius4(radii4);
+                        if (selEntity.corner_radii) props.onCornerRadius4(radii4);
+                        else props.onFilletCorners?.(radii4[0]);
                         e.currentTarget.blur();
                       }
                     }}
@@ -375,14 +385,16 @@ export function PropertyBar(props: Props) {
                   />
                 ))
               )}
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={props.onConvertToCurves}
-                title="Converter Retângulo em Curvas (Ctrl+Q)"
-              >
-                <IconConvertToCurves />
-              </button>
+              {selEntity.corner_radii && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={props.onConvertToCurves}
+                  title="Converter Retângulo em Curvas (Ctrl+Q)"
+                >
+                  <IconConvertToCurves />
+                </button>
+              )}
             </div>
           </>
         )}
@@ -661,6 +673,39 @@ export function PropertyBar(props: Props) {
             <span className="prop-unit">mm</span>
           </div>
         </div>
+
+        {props.onOpenSketchModal && (
+          <>
+            <div className="bar-sep" />
+            <div className="prop-group">
+              <button
+                type="button"
+                className={`btn-secondary ${props.sketch ? "active" : ""}`}
+                style={{ height: 22, padding: "0 8px", fontSize: 11 }}
+                onClick={props.onOpenSketchModal}
+                title="Abrir Esboço Paramétrico & Variáveis Globais (Etapa 3)"
+              >
+                Esboço / fx
+              </button>
+              {props.sketchReport && (
+                <span
+                  className="mono"
+                  style={{
+                    fontSize: 10,
+                    color:
+                      props.sketchReport.status === "fully_constrained"
+                        ? "#2DD4BF"
+                        : props.sketchReport.status === "over_constrained"
+                          ? "#F59E0B"
+                          : "#38BDF8",
+                  }}
+                >
+                  DOF:{props.sketchReport.dof}
+                </span>
+              )}
+            </div>
+          </>
+        )}
       </div>
     );
   }
@@ -809,15 +854,17 @@ export function PropertyBar(props: Props) {
 
       <div className="prop-group" title="Arredondamento de cantos (Enter para aplicar)">
         <span className="prop-label">Cantos</span>
-        <button
-          type="button"
-          className={`icon-btn ${lockCorners ? "active" : ""}`}
-          onClick={() => setLockCorners((v) => !v)}
-          title={lockCorners ? "Cantos sincronizados" : "4 cantos independentes"}
-        >
-          {lockCorners ? "≡" : "4"}
-        </button>
-        {lockCorners ? (
+        {selEntity?.corner_radii && (
+          <button
+            type="button"
+            className={`icon-btn ${lockCorners ? "active" : ""}`}
+            onClick={() => setLockCorners((v) => !v)}
+            title={lockCorners ? "Cantos sincronizados" : "4 cantos independentes"}
+          >
+            {lockCorners ? "≡" : "4"}
+          </button>
+        )}
+        {lockCorners || !selEntity?.corner_radii ? (
           <div className="prop-input-wrap">
             <input
               type="number"
@@ -828,12 +875,16 @@ export function PropertyBar(props: Props) {
               onChange={(e) => updateCorner(0, Number(e.target.value) || 0)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
-                  props.onCornerRadius4(radii4);
+                  if (selEntity?.corner_radii) props.onCornerRadius4(radii4);
+                  else props.onFilletCorners?.(radii4[0]);
                   e.currentTarget.blur();
                 }
               }}
               onBlur={() => {
-                if (radii4[0] > 0) props.onCornerRadius4(radii4);
+                if (radii4[0] > 0) {
+                  if (selEntity?.corner_radii) props.onCornerRadius4(radii4);
+                  else props.onFilletCorners?.(radii4[0]);
+                }
               }}
             />
             <span className="prop-unit">mm</span>
@@ -924,6 +975,28 @@ export function PropertyBar(props: Props) {
         <button type="button" className="icon-btn" onClick={() => props.onOffset(-0.15)} title="Contrair Kerf -0.15mm">
           <IconKerf sign="-" />
         </button>
+        {props.onToggleConstruction && (
+          <button
+            type="button"
+            className={`btn-secondary ${selEntity?.is_construction ? "active" : ""}`}
+            style={{ height: 22, padding: "0 7px", fontSize: 10 }}
+            onClick={props.onToggleConstruction}
+            title="Alternar Geometria de Construção (Tecla X — não vai para o corte laser)"
+          >
+            Constr (X)
+          </button>
+        )}
+        {props.onOpenSketchModal && (
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ height: 22, padding: "0 7px", fontSize: 10 }}
+            onClick={props.onOpenSketchModal}
+            title="Esboço Paramétrico & Variáveis Globais"
+          >
+            fx
+          </button>
+        )}
       </div>
     </div>
   );

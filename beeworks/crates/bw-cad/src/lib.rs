@@ -3,6 +3,7 @@ pub mod geometry;
 pub mod nodes;
 pub mod ops;
 pub mod palette;
+pub mod sketch;
 pub mod snap;
 pub mod text;
 
@@ -15,9 +16,10 @@ pub use geometry::{
 };
 pub use nodes::{
     break_subpath_at_node, close_subpath, create_ellipse_mode, create_star_or_polygon,
-    delete_node, insert_node_de_casteljau, join_end_nodes, move_node, move_node_handle,
-    rectangle_with_4_radii, reverse_subpath, segment_to_curve, segment_to_line, set_node_type,
-    set_segment_handles, set_start_node, simplify_polyline_rdp, EllipseMode,
+    delete_node, fillet_path_corners, insert_node_de_casteljau, join_end_nodes, move_node,
+    move_node_handle, move_nodes_batch, rectangle_with_4_radii, reverse_subpath, segment_to_curve,
+    segment_to_line, set_node_type, set_segment_handles, set_start_node, simplify_polyline_rdp,
+    EllipseMode,
 };
 pub use ops::{
     align_entities, array_clone, boolean_paths, break_apart_entity, combine_entities,
@@ -25,6 +27,10 @@ pub use ops::{
 };
 pub use palette::{
     nearest_palette_pen, swatch_for_pen, tokens, PaletteSwatch, BEEWORKS_DEFAULT_PALETTE,
+};
+pub use sketch::{
+    eval_sketch_expr, solve_sketch, DistanceAxis, ParametricSketch, SketchConstraint,
+    SketchEntity, SketchPoint, SketchSolveReport, SketchStatus, SketchVariable,
 };
 pub use snap::{find_snap, SnapConfig, SnapHit, SnapKind};
 pub use text::vectorize_text;
@@ -329,5 +335,152 @@ mod tests {
         assert!(pie.subpaths[0].nodes[0].handle_out.is_some());
 
         assert!(create_ellipse_mode(0.0, 0.0, 0.0, 20.0, 0.0, 90.0, EllipseMode::Arc).is_err());
+    }
+
+    #[test]
+    fn fillet_path_corners_rounds_polygons_and_selected_nodes() {
+        let hex = Path2D::regular_polygon(100.0, 100.0, 50.0, 6).unwrap();
+        let rounded_all = fillet_path_corners(&hex, 8.0, None);
+        assert_eq!(rounded_all.subpaths[0].nodes.len(), 12);
+        assert!(rounded_all.subpaths[0].nodes[0].handle_out.is_some());
+
+        let rounded_one = fillet_path_corners(&hex, 8.0, Some(&[(0, 0)]));
+        assert_eq!(rounded_one.subpaths[0].nodes.len(), 7);
+    }
+
+    #[test]
+    fn solver_converges_rectangle_with_constraints_and_dimensions() {
+        let mut sk = ParametricSketch::new(1, "Rect");
+        let p0 = sk.add_point(0.0, 0.0, true);
+        let p1 = sk.add_point(95.0, 4.0, false);
+        let p2 = sk.add_point(102.0, 52.0, false);
+        let p3 = sk.add_point(-3.0, 57.0, false);
+        let l0 = sk.add_line(p0, p1, false);
+        let l1 = sk.add_line(p1, p2, false);
+        let l2 = sk.add_line(p2, p3, false);
+        let l3 = sk.add_line(p3, p0, false);
+        sk.constraints.push(SketchConstraint::Horizontal { line_id: l0 });
+        sk.constraints.push(SketchConstraint::Vertical { line_id: l1 });
+        sk.constraints.push(SketchConstraint::Horizontal { line_id: l2 });
+        sk.constraints.push(SketchConstraint::Vertical { line_id: l3 });
+        let d_w = sk.alloc_id();
+        sk.constraints.push(SketchConstraint::DistanceXY {
+            id: d_w,
+            p1: p0,
+            p2: p1,
+            axis: DistanceAxis::X,
+            target_expr: "120".into(),
+            value_mm: 120.0,
+            reference_only: false,
+        });
+        let d_h = sk.alloc_id();
+        sk.constraints.push(SketchConstraint::DistanceXY {
+            id: d_h,
+            p1,
+            p2,
+            axis: DistanceAxis::Y,
+            target_expr: "60".into(),
+            value_mm: 60.0,
+            reference_only: false,
+        });
+
+        let report = solve_sketch(&mut sk);
+        assert_eq!(report.status, SketchStatus::FullyConstrained);
+        assert_eq!(report.dof, 0);
+        assert!(report.max_residual < 1e-6);
+        assert!((sk.points[1].x - 120.0).abs() < 1e-5);
+        assert!((sk.points[1].y - 0.0).abs() < 1e-5);
+        assert!((sk.points[2].x - 120.0).abs() < 1e-5);
+        assert!((sk.points[2].y - 60.0).abs() < 1e-5);
+        assert!((sk.points[3].x - 0.0).abs() < 1e-5);
+        assert!((sk.points[3].y - 60.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn solver_detects_overconstrained_conflict_without_panic() {
+        let mut sk = ParametricSketch::new(1, "Conflict");
+        let p0 = sk.add_point(0.0, 0.0, true);
+        let p1 = sk.add_point(50.0, 0.0, false);
+        let d1 = sk.alloc_id();
+        sk.constraints.push(SketchConstraint::DistanceXY {
+            id: d1,
+            p1: p0,
+            p2: p1,
+            axis: DistanceAxis::X,
+            target_expr: "100".into(),
+            value_mm: 100.0,
+            reference_only: false,
+        });
+        let d2 = sk.alloc_id();
+        sk.constraints.push(SketchConstraint::DistanceXY {
+            id: d2,
+            p1: p0,
+            p2: p1,
+            axis: DistanceAxis::X,
+            target_expr: "140".into(),
+            value_mm: 140.0,
+            reference_only: false,
+        });
+        let report = solve_sketch(&mut sk);
+        assert_eq!(report.status, SketchStatus::OverConstrained);
+        assert!(report.max_residual > 1e-3);
+    }
+
+    #[test]
+    fn variable_expression_updates_dependent_dimensions() {
+        let mut sk = ParametricSketch::new(1, "Slot");
+        sk.upsert_variable("espessura", 3.0, None);
+        let p0 = sk.add_point(0.0, 0.0, true);
+        let p1 = sk.add_point(2.85, 0.0, false);
+        let l0 = sk.add_line(p0, p1, false);
+        sk.constraints.push(SketchConstraint::Horizontal { line_id: l0 });
+        let d0 = sk.alloc_id();
+        sk.constraints.push(SketchConstraint::DistanceXY {
+            id: d0,
+            p1: p0,
+            p2: p1,
+            axis: DistanceAxis::X,
+            target_expr: "espessura - 0.15".into(),
+            value_mm: 2.85,
+            reference_only: false,
+        });
+        let r1 = solve_sketch(&mut sk);
+        assert_eq!(r1.status, SketchStatus::FullyConstrained);
+        assert!((sk.points[1].x - 2.85).abs() < 1e-5);
+
+        sk.upsert_variable("espessura", 6.0, None);
+        let r2 = solve_sketch(&mut sk);
+        assert_eq!(r2.status, SketchStatus::FullyConstrained);
+        assert!((sk.points[1].x - 5.85).abs() < 1e-5);
+    }
+
+    #[test]
+    fn concentric_and_equal_constraints_synchronize_holes() {
+        let mut sk = ParametricSketch::new(1, "Holes");
+        let c1_pt = sk.add_point(100.0, 100.0, true);
+        let c2_pt = sk.add_point(115.0, 108.0, false);
+        let c1 = sk.add_circle(c1_pt, 6.0, false);
+        let c2 = sk.add_circle(c2_pt, 3.0, false);
+        sk.constraints.push(SketchConstraint::Concentric { c1, c2 });
+        sk.constraints.push(SketchConstraint::EqualRadius { c1, c2 });
+        let d_r = sk.alloc_id();
+        sk.constraints.push(SketchConstraint::RadiusOrDiameter {
+            id: d_r,
+            circle_id: c1,
+            is_diameter: true,
+            target_expr: "16".into(),
+            value_mm: 16.0,
+            reference_only: false,
+        });
+
+        let report = solve_sketch(&mut sk);
+        assert_eq!(report.status, SketchStatus::FullyConstrained);
+        assert!((sk.points[1].x - 100.0).abs() < 1e-5);
+        assert!((sk.points[1].y - 100.0).abs() < 1e-5);
+        if let SketchEntity::Circle { radius, .. } = sk.entities[1] {
+            assert!((radius - 8.0).abs() < 1e-5);
+        } else {
+            panic!("expected circle");
+        }
     }
 }

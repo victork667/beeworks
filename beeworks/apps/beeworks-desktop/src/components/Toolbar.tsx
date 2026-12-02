@@ -117,6 +117,18 @@ export function Toolbar({ activeTool, onSelectTool }: Props) {
         </svg>
       ),
     },
+    {
+      id: "dimension",
+      label: "Cota Inteligente (D)",
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+          <line x1="3.5" y1="5" x2="3.5" y2="15" stroke="currentColor" strokeWidth="1.3" />
+          <line x1="16.5" y1="5" x2="16.5" y2="15" stroke="currentColor" strokeWidth="1.3" />
+          <line x1="4" y1="10" x2="16" y2="10" stroke="#F5B800" strokeWidth="1.5" />
+          <path d="M6.5 8L3.8 10L6.5 12M13.5 8L16.2 10L13.5 12" stroke="#F5B800" strokeWidth="1.3" strokeLinejoin="round" />
+        </svg>
+      ),
+    },
     { id: "sep", label: "" },
     {
       id: "simulate",

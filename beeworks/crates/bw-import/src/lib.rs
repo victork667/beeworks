@@ -1,5 +1,6 @@
 pub mod dxf;
 pub mod error;
+pub mod export;
 pub mod external;
 pub mod options;
 pub mod pdf_ai;
@@ -9,6 +10,7 @@ pub mod raster;
 pub mod svg;
 
 pub use error::{ImportError, Result};
+pub use export::{export_dxf, export_pdf, export_plt, export_svg, ExportFormat, ExportOptions};
 pub use options::{DxfUnitMode, FileFormat, ImportOptions, ImportReport, ImportResult};
 pub use raster::{apply_raster_pipeline, dither_atkinson, dither_floyd_steinberg};
 
@@ -246,5 +248,38 @@ mod tests {
         assert!(matches!(err_eps, ImportError::ExternalToolMissing { .. }));
         let err_cdr = import_bytes(FileFormat::Cdr, b"RIFF", "x", &opts).unwrap_err();
         assert!(matches!(err_cdr, ImportError::ExternalToolMissing { .. }));
+    }
+
+    #[test]
+    fn exports_and_roundtrips_svg_dxf_plt_and_pdf() {
+        let mut doc = bw_cad::Document::new("Roundtrip", 300.0, 200.0);
+        let l0 = doc.ensure_layer_for_pen(0);
+        doc.add_entity(l0, Path2D::rectangle(20.0, 20.0, 80.0, 50.0, 0.0).unwrap(), None);
+        doc.add_entity(l0, Path2D::ellipse(160.0, 100.0, 25.0, 25.0).unwrap(), None);
+        let cid = doc.add_entity(
+            l0,
+            Path2D::line(Point2::new(0.0, 100.0), Point2::new(300.0, 100.0)),
+            Some("Constr".into()),
+        );
+        doc.entity_mut(cid).unwrap().is_construction = true;
+
+        let eopts = ExportOptions::default();
+        let iopts = ImportOptions::default();
+
+        let svg = export_svg(&doc, &eopts);
+        let r_svg = import_bytes(FileFormat::Svg, svg.as_bytes(), "rt", &iopts).unwrap();
+        assert_eq!(r_svg.document.entities.len(), 2);
+
+        let dxf = export_dxf(&doc, &eopts);
+        let r_dxf = import_bytes(FileFormat::Dxf, dxf.as_bytes(), "rt", &iopts).unwrap();
+        assert_eq!(r_dxf.document.entities.len(), 2);
+
+        let plt = export_plt(&doc, &eopts);
+        let r_plt = import_bytes(FileFormat::Plt, plt.as_bytes(), "rt", &iopts).unwrap();
+        assert_eq!(r_plt.document.entities.len(), 2);
+
+        let pdf = export_pdf(&doc, &eopts).unwrap();
+        let r_pdf = import_bytes(FileFormat::Pdf, &pdf, "rt", &iopts).unwrap();
+        assert_eq!(r_pdf.document.entities.len(), 2);
     }
 }
