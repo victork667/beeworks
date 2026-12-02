@@ -1,0 +1,33 @@
+:root {
+  /* Fundos neutros — Regra 85 / 10 / 5 (Obsidiana e Grafite) */
+  --bg-obsidian: #0D0E10;
+  --bg-graphite: #15171B;
+  --bg-elevated: #1E2127;
+  --border-hair: #2A2E37;
+
+  /* Tipografia neutra */
+  --ink-primary: #F4F5F7;
+  --ink-secondary: #C6CBD4;
+  --ink-muted: #A3A8B3;
+
+  /* Ouro BeeWorks (5% — foco e ações primárias) */
+  --gold-primary: #F5B800;
+  --gold-hover: #FFD038;
+  --gold-pressed: #C99500;
+  --gold-tint: #2E260C;
+
+  /* Estados técnicos sem vermelho (Regra Absoluta ZERO VERMELHO) */
+  --state-preview: #38BDF8;
+  --state-ready: #2DD4BF;
+  --state-alert: #F59E0B;
+
+  /* Tipografia */
+  --font-display: "Space Grotesk", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  /* Raios */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+}

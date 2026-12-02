@@ -1,0 +1,10 @@
+[package]
+name = "bw-protocol"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Zero-I/O protocol codec, framing, and domain models for laser controllers"
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true

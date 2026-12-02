@@ -1,0 +1,46 @@
+name: BeeWorks CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            beeworks/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('beeworks/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: beeworks/apps/beeworks-desktop/package-lock.json
+
+      - name: Install desktop frontend dependencies
+        shell: pwsh
+        working-directory: beeworks/apps/beeworks-desktop
+        run: npm ci
+
+      - name: Run BeeWorks offline verification gate
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File .\beeworks\scripts\verify.ps1

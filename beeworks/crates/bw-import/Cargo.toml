@@ -1,0 +1,16 @@
+[package]
+name = "bw-import"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "BeeWorks multi-format importer pipeline (SVG, DXF, PLT, PDF/AI, EPS/CDR, Raster)"
+
+[dependencies]
+bw-cad = { path = "../bw-cad" }
+bw-protocol = { path = "../bw-protocol" }
+usvg.workspace = true
+dxf.workspace = true
+lopdf.workspace = true
+image.workspace = true
+serde.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "bw-cam"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "BeeWorks CAM engine: defect checks, lead-in/out, In-to-Out + 2-Opt optimization, kerf compensation, simulation, and PhSoft compilation"
+
+[dependencies]
+bw-cad = { path = "../bw-cad" }
+bw-protocol = { path = "../bw-protocol" }
+serde.workspace = true
+thiserror.workspace = true

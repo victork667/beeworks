@@ -1,0 +1,397 @@
+pub mod check;
+pub mod compiler;
+pub mod lead;
+pub mod optimize;
+pub mod toolpath;
+
+pub use check::{
+    auto_fix_minimal_entities, check_document, polyline_length, CheckConfig, GeometryIssue,
+    IssueKind, IssueSeverity,
+};
+pub use compiler::{compile_to_phsoft, CamError, CompiledJob, Result};
+pub use lead::{
+    generate_lead_in, generate_lead_out, signed_polygon_area, LeadConfig, LeadType,
+};
+pub use optimize::{
+    auto_start_point, generate_engrave_scanlines, generate_toolpath, point_in_polygon,
+    rotate_contour_start, OptimizeConfig, SortAlgorithm,
+};
+pub use toolpath::{
+    estimate_job_cost, simulate_toolpath, CostEstimate, MoveKind, SimulationStats, ToolpathProgram,
+    ToolpathSegment,
+};
+
+use bw_cad::Document;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CamPlan {
+    pub issues: Vec<GeometryIssue>,
+    pub blocking_error_count: usize,
+    pub toolpath: ToolpathProgram,
+    pub stats: SimulationStats,
+    pub cost: CostEstimate,
+}
+
+/// Runs full pre-flight geometry checks, path optimization, time simulation, and quoting.
+pub fn build_cam_plan(
+    doc: &Document,
+    check_cfg: &CheckConfig,
+    opt_cfg: &OptimizeConfig,
+    machine_hourly_rate: f64,
+    material_cost_per_m2: f64,
+) -> CamPlan {
+    let issues = check_document(doc, check_cfg);
+    let blocking_error_count = issues
+        .iter()
+        .filter(|i| i.severity == IssueSeverity::Error)
+        .count();
+    let toolpath = generate_toolpath(doc, opt_cfg);
+    let stats = simulate_toolpath(&toolpath);
+    let bbox_area_mm2 = doc
+        .all_bbox()
+        .map(|bb| bb.width() * bb.height())
+        .unwrap_or(0.0);
+    let cost = estimate_job_cost(
+        &stats,
+        machine_hourly_rate,
+        bbox_area_mm2,
+        material_cost_per_m2,
+    );
+    CamPlan {
+        issues,
+        blocking_error_count,
+        toolpath,
+        stats,
+        cost,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bw_cad::{Document, Path2D, Point2};
+    use bw_protocol::{EngraveDirection, FramingMode, WireProfile, WorkMode, DEFAULT_CHUNK_SIZE};
+
+    fn rect_path(x0: f64, y0: f64, x1: f64, y1: f64) -> Path2D {
+        Path2D::rectangle(x0, y0, x1 - x0, y1 - y0, 0.0).expect("valid rectangle")
+    }
+
+    #[test]
+    fn defect_detector_catches_and_autofixes_issues() {
+        let mut doc = Document::new("defects", 600.0, 400.0);
+        let cut_layer = doc.ensure_layer_for_pen(0);
+        let engrave_layer = doc.ensure_layer_for_pen(1);
+
+        // Empty path
+        let empty_id = doc.add_entity(cut_layer, Path2D::default(), Some("empty".into()));
+        // Micro segment < 0.05mm
+        let micro_id = doc.add_entity(
+            cut_layer,
+            Path2D::line(Point2::new(10.0, 10.0), Point2::new(10.01, 10.0)),
+            Some("micro".into()),
+        );
+        // Duplicate contour on cut_layer
+        let r1 = doc.add_entity(cut_layer, rect_path(20.0, 20.0, 50.0, 50.0), None);
+        let r2 = doc.add_entity(cut_layer, rect_path(20.0, 20.0, 50.0, 50.0), None);
+        // Out of bed
+        let oob = doc.add_entity(cut_layer, rect_path(590.0, 20.0, 620.0, 40.0), None);
+        // Open contour on Engrave layer
+        let open_eng = doc.add_entity(
+            engrave_layer,
+            Path2D::line(Point2::new(100.0, 100.0), Point2::new(150.0, 100.0)),
+            None,
+        );
+        // Self-intersecting bowtie
+        let bowtie = Path2D::polyline(
+            &[
+                Point2::new(200.0, 200.0),
+                Point2::new(220.0, 220.0),
+                Point2::new(220.0, 200.0),
+                Point2::new(200.0, 220.0),
+            ],
+            true,
+        )
+        .expect("valid bowtie");
+        let bowtie_id = doc.add_entity(cut_layer, bowtie, None);
+
+        let cfg = CheckConfig::default();
+        let issues = check_document(&doc, &cfg);
+        assert!(issues.iter().any(|i| i.entity_id == empty_id && i.kind == IssueKind::EmptyPath));
+        assert!(issues.iter().any(|i| i.entity_id == micro_id && i.kind == IssueKind::ZeroLengthContour));
+        assert!(issues.iter().any(|i| i.entity_id == r2 && i.kind == IssueKind::NearDuplicateContour));
+        assert!(issues.iter().any(|i| i.entity_id == oob && i.kind == IssueKind::OutOfBed));
+        assert!(issues.iter().any(|i| i.entity_id == open_eng && i.kind == IssueKind::OpenContourInEngrave));
+        assert!(issues.iter().any(|i| i.entity_id == bowtie_id && i.kind == IssueKind::SelfIntersecting));
+        assert_ne!(r1, r2);
+
+        let removed = auto_fix_minimal_entities(&mut doc, &cfg);
+        assert_eq!(removed, 3); // empty + micro + duplicate r2
+    }
+
+    #[test]
+    fn inside_first_cuts_hole_before_outer_even_with_two_opt() {
+        let mut doc = Document::new("nesting", 600.0, 400.0);
+        let cut_layer = doc.ensure_layer_for_pen(0);
+        // Insert OUTER first, then HOLE second.
+        let outer_id = doc.add_entity(
+            cut_layer,
+            rect_path(50.0, 50.0, 150.0, 150.0),
+            Some("outer".into()),
+        );
+        let hole_id = doc.add_entity(
+            cut_layer,
+            rect_path(80.0, 80.0, 120.0, 120.0),
+            Some("hole".into()),
+        );
+
+        let prog = generate_toolpath(
+            &doc,
+            &OptimizeConfig {
+                inside_first: true,
+                algorithm: SortAlgorithm::TwoOpt,
+                ..Default::default()
+            },
+        );
+        let cut_order: Vec<u64> = prog
+            .segments
+            .iter()
+            .filter(|s| s.kind == MoveKind::Cut)
+            .filter_map(|s| s.entity_id)
+            .collect();
+        let first_hole = cut_order.iter().position(|&id| id == hole_id).unwrap();
+        let first_outer = cut_order.iter().position(|&id| id == outer_id).unwrap();
+        assert!(
+            first_hole < first_outer,
+            "hole must be cut before outer contour"
+        );
+    }
+
+    #[test]
+    fn two_opt_reduces_rapid_travel_compared_to_unsorted() {
+        let mut doc = Document::new("scatter", 600.0, 400.0);
+        let cut_layer = doc.ensure_layer_for_pen(0);
+        // Deliberately zig-zagging insertion order across bed:
+        let coords = [
+            (250.0, 250.0),
+            (10.0, 10.0),
+            (240.0, 240.0),
+            (20.0, 20.0),
+            (230.0, 230.0),
+            (30.0, 30.0),
+        ];
+        for (x, y) in coords {
+            doc.add_entity(cut_layer, rect_path(x, y, x + 5.0, y + 5.0), None);
+        }
+
+        let unsorted = generate_toolpath(
+            &doc,
+            &OptimizeConfig {
+                algorithm: SortAlgorithm::None,
+                auto_start_point: false,
+                ..Default::default()
+            },
+        );
+        let optimized = generate_toolpath(
+            &doc,
+            &OptimizeConfig {
+                algorithm: SortAlgorithm::TwoOpt,
+                auto_start_point: true,
+                ..Default::default()
+            },
+        );
+        let stats_unsorted = simulate_toolpath(&unsorted);
+        let stats_opt = simulate_toolpath(&optimized);
+        assert!(
+            stats_opt.total_rapid_mm < stats_unsorted.total_rapid_mm * 0.5,
+            "expected substantial rapid reduction: opt={} vs unsorted={}",
+            stats_opt.total_rapid_mm,
+            stats_unsorted.total_rapid_mm
+        );
+    }
+
+    #[test]
+    fn engrave_scanlines_respect_islands_and_directions() {
+        let outer = vec![
+            Point2::new(0.0, 0.0),
+            Point2::new(40.0, 0.0),
+            Point2::new(40.0, 40.0),
+            Point2::new(0.0, 40.0),
+        ];
+        let hole = vec![
+            Point2::new(15.0, 15.0),
+            Point2::new(25.0, 15.0),
+            Point2::new(25.0, 25.0),
+            Point2::new(15.0, 25.0),
+        ];
+        let polys: Vec<&[Point2]> = vec![&outer, &hole];
+        let lines = generate_engrave_scanlines(&polys, 2.0, EngraveDirection::XSwing);
+        // Middle scanlines (y around 20) split into 2 segments avoiding x=15..25.
+        let mid_lines: Vec<_> = lines
+            .iter()
+            .filter(|(a, _)| (a.y - 19.0).abs() < 2.1)
+            .collect();
+        assert!(
+            mid_lines.len() >= 2,
+            "hole should split scanlines around y=20"
+        );
+        for (a, b) in &mid_lines {
+            let min_x = a.x.min(b.x);
+            let max_x = a.x.max(b.x);
+            assert!(max_x <= 15.1 || min_x >= 24.9);
+        }
+
+        let vert = generate_engrave_scanlines(&[&outer], 5.0, EngraveDirection::YUnilateralism);
+        assert!(!vert.is_empty());
+        for (a, b) in vert {
+            assert!((a.x - b.x).abs() < 1e-9);
+            assert!(b.y > a.y);
+        }
+    }
+
+    #[test]
+    fn lead_in_points_into_scrap_side_for_hole_and_outer() {
+        let square = vec![
+            Point2::new(0.0, 0.0),
+            Point2::new(20.0, 0.0),
+            Point2::new(20.0, 20.0),
+            Point2::new(0.0, 20.0),
+        ];
+        let hole_lead = generate_lead_in(
+            &square,
+            0,
+            &LeadConfig {
+                kind: LeadType::Line,
+                lead_in_mm: 2.0,
+                lead_out_mm: 2.0,
+                angle_deg: 45.0,
+                is_hole: true,
+            },
+        );
+        assert!(hole_lead.len() >= 2);
+        // Wait: vertex 0 corner at (0,0) has bisector pointing inside (+x, +y).
+        let mid_square = vec![
+            Point2::new(10.0, 0.0),
+            Point2::new(20.0, 0.0),
+            Point2::new(20.0, 20.0),
+            Point2::new(0.0, 20.0),
+            Point2::new(0.0, 0.0),
+        ];
+        let hole_edge_lead = generate_lead_in(
+            &mid_square,
+            0,
+            &LeadConfig {
+                kind: LeadType::Arc90,
+                lead_in_mm: 2.0,
+                lead_out_mm: 2.0,
+                angle_deg: 45.0,
+                is_hole: true,
+            },
+        );
+        assert!(
+            point_in_polygon(hole_edge_lead[0], &mid_square),
+            "hole lead-in must start inside the hole"
+        );
+
+        let outer_edge_lead = generate_lead_in(
+            &mid_square,
+            0,
+            &LeadConfig {
+                kind: LeadType::Arc90,
+                lead_in_mm: 2.0,
+                lead_out_mm: 2.0,
+                angle_deg: 45.0,
+                is_hole: false,
+            },
+        );
+        assert!(
+            !point_in_polygon(outer_edge_lead[0], &mid_square),
+            "outer contour lead-in must start outside the part"
+        );
+    }
+
+    #[test]
+    fn kerf_compensation_expands_outer_and_shrinks_hole() {
+        let mut doc = Document::new("kerf", 600.0, 400.0);
+        let cut_layer = doc.ensure_layer_for_pen(0);
+        doc.add_entity(cut_layer, rect_path(10.0, 10.0, 60.0, 60.0), None);
+        doc.add_entity(cut_layer, rect_path(25.0, 25.0, 45.0, 45.0), None);
+
+        let prog = generate_toolpath(
+            &doc,
+            &OptimizeConfig {
+                kerf_mm: 0.4,
+                inside_first: true,
+                ..Default::default()
+            },
+        );
+        let mut outer_xs = Vec::new();
+        let mut hole_xs = Vec::new();
+        for seg in prog.segments.iter().filter(|s| s.kind == MoveKind::Cut) {
+            if seg.nesting_depth == 0 {
+                outer_xs.push(seg.start.x);
+                outer_xs.push(seg.end.x);
+            } else {
+                hole_xs.push(seg.start.x);
+                hole_xs.push(seg.end.x);
+            }
+        }
+        let outer_span =
+            outer_xs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                - outer_xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let hole_span =
+            hole_xs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                - hole_xs.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!((outer_span - 50.4).abs() < 0.05, "outer_span={outer_span}");
+        assert!((hole_span - 19.6).abs() < 0.05, "hole_span={hole_span}");
+    }
+
+    #[test]
+    fn builds_plan_and_compiles_phsoft34_within_chunk_limit() {
+        let mut doc = Document::new("job_ok", 600.0, 400.0);
+        let cut_layer = doc.ensure_layer_for_pen(0);
+        let engrave_layer = doc.ensure_layer_for_pen(1);
+        if let Some(l) = doc.layers.iter_mut().find(|l| l.id == engrave_layer) {
+            l.params.work_mode = WorkMode::Engrave;
+            l.params.scan_gap_mm = 0.5;
+        }
+        doc.add_entity(cut_layer, rect_path(10.0, 10.0, 50.0, 50.0), None);
+        doc.add_entity(engrave_layer, rect_path(20.0, 20.0, 40.0, 30.0), None);
+
+        let plan = build_cam_plan(
+            &doc,
+            &CheckConfig::default(),
+            &OptimizeConfig {
+                lead_kind: LeadType::Line,
+                lead_in_mm: 2.0,
+                lead_out_mm: 1.5,
+                ..Default::default()
+            },
+            120.0,
+            45.0,
+        );
+        assert_eq!(plan.blocking_error_count, 0);
+        assert!(plan.stats.total_cut_mm > 159.0);
+        assert!(plan.stats.total_engrave_mm > 0.0);
+        assert!(plan.cost.total_cost > 0.0);
+
+        let compiled = compile_to_phsoft(
+            &plan.toolpath,
+            &doc.layers,
+            WireProfile::PhSoft34,
+            FramingMode::Checksum16Header,
+        )
+        .expect("should compile");
+        assert!(!compiled.packets.is_empty());
+        for pkt in &compiled.packets {
+            assert!(pkt.len() <= DEFAULT_CHUNK_SIZE);
+        }
+
+        // Empty toolpath rejects compilation cleanly.
+        let empty = ToolpathProgram::default();
+        assert!(matches!(
+            compile_to_phsoft(&empty, &[], WireProfile::PhSoft34, FramingMode::RawStream),
+            Err(CamError::EmptyToolpath)
+        ));
+    }
+}

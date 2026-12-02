@@ -1,0 +1,21 @@
+[package]
+name = "bw-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "BeeWorks CLI for controller diagnostics, calibration, CAD operations, and multi-format import"
+
+[[bin]]
+name = "beeworks-cli"
+path = "src/main.rs"
+
+[dependencies]
+bw-protocol = { path = "../bw-protocol" }
+bw-comm = { path = "../bw-comm" }
+bw-cad = { path = "../bw-cad" }
+bw-import = { path = "../bw-import" }
+bw-cam = { path = "../bw-cam" }
+clap.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

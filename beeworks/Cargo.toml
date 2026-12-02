@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/bw-protocol",
+    "crates/bw-comm",
+    "crates/bw-cad",
+    "crates/bw-import",
+    "crates/bw-cam",
+    "crates/bw-cli",
+    "apps/beeworks-desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["BeeWorks"]
+
+[workspace.dependencies]
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = "4"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+cavalier_contours = "0.6"
+usvg = "0.45"
+dxf = "0.6"
+lopdf = "0.34"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tiff", "webp"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

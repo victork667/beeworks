@@ -1,0 +1,225 @@
+export type WorkMode =
+  | "Cut"
+  | "Engrave"
+  | "Hole"
+  | "CenterHole"
+  | "EngraveThenCut";
+
+export type EngraveDirection =
+  | "XSwing"
+  | "XUnilateralism"
+  | "YSwing"
+  | "YUnilateralism";
+
+export type SortAlgorithm =
+  | "None"
+  | "NearestNeighbor"
+  | "TwoOpt"
+  | "ByLayer";
+
+export type LeadType = "None" | "Line" | "Arc90" | "ArcPlusLine";
+
+export type MoveKind = "Rapid" | "Cut" | "Engrave" | "LeadIn" | "LeadOut";
+
+export type AlignOp =
+  | "center_on_bed"
+  | "center_horizontal"
+  | "center_vertical"
+  | "left"
+  | "right"
+  | "top"
+  | "bottom";
+
+export type BooleanOp = "weld" | "trim" | "intersect" | "xor";
+
+export type ToolKind =
+  | "select"
+  | "rect"
+  | "ellipse"
+  | "polygon"
+  | "line"
+  | "simulate";
+
+export interface Point2 {
+  x: number;
+  y: number;
+}
+
+export interface BBox2 {
+  min_x: number;
+  min_y: number;
+  max_x: number;
+  max_y: number;
+}
+
+export interface LayerParams {
+  pen_index: number;
+  work_mode: WorkMode;
+  is_output: boolean;
+  air_blow: boolean;
+  use_laser1: boolean;
+  use_laser2: boolean;
+  speed_mms: number;
+  laser1_work_power_pct: number;
+  laser1_corner_power_pct: number;
+  laser2_work_power_pct: number;
+  laser2_corner_power_pct: number;
+  overlap_mm: number;
+  laser_on_delay_ms: number;
+  laser_off_delay_ms: number;
+  scan_gap_mm: number;
+  engrave_direction: EngraveDirection;
+}
+
+export interface Layer {
+  id: number;
+  name: string;
+  color_hex: string;
+  params: LayerParams;
+}
+
+export interface PaletteItemDto {
+  pen_index: number;
+  name: string;
+  hex: string;
+  rgb: [number, number, number];
+  default_mode: WorkMode;
+}
+
+export interface RenderSubpathDto {
+  points: Point2[];
+  closed: boolean;
+}
+
+export interface RenderEntityDto {
+  id: number;
+  layer_id: number;
+  group_id: number | null;
+  name: string | null;
+  visible: boolean;
+  locked: boolean;
+  color_hex: string;
+  bbox: BBox2 | null;
+  subpaths: RenderSubpathDto[];
+}
+
+export interface GeometryIssue {
+  entity_id: number;
+  layer_id: number;
+  kind: string;
+  severity: "Warning" | "Error";
+  message: string;
+  auto_fixable: boolean;
+}
+
+export interface ToolpathSegment {
+  kind: MoveKind;
+  layer_id: number;
+  entity_id: number | null;
+  start: Point2;
+  end: Point2;
+  speed_mms: number;
+  power_pct: number;
+  nesting_depth: number;
+}
+
+export interface ToolpathProgram {
+  name: string;
+  segments: ToolpathSegment[];
+  rapid_speed_mms: number;
+  corner_overhead_s: number;
+}
+
+export interface SimulationStats {
+  total_cut_mm: number;
+  total_engrave_mm: number;
+  total_lead_mm: number;
+  total_rapid_mm: number;
+  estimated_cut_time_s: number;
+  estimated_engrave_time_s: number;
+  estimated_rapid_time_s: number;
+  estimated_total_time_s: number;
+  segment_count: number;
+  rapid_jump_count: number;
+}
+
+export interface CostEstimate {
+  machine_cost: number;
+  material_cost: number;
+  total_cost: number;
+}
+
+export interface CamPlan {
+  issues: GeometryIssue[];
+  blocking_error_count: number;
+  toolpath: ToolpathProgram;
+  stats: SimulationStats;
+  cost: CostEstimate;
+}
+
+export interface WorkspaceSnapshot {
+  doc_name: string;
+  bed_width_mm: number;
+  bed_height_mm: number;
+  layers: Layer[];
+  entities: RenderEntityDto[];
+  palette: PaletteItemDto[];
+  can_undo: boolean;
+  can_redo: boolean;
+  layer_errors: string[];
+  cam_plan: CamPlan | null;
+}
+
+export interface CamRunReq {
+  inside_first: boolean;
+  algorithm: SortAlgorithm;
+  auto_start_point: boolean;
+  lead_kind: LeadType;
+  lead_in_mm: number;
+  lead_out_mm: number;
+  kerf_mm: number;
+  hourly_rate: number;
+  material_cost_m2: number;
+}
+
+export interface CompiledSummaryDto {
+  profile: string;
+  raw_bytes_len: number;
+  packet_count: number;
+  max_packet_len: number;
+  estimated_total_time_s: number;
+  header_preview_hex: string;
+}
+
+export interface SerialPortDto {
+  port_name: string;
+  vid: number;
+  pid: number;
+  is_ftdi: boolean;
+  product: string | null;
+  serial_number: string | null;
+}
+
+export interface HardwareProbeDto {
+  endpoint_label: string;
+  machine_key: string;
+  board_tag: string;
+  secondary_code: string;
+  head_x_mm: number | null;
+  head_y_mm: number | null;
+  origin_x_mm: number | null;
+  origin_y_mm: number | null;
+  work_area_x_mm: number | null;
+  work_area_y_mm: number | null;
+  status_flags_hex: string | null;
+}
+
+export interface PulseCalibrationDto {
+  new_um: number;
+  error_pct: number;
+}
+
+export interface RotaryCalibrationDto {
+  pulses_per_round: number;
+  rotary_pulse_unit_um: number | null;
+}

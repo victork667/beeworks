@@ -1,0 +1,12 @@
+[package]
+name = "bw-cad"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "BeeWorks canonical 2D vector CAD engine (mm, f64, Bezier, Corel-style ops, booleans, kerf)"
+
+[dependencies]
+bw-protocol = { path = "../bw-protocol" }
+cavalier_contours.workspace = true
+serde.workspace = true
+thiserror.workspace = true

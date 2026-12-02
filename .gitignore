@@ -1,0 +1,19 @@
+# Referência proprietária de terceiros (somente leitura local — nunca versionar)
+/LaserSoft-V7.22.20/
+
+# Artefatos de build Rust e Node/Vite
+/beeworks/target/
+**/target/
+**/node_modules/
+/beeworks/apps/beeworks-desktop/dist/
+**/dist/
+
+# Logs, temporários, ambiente e dumps locais de hardware
+*.log
+*.tmp
+.env
+.env.*
+Thumbs.db
+.DS_Store
+/beeworks/backup-*.json
+/beeworks/*.bin

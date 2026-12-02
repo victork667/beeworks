@@ -1,0 +1,28 @@
+[package]
+name = "beeworks-desktop"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "BeeWorks Tauri v2 desktop application: Corel-style vector CAD, multi-format import, CAM optimizer, and read-only controller diagnostics"
+
+[lib]
+name = "beeworks_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "beeworks-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+base64 = "0.22"
+serde.workspace = true
+serde_json.workspace = true
+bw-protocol = { path = "../../../crates/bw-protocol" }
+bw-comm = { path = "../../../crates/bw-comm" }
+bw-cad = { path = "../../../crates/bw-cad" }
+bw-import = { path = "../../../crates/bw-import" }
+bw-cam = { path = "../../../crates/bw-cam" }

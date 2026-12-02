@@ -1,0 +1,12 @@
+[package]
+name = "bw-comm"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Low-RAM hardware transport layer (FTDI USB VCP + UDP IPv4) for laser controllers"
+
+[dependencies]
+bw-protocol = { path = "../bw-protocol" }
+serialport.workspace = true
+serde.workspace = true
+tracing.workspace = true
