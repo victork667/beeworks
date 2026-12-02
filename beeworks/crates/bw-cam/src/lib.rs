@@ -604,4 +604,62 @@ mod tests {
         assert_eq!(max_x_um, 100_000);
         assert_eq!(max_y_um, 70_000);
     }
+
+    #[test]
+    fn phsoft34_matches_workprocess_box_header_laser1_enable_and_moves() {
+        let mut doc = Document::new("workprocess_cut", 600.0, 400.0);
+        let cut_layer = doc.ensure_layer_for_pen(0);
+        if let Some(l) = doc.layers.iter_mut().find(|l| l.id == cut_layer) {
+            l.params.work_mode = WorkMode::Cut;
+            l.params.use_laser1 = true;
+            l.params.laser1_work_power_pct = 100.0;
+            l.params.laser1_corner_power_pct = 50.0;
+            l.params.speed_mms = 20.0;
+        }
+        // Small 5x4 mm rectangle triggers compact 2-byte relative opcodes (0xAA / 0xAB).
+        doc.add_entity(cut_layer, rect_path(10.0, 20.0, 15.0, 24.0), None);
+
+        let plan = build_cam_plan(
+            &doc,
+            &CheckConfig::default(),
+            &OptimizeConfig::default(),
+            100.0,
+            40.0,
+        );
+        assert_eq!(plan.blocking_error_count, 0);
+        let compiled = compile_to_phsoft(
+            &plan.toolpath,
+            &doc.layers,
+            WireProfile::PhSoft34,
+            FramingMode::RawStream,
+        )
+        .unwrap();
+        let raw = &compiled.raw_bytes;
+
+        // No legacy invalid [0xC0, 0x01] header; begins with WorkProcess anchor + init.
+        assert!(!raw.starts_with(&[0xC0, 0x01]));
+        assert!(raw.starts_with(&[0xD8, 0x10, 0xD8, 0x00]));
+        assert!(raw.windows(2).any(|w| w == [0xE7, 0x04]));
+        assert!(raw.ends_with(&[0xE7, 0x00, 0xD7]));
+
+        // Laser 1 enable + Cut mode + 0xC9 0x02 speed + 0xC6 0x01/0x02 100% power + active cut power.
+        assert!(raw.windows(3).any(|w| w == [0xCA, 0x01, 0x02]));
+        assert!(raw.windows(3).any(|w| w == [0xCA, 0x01, 0x14]));
+        assert!(raw.windows(3).any(|w| w == [0xCA, 0x01, 0x17]));
+        assert!(raw.windows(2).any(|w| w == [0xC9, 0x02]));
+        assert!(raw.windows(4).any(|w| w == [0xC6, 0x02, 0x7F, 0x7F]));
+        assert!(raw.windows(3).any(|w| w == [0xC8, 0x7F, 0x7F]));
+        assert!(raw.windows(3).any(|w| w == [0xCD, 0x7F, 0x7F]));
+
+        // Decode E7 04 dimensions (5000 x 4000 um).
+        let idx_box = raw.windows(2).position(|w| w == [0xE7, 0x04]).unwrap();
+        assert_eq!(&raw[idx_box + 2..idx_box + 6], &[0x00, 0x01, 0x00, 0x01]);
+        let box_w = bw_protocol::decode_i32_um(raw[idx_box + 6..idx_box + 11].try_into().unwrap()).unwrap();
+        let box_h = bw_protocol::decode_i32_um(raw[idx_box + 11..idx_box + 16].try_into().unwrap()).unwrap();
+        assert_eq!(box_w, 5_000);
+        assert_eq!(box_h, 4_000);
+
+        // Expect compact relative cut opcodes (0xAA = dx only, 0xAB = dy only) for 5x4 mm square.
+        assert!(raw.contains(&0xAA) || raw.contains(&0xAB));
+    }
 }
