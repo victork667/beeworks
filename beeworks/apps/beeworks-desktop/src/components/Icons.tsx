@@ -254,3 +254,76 @@ export function IconNudge({ size = 15 }: IconProps) {
     </svg>
   );
 }
+
+export function IconBeeHex({ size = 14 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <polygon
+        points="10,2 17,6 17,14 10,18 3,14 3,6"
+        stroke="#F5B800"
+        strokeWidth="1.6"
+        fill="#2E260C"
+      />
+      <circle cx="10" cy="8.2" r="2" fill="#F5B800" />
+      <ellipse cx="10" cy="12.8" rx="2.6" ry="2.2" fill="#F5B800" />
+    </svg>
+  );
+}
+
+export function IconHoneycombCluster({ size = 44 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" fill="none" aria-hidden="true">
+      <polygon points="16,4 25,9 25,19 16,24 7,19 7,9" stroke="#F5B800" strokeWidth="1.3" />
+      <polygon points="32,13 41,18 41,28 32,33 23,28 23,18" stroke="#F5B800" strokeWidth="1.3" />
+      <polygon points="16,24 25,29 25,39 16,44 7,39 7,29" stroke="#F5B800" strokeWidth="1.3" />
+    </svg>
+  );
+}
+
+export function IconFitBed({ size = 15 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none">
+      <rect x="3" y="3" width="14" height="14" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2 2" />
+      <rect x="6.5" y="6.5" width="7" height="7" stroke="#F5B800" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+export function IconRulers({ size = 15 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none">
+      <path d="M3.5 4H16.5V8H8V16.5H3.5V4Z" stroke="currentColor" strokeWidth="1.4" />
+      <line x1="10" y1="4" x2="10" y2="6.2" stroke="#F5B800" strokeWidth="1.2" />
+      <line x1="13" y1="4" x2="13" y2="6.2" stroke="#F5B800" strokeWidth="1.2" />
+      <line x1="3.5" y1="10.5" x2="5.7" y2="10.5" stroke="#F5B800" strokeWidth="1.2" />
+      <line x1="3.5" y1="13.5" x2="5.7" y2="13.5" stroke="#F5B800" strokeWidth="1.2" />
+    </svg>
+  );
+}
+
+export function IconGrid({ size = 15 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none">
+      <path d="M3.5 7.5H16.5M3.5 12.5H16.5M7.5 3.5V16.5M12.5 3.5V16.5" stroke="currentColor" strokeWidth="1.3" />
+    </svg>
+  );
+}
+
+export function IconGuides({ size = 15 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none">
+      <line x1="3.5" y1="10" x2="16.5" y2="10" stroke="#38BDF8" strokeWidth="1.5" strokeDasharray="2.2 1.8" />
+      <line x1="10" y1="3.5" x2="10" y2="16.5" stroke="#38BDF8" strokeWidth="1.5" strokeDasharray="2.2 1.8" />
+    </svg>
+  );
+}
+
+export function IconMagnet({ size = 15 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none">
+      <path d="M6 4V11C6 13.8 7.8 15.5 10 15.5C12.2 15.5 14 13.8 14 11V4" stroke="currentColor" strokeWidth="1.6" />
+      <line x1="4.5" y1="6.5" x2="7.5" y2="6.5" stroke="#F5B800" strokeWidth="1.6" />
+      <line x1="12.5" y1="6.5" x2="15.5" y2="6.5" stroke="#F5B800" strokeWidth="1.6" />
+    </svg>
+  );
+}

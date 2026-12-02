@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import logoUrl from "../assets/logo.jpg";
+import { IconBeeHex, IconHoneycombCluster } from "./Icons";
 import type { AlignOp, BooleanOp } from "../types/beeworks";
 
 interface Props {
@@ -287,13 +288,13 @@ export function MenuBar(props: Props) {
       </div>
 
       <div className="menu-bar-right mono">
-        <svg width="18" height="14" viewBox="0 0 18 14" fill="none" aria-hidden="true">
-          <polygon points="4,1 8,3.2 8,7.8 4,10 0,7.8 0,3.2" stroke="#2A2E37" strokeWidth="1" />
-          <polygon points="10,4 14,6.2 14,10.8 10,13 6,10.8 6,6.2" stroke="#2A2E37" strokeWidth="1" />
-        </svg>
+        <IconHoneycombCluster size={18} />
         <span>{props.docName}</span>
         <span>·</span>
-        <span style={{ color: "var(--gold-hover)" }}>BeeWorks Desktop</span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--gold-hover)" }}>
+          <IconBeeHex size={13} />
+          BeeWorks Desktop
+        </span>
       </div>
     </div>
   );

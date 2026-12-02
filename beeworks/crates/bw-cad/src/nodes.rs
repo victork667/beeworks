@@ -188,6 +188,29 @@ pub fn segment_to_curve(path: &mut Path2D, sp_idx: usize, seg_idx: usize) -> Res
     Ok(())
 }
 
+/// Updates `handle_out` of `seg_idx` and `handle_in` of the next node directly (CorelDRAW F10 direct curve drag).
+pub fn set_segment_handles(
+    path: &mut Path2D,
+    sp_idx: usize,
+    seg_idx: usize,
+    handle_out: Point2,
+    handle_in: Point2,
+) -> Result<()> {
+    let sp = path
+        .subpaths
+        .get_mut(sp_idx)
+        .ok_or_else(|| CadError::InvalidGeometry("subpath index out of bounds".into()))?;
+    let n = sp.nodes.len();
+    let max_seg = if sp.closed { n } else { n.saturating_sub(1) };
+    if seg_idx >= max_seg || n < 2 {
+        return Err(CadError::InvalidGeometry("segment index out of bounds".into()));
+    }
+    let next_idx = (seg_idx + 1) % n;
+    sp.nodes[seg_idx].handle_out = Some(handle_out);
+    sp.nodes[next_idx].handle_in = Some(handle_in);
+    Ok(())
+}
+
 pub fn close_subpath(path: &mut Path2D, sp_idx: usize) -> Result<()> {
     let sp = path
         .subpaths

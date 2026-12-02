@@ -180,27 +180,39 @@ input[type="number"] {
   color: var(--ink-muted);
 }
 
-/* 2. Standard Toolbar (85/10/5 sobriety: neutral active toggles, gold reserved for focus/CTA) */
+/* 2. Standard Toolbar (Organized capsules, 85/10/5 sobriety) */
 .standard-bar {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   padding: 0 8px;
   background: var(--bg-graphite);
   border-bottom: 1px solid var(--border-hair);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.bar-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 5px;
+  background: rgba(13, 14, 16, 0.55);
+  border: 1px solid var(--border-hair);
 }
 
 .bar-sep {
   width: 1px;
   height: 20px;
-  margin: 0 4px;
+  margin: 0 2px;
   background: var(--border-hair);
   flex-shrink: 0;
 }
 
 .icon-btn {
-  height: 26px;
-  min-width: 26px;
+  height: 24px;
+  min-width: 24px;
   padding: 0 6px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
@@ -209,9 +221,10 @@ input[type="number"] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background 130ms ease, border-color 130ms ease, color 130ms ease, opacity 130ms ease;
 }
 
 .icon-btn:hover:not(:disabled) {
@@ -222,8 +235,52 @@ input[type="number"] {
 
 .icon-btn.active {
   background: var(--bg-elevated);
-  border-color: var(--state-preview);
+  border-color: var(--border-hair);
   color: var(--ink-primary);
+}
+
+.bar-toggle-btn {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.bar-toggle-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+}
+
+.bar-toggle-btn.active {
+  background: var(--bg-elevated);
+  border-color: var(--border-hair);
+  color: var(--ink-primary);
+}
+
+.toggle-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #464D5B;
+  transition: background 130ms ease, box-shadow 130ms ease;
+}
+
+.bar-toggle-btn.active .toggle-dot {
+  background: var(--state-ready);
+  box-shadow: 0 0 6px rgba(45, 212, 191, 0.55);
+}
+
+.bar-toggle-btn.snap-main.active .toggle-dot {
+  background: var(--gold-primary);
+  box-shadow: 0 0 6px rgba(245, 184, 0, 0.55);
 }
 
 .icon-btn:disabled {
@@ -232,29 +289,40 @@ input[type="number"] {
 }
 
 .compact-select {
-  height: 26px;
+  height: 24px;
   padding: 0 6px;
   border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   border: 1px solid var(--border-hair);
   color: var(--ink-primary);
   outline: none;
+  transition: border-color 130ms ease;
 }
 
 .compact-select:focus {
   border-color: var(--gold-primary);
 }
 
-/* 3. Contextual Property Bar (Clean BeeWorks inputs) */
+/* 3. Contextual Property Bar (Sectioned BeeWorks layout) */
 .property-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 0 8px;
   background: var(--bg-graphite);
   border-bottom: 1px solid var(--border-hair);
   overflow-x: auto;
   white-space: nowrap;
+}
+
+.prop-section {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(13, 14, 16, 0.42);
+  border: 1px solid rgba(42, 46, 55, 0.8);
 }
 
 .prop-group {
@@ -266,6 +334,19 @@ input[type="number"] {
 .prop-label {
   font-size: 11px;
   color: var(--ink-secondary);
+}
+
+.prop-badge-hex {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--gold-tint);
+  border: 1px solid rgba(245, 184, 0, 0.35);
+  color: var(--gold-hover);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .prop-input-wrap {
@@ -562,12 +643,23 @@ input[type="number"] {
 }
 
 .layer-table-wrap {
+  position: relative;
   flex: 1;
   overflow-y: auto;
   background: var(--bg-obsidian);
 }
 
+.dock-watermark {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  opacity: 0.11;
+  pointer-events: none;
+}
+
 .layer-table {
+  position: relative;
+  z-index: 1;
   width: 100%;
   border-collapse: collapse;
   font-size: 11px;
@@ -576,6 +668,7 @@ input[type="number"] {
 .layer-table th {
   position: sticky;
   top: 0;
+  z-index: 2;
   background: var(--bg-elevated);
   color: var(--ink-muted);
   font-weight: 500;
@@ -588,6 +681,7 @@ input[type="number"] {
   padding: 4px 6px;
   border-bottom: 1px solid #1B1E24;
   vertical-align: middle;
+  transition: background 130ms ease, opacity 130ms ease;
 }
 
 .layer-table tr {
@@ -601,6 +695,49 @@ input[type="number"] {
 .layer-table tr.selected td {
   background: var(--gold-tint);
   color: var(--gold-hover);
+}
+
+.layer-table tr.row-disabled td {
+  opacity: 0.52;
+}
+
+.output-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 6px 0 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hair);
+  background: var(--bg-graphite);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.output-switch-thumb {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #555D6D;
+  transition: background 130ms ease, transform 130ms ease;
+}
+
+.output-switch.on {
+  background: rgba(45, 212, 191, 0.14);
+  border-color: var(--state-ready);
+  color: var(--state-ready);
+}
+
+.output-switch.on .output-switch-thumb {
+  background: var(--state-ready);
+}
+
+.output-switch:hover {
+  border-color: var(--gold-primary);
 }
 
 .layer-color-cell {
@@ -620,6 +757,7 @@ input[type="number"] {
 }
 
 .machine-dock {
+  position: relative;
   padding: 8px;
   display: flex;
   flex-direction: column;

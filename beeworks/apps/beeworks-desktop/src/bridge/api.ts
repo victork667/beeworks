@@ -714,6 +714,13 @@ class LocalFallbackStore {
     return this.buildSnapshot();
   }
 
+  toggleLayerOutput(layerId: number, isOutput: boolean) {
+    this.checkpoint();
+    const layer = this.active().snap.layers.find((l) => l.id === layerId);
+    if (layer) layer.params.is_output = isOutput;
+    return this.buildSnapshot();
+  }
+
   undo() {
     const tab = this.active();
     const prev = tab.undoStack.pop();
@@ -762,6 +769,13 @@ class LocalFallbackStore {
       | { op: "delete_node"; subpath_idx: number; node_idx: number }
       | { op: "segment_to_line"; subpath_idx: number; seg_idx: number }
       | { op: "segment_to_curve"; subpath_idx: number; seg_idx: number }
+      | {
+          op: "set_segment_handles";
+          subpath_idx: number;
+          seg_idx: number;
+          handle_out: Point2;
+          handle_in: Point2;
+        }
   ): WorkspaceSnapshot {
     const tab = this.active();
     const ent = tab.snap.entities.find((e) => e.id === entityId);
@@ -845,6 +859,12 @@ class LocalFallbackStore {
         const b = sp.nodes[(edit.seg_idx + 1) % count];
         a.handle_out = lerpPt(a.pos, b.pos, 1 / 3);
         b.handle_in = lerpPt(a.pos, b.pos, 2 / 3);
+      }
+    } else if (edit.op === "set_segment_handles") {
+      const count = sp.nodes.length;
+      if (count >= 2) {
+        sp.nodes[edit.seg_idx].handle_out = { ...edit.handle_out };
+        sp.nodes[(edit.seg_idx + 1) % count].handle_in = { ...edit.handle_in };
       }
     }
 
@@ -1242,7 +1262,7 @@ export const beeworksApi = {
   toggleLayerOutput: (layer_id: number, is_output: boolean): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("toggle_layer_output", { req: { layer_id, is_output } })
-      : Promise.resolve(fallback.getWorkspace()),
+      : Promise.resolve(fallback.toggleLayerOutput(layer_id, is_output)),
 
   undo: (): Promise<WorkspaceSnapshot> =>
     isTauriRuntime() ? invoke("undo_action") : Promise.resolve(fallback.undo()),
@@ -1341,6 +1361,13 @@ export const beeworksApi = {
       | { op: "delete_node"; subpath_idx: number; node_idx: number }
       | { op: "segment_to_line"; subpath_idx: number; seg_idx: number }
       | { op: "segment_to_curve"; subpath_idx: number; seg_idx: number }
+      | {
+          op: "set_segment_handles";
+          subpath_idx: number;
+          seg_idx: number;
+          handle_out: Point2;
+          handle_in: Point2;
+        }
   ): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("commit_node_edit", { req: { entity_id, edit } })

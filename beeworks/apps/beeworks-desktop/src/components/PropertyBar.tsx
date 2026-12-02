@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   IconAlign,
+  IconBeeHex,
   IconBreakApart,
   IconCombine,
   IconConvertToCurves,
@@ -193,11 +194,13 @@ export function PropertyBar(props: Props) {
   if (props.activeTool === "shape") {
     return (
       <div className="property-bar">
-        <span className="prop-label" style={{ color: "var(--gold-hover)", fontWeight: 600 }}>
-          Editor de Nós (F10):
+        <span className="prop-badge-hex">
+          <IconBeeHex size={13} />
+          Nós (F10)
         </span>
 
-        <div className="prop-group">
+        <div className="prop-section">
+          <span className="prop-label" style={{ color: "var(--ink-muted)" }}>Tipo:</span>
           <button
             type="button"
             className={`icon-btn ${props.selectedNode?.node_type === "Cusp" ? "active" : ""}`}
@@ -227,9 +230,8 @@ export function PropertyBar(props: Props) {
           </button>
         </div>
 
-        <div className="bar-sep" />
-
-        <div className="prop-group">
+        <div className="prop-section">
+          <span className="prop-label" style={{ color: "var(--ink-muted)" }}>Segmento:</span>
           <button
             type="button"
             className="icon-btn"
@@ -268,9 +270,8 @@ export function PropertyBar(props: Props) {
           </button>
         </div>
 
-        <div className="bar-sep" />
-
-        <div className="prop-group">
+        <div className="prop-section">
+          <span className="prop-label" style={{ color: "var(--ink-muted)" }}>Contorno:</span>
           <button
             type="button"
             className="icon-btn"
@@ -306,17 +307,20 @@ export function PropertyBar(props: Props) {
             title="Definir como ponto inicial do laser"
             style={{ color: props.selectedNode ? "var(--gold-hover)" : undefined }}
           >
-            ★ Início Laser
+            ★ Início
           </button>
         </div>
 
-        {props.selectedNode && (
-          <>
-            <div className="bar-sep" />
-            <span className="mono" style={{ fontSize: 11, color: "var(--ink-secondary)" }}>
-              Nó X:{props.selectedNode.pos.x.toFixed(2)} Y:{props.selectedNode.pos.y.toFixed(2)} mm
+        {props.selectedNode ? (
+          <div className="prop-section">
+            <span className="mono" style={{ fontSize: 11, color: "var(--gold-hover)" }}>
+              X:{props.selectedNode.pos.x.toFixed(2)} Y:{props.selectedNode.pos.y.toFixed(2)} mm
             </span>
-          </>
+          </div>
+        ) : (
+          <span className="prop-label" style={{ color: "var(--ink-muted)" }}>
+            Arraste linha p/ curvar · Duplo clique: +Nó
+          </span>
         )}
 
         {selEntity?.corner_radii && (
@@ -535,8 +539,13 @@ export function PropertyBar(props: Props) {
   if (!selBb) {
     return (
       <div className="property-bar">
-        <div className="prop-group">
-          <span className="prop-label">Mesa:</span>
+        <span className="prop-badge-hex">
+          <IconBeeHex size={13} />
+          Mesa &amp; Precisão
+        </span>
+
+        <div className="prop-section">
+          <span className="prop-label">Área:</span>
           <div className="prop-input-wrap">
             <input
               type="number"
@@ -572,10 +581,8 @@ export function PropertyBar(props: Props) {
           </div>
         </div>
 
-        <div className="bar-sep" />
-
-        <div className="prop-group">
-          <span className="prop-label">Unidades:</span>
+        <div className="prop-section">
+          <span className="prop-label">Unidade:</span>
           <select
             className="compact-select"
             value={props.unitMode}
@@ -584,15 +591,13 @@ export function PropertyBar(props: Props) {
               e.currentTarget.blur();
             }}
           >
-            <option value="mm">milímetros (mm)</option>
-            <option value="cm">centímetros (cm)</option>
+            <option value="mm">mm</option>
+            <option value="cm">cm</option>
           </select>
         </div>
 
-        <div className="bar-sep" />
-
-        <div className="prop-group">
-          <span className="prop-label">Nudge:</span>
+        <div className="prop-section" title="Distância movida pelas setas (pressione Enter no canvas para ajuste rápido)">
+          <span className="prop-label">Desloc. (Enter):</span>
           <div className="prop-input-wrap">
             <input
               type="number"
@@ -609,9 +614,7 @@ export function PropertyBar(props: Props) {
           </div>
         </div>
 
-        <div className="bar-sep" />
-
-        <div className="prop-group">
+        <div className="prop-section">
           <span className="prop-label">Duplicar:</span>
           <div className="prop-input-wrap">
             <input
@@ -641,9 +644,7 @@ export function PropertyBar(props: Props) {
           </div>
         </div>
 
-        <div className="bar-sep" />
-
-        <div className="prop-group">
+        <div className="prop-section">
           <span className="prop-label">Grade:</span>
           <div className="prop-input-wrap">
             <input

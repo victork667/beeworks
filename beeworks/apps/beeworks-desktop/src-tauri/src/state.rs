@@ -4,9 +4,10 @@ use bw_cad::{
     combine_entities, create_ellipse_mode, create_star_or_polygon, delete_node, group_entities,
     insert_node_de_casteljau, join_end_nodes, move_node, move_node_handle, offset_path,
     rectangle_with_4_radii, reverse_subpath, segment_to_curve, segment_to_line, set_node_type,
-    set_start_node, simplify_polyline_rdp, swatch_for_pen, transform_entities, ungroup_entities,
-    vectorize_text, AlignOp, BBox2, BooleanOpKind, CommandHistory, Document, EllipseMode, Entity,
-    Layer, NodeType, Path2D, Point2, SubPath, Transform2D, BEEWORKS_DEFAULT_PALETTE,
+    set_segment_handles, set_start_node, simplify_polyline_rdp, swatch_for_pen, transform_entities,
+    ungroup_entities, vectorize_text, AlignOp, BBox2, BooleanOpKind, CommandHistory, Document,
+    EllipseMode, Entity, Layer, NodeType, Path2D, Point2, SubPath, Transform2D,
+    BEEWORKS_DEFAULT_PALETTE,
 };
 use bw_cam::{
     auto_fix_minimal_entities, build_cam_plan, compile_to_phsoft, CamPlan, CheckConfig, LeadType,
@@ -242,6 +243,12 @@ pub enum NodeEditOp {
     SegmentToCurve {
         subpath_idx: usize,
         seg_idx: usize,
+    },
+    SetSegmentHandles {
+        subpath_idx: usize,
+        seg_idx: usize,
+        handle_out: Point2,
+        handle_in: Point2,
     },
 }
 
@@ -1661,6 +1668,12 @@ impl AppState {
                 subpath_idx,
                 seg_idx,
             } => segment_to_curve(&mut path, subpath_idx, seg_idx),
+            NodeEditOp::SetSegmentHandles {
+                subpath_idx,
+                seg_idx,
+                handle_out,
+                handle_in,
+            } => set_segment_handles(&mut path, subpath_idx, seg_idx, handle_out, handle_in),
         }
         .map_err(|e| e.to_string())?;
 
@@ -2327,6 +2340,36 @@ mod tests {
                 op: NodeTopologyOp::SetStartNode,
             })
             .unwrap();
+
+        let h_out = Point2::new(70.0, 20.0);
+        let h_in = Point2::new(110.0, 20.0);
+        state
+            .commit_node_edit(CommitNodeEditReq {
+                entity_id: id,
+                edit: NodeEditOp::SetSegmentHandles {
+                    subpath_idx: 0,
+                    seg_idx: 0,
+                    handle_out: h_out,
+                    handle_in: h_in,
+                },
+            })
+            .unwrap();
+        let curved = state.get_entity_nodes(id).unwrap();
+        assert_eq!(curved.subpaths[0].nodes[0].handle_out, Some(h_out));
+        assert_eq!(curved.subpaths[0].nodes[1].handle_in, Some(h_in));
+        state
+            .commit_node_edit(CommitNodeEditReq {
+                entity_id: id,
+                edit: NodeEditOp::InsertNode {
+                    subpath_idx: 0,
+                    seg_idx: 0,
+                    t: 0.5,
+                },
+            })
+            .unwrap();
+        assert_eq!(state.get_entity_nodes(id).unwrap().subpaths[0].nodes.len(), 5);
+        state.undo();
+        assert_eq!(state.get_entity_nodes(id).unwrap().subpaths[0].nodes.len(), 4);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { IconBeeHex, IconHoneycombCluster } from "./Icons";
 import type {
   CamPlan,
   CompiledSummaryDto,
@@ -57,13 +58,19 @@ export function RightDock({
       {/* Upper: LaserSoft-style Layer Options table */}
       <div className="dock-section">
         <div className="dock-header">
-          <span>Camadas (Ordem de Corte)</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <IconBeeHex size={13} />
+            Camadas (Ordem de Corte)
+          </span>
           <span className="mono" style={{ color: "var(--ink-muted)", fontSize: 10 }}>
             Duplo clique: editar
           </span>
         </div>
 
         <div className="layer-table-wrap">
+          <div className="dock-watermark">
+            <IconHoneycombCluster size={56} />
+          </div>
           <table className="layer-table">
             <thead>
               <tr>
@@ -80,7 +87,7 @@ export function RightDock({
                 return (
                   <tr
                     key={layer.id}
-                    className={isSel ? "selected" : ""}
+                    className={`${isSel ? "selected" : ""} ${!layer.params.is_output ? "row-disabled" : ""}`}
                     onClick={() => onSelectLayer(layer.id)}
                     onDoubleClick={() => onEditLayer(layer)}
                   >
@@ -94,21 +101,26 @@ export function RightDock({
                     <td>{layer.params.work_mode}</td>
                     <td className="mono">{layer.params.speed_mms.toFixed(1)}</td>
                     <td className="mono">{layer.params.laser1_work_power_pct.toFixed(0)}%</td>
-                    <td
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleOutput(layer.id, !layer.params.is_output);
-                      }}
-                    >
-                      <span
-                        className="mono"
-                        style={{
-                          color: layer.params.is_output ? "var(--state-ready)" : "var(--ink-muted)",
-                          fontWeight: 700,
+                    <td>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={layer.params.is_output}
+                        className={`output-switch ${layer.params.is_output ? "on" : "off"}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleOutput(layer.id, !layer.params.is_output);
                         }}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        title={
+                          layer.params.is_output
+                            ? "Saída ativa (clique para desativar no corte)"
+                            : "Saída desativada (clique para ativar)"
+                        }
                       >
-                        {layer.params.is_output ? "✓" : "—"}
-                      </span>
+                        <span className="output-switch-thumb" />
+                        <span>{layer.params.is_output ? "ON" : "OFF"}</span>
+                      </button>
                     </td>
                   </tr>
                 );
@@ -148,13 +160,19 @@ export function RightDock({
       {/* Lower: LaserSoft-style Machine Control + BeeWorks zero-red cues */}
       <div className="dock-section">
         <div className="dock-header">
-          <span>Controle da Máquina</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <IconBeeHex size={13} />
+            Controle da Máquina
+          </span>
           <span className="mono" style={{ color: probe ? "var(--state-ready)" : "var(--ink-muted)", fontSize: 10 }}>
             {probe ? probe.machine_key || "Online" : "Modo Seguro"}
           </span>
         </div>
 
         <div className="machine-dock">
+          <div className="dock-watermark" style={{ bottom: 6, right: 8 }}>
+            <IconHoneycombCluster size={38} />
+          </div>
           <div className="machine-conn-row">
             <button type="button" className="btn-secondary" onClick={onScanPorts}>
               Buscar USB

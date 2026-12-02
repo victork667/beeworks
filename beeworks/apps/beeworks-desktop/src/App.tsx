@@ -345,6 +345,48 @@ export function App() {
     [applySnap, notify]
   );
 
+  const commitSegmentHandles = useCallback(
+    (entityId: number, subpathIdx: number, segIdx: number, handleOut: Point2, handleIn: Point2) => {
+      setEntityNodes((prev) => {
+        if (!prev || prev.entity_id !== entityId) return prev;
+        return {
+          ...prev,
+          corner_radii: null,
+          subpaths: prev.subpaths.map((sp, spI) => {
+            if (spI !== subpathIdx || sp.nodes.length < 2) return sp;
+            const n = sp.nodes.length;
+            const nextIdx = (segIdx + 1) % n;
+            return {
+              ...sp,
+              nodes: sp.nodes.map((node, i) => {
+                if (i === segIdx) return { ...node, handle_out: handleOut };
+                if (i === nextIdx) return { ...node, handle_in: handleIn };
+                return node;
+              }),
+            };
+          }),
+        };
+      });
+      beeworksApi
+        .commitNodeEdit(entityId, {
+          op: "set_segment_handles",
+          subpath_idx: subpathIdx,
+          seg_idx: segIdx,
+          handle_out: handleOut,
+          handle_in: handleIn,
+        })
+        .then((ws) => {
+          applySnap(ws);
+          beeworksApi.getEntityNodes(entityId).then(setEntityNodes).catch(() => {});
+        })
+        .catch((e) => {
+          beeworksApi.getEntityNodes(entityId).then(setEntityNodes).catch(() => {});
+          notify(String(e), true);
+        });
+    },
+    [applySnap, notify]
+  );
+
   const commitNudgeMove = useCallback(
     (
       stepMm: number,
@@ -961,6 +1003,10 @@ export function App() {
               if (!entityNodes) return;
               commitHandleMove(entityNodes.entity_id, subpath_idx, node_idx, is_out, new_pos);
             }}
+            onCommitSegmentHandles={(subpath_idx, seg_idx, handle_out, handle_in) => {
+              if (!entityNodes) return;
+              commitSegmentHandles(entityNodes.entity_id, subpath_idx, seg_idx, handle_out, handle_in);
+            }}
             onInsertNodeAtSeg={(subpath_idx, seg_idx, t) => {
               if (!entityNodes) return;
               const eid = entityNodes.entity_id;
@@ -983,6 +1029,36 @@ export function App() {
                   beeworksApi.getEntityNodes(eid).then(setEntityNodes).catch(() => {});
                 })
                 .catch((e) => notify(String(e), true));
+            }}
+            onNodeContextAction={(action, ref) => {
+              if (!entityNodes) return;
+              const eid = entityNodes.entity_id;
+              const finish = (ws: WorkspaceSnapshot, msg?: string) => {
+                applySnap(ws);
+                beeworksApi.getEntityNodes(eid).then(setEntityNodes).catch(() => {});
+                if (msg) notify(msg);
+              };
+              if (action === "add_node" && ref.segIdx !== undefined) {
+                beeworksApi.commitNodeEdit(eid, { op: "insert_node", subpath_idx: ref.subpathIdx, seg_idx: ref.segIdx, t: ref.t ?? 0.5 }).then((ws) => finish(ws)).catch((e) => notify(String(e), true));
+              } else if (action === "to_curve" && ref.segIdx !== undefined) {
+                beeworksApi.commitNodeEdit(eid, { op: "segment_to_curve", subpath_idx: ref.subpathIdx, seg_idx: ref.segIdx }).then((ws) => finish(ws)).catch((e) => notify(String(e), true));
+              } else if (action === "to_line" && ref.segIdx !== undefined) {
+                beeworksApi.commitNodeEdit(eid, { op: "segment_to_line", subpath_idx: ref.subpathIdx, seg_idx: ref.segIdx }).then((ws) => finish(ws)).catch((e) => notify(String(e), true));
+              } else if (action === "cusp" && ref.nodeIdx !== undefined) {
+                beeworksApi.commitNodeEdit(eid, { op: "set_node_type", subpath_idx: ref.subpathIdx, node_idx: ref.nodeIdx, node_type: "Cusp" }).then((ws) => finish(ws)).catch((e) => notify(String(e), true));
+              } else if (action === "smooth" && ref.nodeIdx !== undefined) {
+                beeworksApi.commitNodeEdit(eid, { op: "set_node_type", subpath_idx: ref.subpathIdx, node_idx: ref.nodeIdx, node_type: "Smooth" }).then((ws) => finish(ws)).catch((e) => notify(String(e), true));
+              } else if (action === "symmetrical" && ref.nodeIdx !== undefined) {
+                beeworksApi.commitNodeEdit(eid, { op: "set_node_type", subpath_idx: ref.subpathIdx, node_idx: ref.nodeIdx, node_type: "Symmetrical" }).then((ws) => finish(ws)).catch((e) => notify(String(e), true));
+              } else if (action === "del_node" && ref.nodeIdx !== undefined) {
+                beeworksApi.commitNodeEdit(eid, { op: "delete_node", subpath_idx: ref.subpathIdx, node_idx: ref.nodeIdx }).then((ws) => { finish(ws); setSelectedNodeRef(null); }).catch((e) => notify(String(e), true));
+              } else if (action === "break" && ref.nodeIdx !== undefined) {
+                beeworksApi.nodeTopologyOp(eid, ref.subpathIdx, ref.nodeIdx, "break_at_node").then((ws) => finish(ws)).catch((e) => notify(String(e), true));
+              } else if (action === "close") {
+                beeworksApi.nodeTopologyOp(eid, ref.subpathIdx, ref.nodeIdx ?? 0, "join_ends").then((ws) => finish(ws)).catch((e) => notify(String(e), true));
+              } else if (action === "set_start" && ref.nodeIdx !== undefined) {
+                beeworksApi.nodeTopologyOp(eid, ref.subpathIdx, ref.nodeIdx, "set_start_node").then((ws) => finish(ws, "Ponto inicial de corte atualizado.")).catch((e) => notify(String(e), true));
+              }
             }}
             onCreateRect={(x, y, width, height) => {
               beeworksApi.addRectangle({ x, y, width, height, corner_radius_mm: 0, pen_index: activePen }).then((ws) => { applySnap(ws); setActiveTool("select"); });
@@ -1164,8 +1240,8 @@ export function App() {
             </div>
             <div className="stat-grid mono" style={{ fontSize: 11 }}>
               <div className="stat-cell">V / F10 (N) / B / F5 (F) : Seleção / Nós / Bézier / Mão Livre</div>
-              <div className="stat-cell">F6 (R) / F7 (O) / Y / F8 (T) : Retângulo / Elipse / Estrela / Texto</div>
-              <div className="stat-cell">Arrastar Alça de Canto (Shift) : Arredondar 4 ou 1 Canto</div>
+              <div className="stat-cell">F6 (R) / F7 (O) (+Shift/Ctrl = 1:1) : Retângulo / Círculo</div>
+              <div className="stat-cell">F10: Arraste curva ou 2× Clique: +Nó / -Nó / Botão Dir.</div>
               <div className="stat-cell">Enter no Canvas : Medida Rápida de Deslocamento + Setas</div>
               <div className="stat-cell">2º Clique no Objeto : Girar (setas) / Skew + Pivô</div>
               <div className="stat-cell">P / L / R / T / B / C / E (2+ sel) : Alinhamentos Corel</div>

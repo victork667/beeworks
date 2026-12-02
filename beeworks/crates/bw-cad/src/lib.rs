@@ -17,7 +17,7 @@ pub use nodes::{
     break_subpath_at_node, close_subpath, create_ellipse_mode, create_star_or_polygon,
     delete_node, insert_node_de_casteljau, join_end_nodes, move_node, move_node_handle,
     rectangle_with_4_radii, reverse_subpath, segment_to_curve, segment_to_line, set_node_type,
-    set_start_node, simplify_polyline_rdp, EllipseMode,
+    set_segment_handles, set_start_node, simplify_polyline_rdp, EllipseMode,
 };
 pub use ops::{
     align_entities, array_clone, boolean_paths, break_apart_entity, combine_entities,
@@ -287,5 +287,19 @@ mod tests {
         let bb = path.bbox(0.05).unwrap();
         assert!((bb.height() - 20.0).abs() < 1.0);
         assert!(bb.width() > 30.0);
+    }
+
+    #[test]
+    fn set_segment_handles_converts_and_splits_cleanly() {
+        let mut rect = Path2D::rectangle(0.0, 0.0, 100.0, 40.0, 0.0).unwrap();
+        let h_out = Point2::new(25.0, -30.0);
+        let h_in = Point2::new(75.0, -30.0);
+        set_segment_handles(&mut rect, 0, 0, h_out, h_in).unwrap();
+        assert_eq!(rect.subpaths[0].nodes[0].handle_out, Some(h_out));
+        assert_eq!(rect.subpaths[0].nodes[1].handle_in, Some(h_in));
+        let inserted = insert_node_de_casteljau(&mut rect, 0, 0, 0.5).unwrap();
+        assert_eq!(inserted, 1);
+        assert_eq!(rect.subpaths[0].nodes.len(), 5);
+        assert!(rect.subpaths[0].nodes[1].pos.y < -10.0);
     }
 }

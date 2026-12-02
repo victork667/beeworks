@@ -37,6 +37,14 @@ interface ContextMenuState {
   clientX: number;
   clientY: number;
   guideId?: string;
+  nodeMenu?: {
+    subpathIdx: number;
+    nodeIdx?: number;
+    segIdx?: number;
+    t?: number;
+    hasNode: boolean;
+    hasSeg: boolean;
+  };
 }
 
 interface Props {
@@ -88,8 +96,13 @@ interface Props {
   onCloseQuickNudge: () => void;
   onCommitNodeMove: (subpathIdx: number, nodeIdx: number, dx: number, dy: number) => void;
   onCommitHandleMove: (subpathIdx: number, nodeIdx: number, isOut: boolean, pos: Point2) => void;
+  onCommitSegmentHandles: (subpathIdx: number, segIdx: number, handleOut: Point2, handleIn: Point2) => void;
   onInsertNodeAtSeg: (subpathIdx: number, segIdx: number, t: number) => void;
   onDeleteNodeAt: (subpathIdx: number, nodeIdx: number) => void;
+  onNodeContextAction: (
+    action: "add_node" | "to_curve" | "to_line" | "cusp" | "smooth" | "symmetrical" | "del_node" | "break" | "close" | "set_start",
+    ref: { subpathIdx: number; nodeIdx?: number; segIdx?: number; t?: number }
+  ) => void;
   onCreateRect: (x: number, y: number, w: number, h: number) => void;
   onCreateEllipse: (cx: number, cy: number, rx: number, ry: number) => void;
   onCreatePolygon: (cx: number, cy: number, radius: number) => void;
@@ -121,6 +134,62 @@ function pointToSegmentDist(p: Point2, a: Point2, b: Point2): { dist: number; t:
   if (lenSq <= 1e-9) return { dist: Math.hypot(wx, wy), t: 0.5 };
   const t = Math.max(0, Math.min(1, (wx * vx + wy * vy) / lenSq));
   return { dist: Math.hypot(p.x - (a.x + t * vx), p.y - (a.y + t * vy)), t };
+}
+
+function lerpPt(a: Point2, b: Point2, t: number): Point2 {
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+}
+
+function evalCubic(p0: Point2, p1: Point2, p2: Point2, p3: Point2, t: number): Point2 {
+  const mt = 1 - t;
+  return {
+    x: mt * mt * mt * p0.x + 3 * mt * mt * t * p1.x + 3 * mt * t * t * p2.x + t * t * t * p3.x,
+    y: mt * mt * mt * p0.y + 3 * mt * mt * t * p1.y + 3 * mt * t * t * p2.y + t * t * t * p3.y,
+  };
+}
+
+function pointToBezierSegmentDist(pt: Point2, a: BezierNode, b: BezierNode): { dist: number; t: number } {
+  if (!a.handle_out && !b.handle_in) {
+    return pointToSegmentDist(pt, a.pos, b.pos);
+  }
+  const c1 = a.handle_out ?? a.pos;
+  const c2 = b.handle_in ?? b.pos;
+  const STEPS = 24;
+  let prev = a.pos;
+  let bestDist = Infinity;
+  let bestT = 0.5;
+  for (let i = 1; i <= STEPS; i++) {
+    const tNext = i / STEPS;
+    const curr = evalCubic(a.pos, c1, c2, b.pos, tNext);
+    const { dist, t: localT } = pointToSegmentDist(pt, prev, curr);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestT = (i - 1 + localT) / STEPS;
+    }
+    prev = curr;
+  }
+  return { dist: bestDist, t: bestT };
+}
+
+function bendCubicThroughPoint(
+  a: BezierNode,
+  b: BezierNode,
+  tRaw: number,
+  target: Point2
+): { handleOut: Point2; handleIn: Point2 } {
+  const t = Math.max(0.15, Math.min(0.85, tRaw));
+  const c1 = a.handle_out ?? lerpPt(a.pos, b.pos, 1 / 3);
+  const c2 = b.handle_in ?? lerpPt(a.pos, b.pos, 2 / 3);
+  const cur = evalCubic(a.pos, c1, c2, b.pos, t);
+  const dx = target.x - cur.x;
+  const dy = target.y - cur.y;
+  const b1 = 3 * (1 - t) * (1 - t) * t;
+  const b2 = 3 * (1 - t) * t * t;
+  const denom = Math.max(1e-6, b1 * b1 + b2 * b2);
+  return {
+    handleOut: { x: c1.x + dx * (b1 / denom), y: c1.y + dy * (b1 / denom) },
+    handleIn: { x: c2.x + dx * (b2 / denom), y: c2.y + dy * (b2 / denom) },
+  };
 }
 
 function hitTestEntities(
@@ -542,13 +611,22 @@ export function VectorCanvas(props: Props) {
   // Active Bezier Pen draft nodes (`activeTool === "bezier"`)
   const [bezierDraft, setBezierDraft] = useState<BezierNode[]>([]);
   const [bezierPreviewHandle, setBezierPreviewHandle] = useState<Point2 | null>(null);
+  const [bezierCursorMm, setBezierCursorMm] = useState<Point2 | null>(null);
 
   type DragState =
     | { mode: "pan"; lastPx: Point2 }
     | { mode: "move"; startMm: Point2; currMm: Point2; didMove: boolean }
-    | { mode: "draw" | "marquee" | "zoom_box"; startPx: Point2; currPx: Point2; startMm: Point2; currMm: Point2 }
+    | {
+        mode: "draw" | "marquee" | "zoom_box";
+        startPx: Point2;
+        currPx: Point2;
+        startMm: Point2;
+        currMm: Point2;
+        constrain?: boolean;
+      }
     | { mode: "freehand"; points: Point2[] }
     | { mode: "bezier_pull"; anchorIdx: number }
+    | { mode: "bezier_close_pull" }
     | { mode: "resize"; handle: HandleId; origBb: BBox2; currBb: BBox2 }
     | { mode: "rotate"; pivot: Point2; startAngle: number; deltaDeg: number }
     | { mode: "skew"; edge: "n" | "s" | "e" | "w"; pivot: Point2; origBb: BBox2; skewXDeg: number; skewYDeg: number }
@@ -557,6 +635,16 @@ export function VectorCanvas(props: Props) {
     | { mode: "move_guide"; guideId: string; axis: "x" | "y"; posMm: number; cursorPx: Point2 }
     | { mode: "drag_node"; subpathIdx: number; nodeIdx: number; startPos: Point2; currPos: Point2 }
     | { mode: "drag_handle"; subpathIdx: number; nodeIdx: number; isOut: boolean; currPos: Point2 }
+    | {
+        mode: "drag_segment";
+        subpathIdx: number;
+        segIdx: number;
+        t: number;
+        startMm: Point2;
+        handleOut: Point2;
+        handleIn: Point2;
+        didMove: boolean;
+      }
     | {
         mode: "corner_radius";
         entityId: number;
@@ -588,6 +676,7 @@ export function VectorCanvas(props: Props) {
     if (props.activeTool !== "bezier") {
       setBezierDraft([]);
       setBezierPreviewHandle(null);
+      setBezierCursorMm(null);
     }
   }, [props.activeTool]);
 
@@ -607,10 +696,12 @@ export function VectorCanvas(props: Props) {
         props.onCreateBezier([{ nodes: bezierDraft, closed: false }]);
         setBezierDraft([]);
         setBezierPreviewHandle(null);
+        setBezierCursorMm(null);
       }
       if (props.activeTool === "bezier" && e.key === "Escape") {
         setBezierDraft([]);
         setBezierPreviewHandle(null);
+        setBezierCursorMm(null);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -732,14 +823,26 @@ export function VectorCanvas(props: Props) {
     ctx.lineWidth = 1.5;
     ctx.strokeRect(bx, by, bw, bh);
 
-    // Bed origin crosshair
+    // Bed origin crosshair + subtle BeeWorks hex marker
     ctx.strokeStyle = "#F5B800";
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.moveTo(bx - 7, by);
-    ctx.lineTo(bx + 11, by);
-    ctx.moveTo(bx, by - 7);
-    ctx.lineTo(bx, by + 11);
+    ctx.moveTo(bx - 8, by);
+    ctx.lineTo(bx + 10, by);
+    ctx.moveTo(bx, by - 8);
+    ctx.lineTo(bx, by + 10);
+    ctx.stroke();
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 - Math.PI / 6;
+      const hx = bx + Math.cos(a) * 5.2;
+      const hy = by + Math.sin(a) * 5.2;
+      if (i === 0) ctx.moveTo(hx, hy);
+      else ctx.lineTo(hx, hy);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "rgba(245, 184, 0, 0.16)";
+    ctx.fill();
     ctx.stroke();
 
     // Guide lines (existing + moving/new)
@@ -867,7 +970,7 @@ export function VectorCanvas(props: Props) {
     // F10 Interactive Bezier Nodes & Control Handles Overlay
     if (props.activeTool === "shape" && props.entityNodes) {
       props.entityNodes.subpaths.forEach((sp, spIdx) => {
-        // Draw real Bezier curves from exact SubPath nodes (with live node/handle drag!)
+        const nCount = sp.nodes.length;
         const getN = (idx: number): BezierNode => {
           const base = sp.nodes[idx];
           if (drag?.mode === "drag_node" && drag.subpathIdx === spIdx && drag.nodeIdx === idx) {
@@ -887,10 +990,18 @@ export function VectorCanvas(props: Props) {
               handle_in: !drag.isOut ? drag.currPos : base.handle_in,
             };
           }
+          if (drag?.mode === "drag_segment" && drag.subpathIdx === spIdx && nCount >= 2) {
+            const nextIdx = (drag.segIdx + 1) % nCount;
+            if (idx === drag.segIdx) {
+              return { ...base, handle_out: drag.handleOut };
+            }
+            if (idx === nextIdx) {
+              return { ...base, handle_in: drag.handleIn };
+            }
+          }
           return base;
         };
 
-        const nCount = sp.nodes.length;
         const segCount = sp.closed ? nCount : Math.max(0, nCount - 1);
         for (let s = 0; s < segCount; s++) {
           const a = getN(s);
@@ -911,40 +1022,81 @@ export function VectorCanvas(props: Props) {
             ctx.lineTo(toX(b.pos.x), toY(b.pos.y));
           }
           ctx.stroke();
+
+          if (isSegSel) {
+            const midPt = evalCubic(a.pos, a.handle_out ?? a.pos, b.handle_in ?? b.pos, b.pos, 0.5);
+            ctx.fillStyle = "#38BDF8";
+            ctx.beginPath();
+            ctx.arc(toX(midPt.x), toY(midPt.y), 3, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
 
-        // Draw nodes and handles
+        // Collect all Corel-style visible handles (selected node + adjacent handles + selected segment handles)
+        const visibleHandles: Array<{ anchor: Point2; handle: Point2 }> = [];
+        const selNode = props.selectedNodeRef;
+        const selSeg = props.selectedSegment;
+        if (selNode && selNode.entityId === props.entityNodes?.entity_id && selNode.subpathIdx === spIdx) {
+          const selIdx = selNode.nodeIdx;
+          if (selIdx >= 0 && selIdx < nCount) {
+            const curN = getN(selIdx);
+            if (curN.handle_in) visibleHandles.push({ anchor: curN.pos, handle: curN.handle_in });
+            if (curN.handle_out) visibleHandles.push({ anchor: curN.pos, handle: curN.handle_out });
+            if (sp.closed || selIdx > 0) {
+              const prevN = getN((selIdx - 1 + nCount) % nCount);
+              if (prevN.handle_out) visibleHandles.push({ anchor: prevN.pos, handle: prevN.handle_out });
+            }
+            if (sp.closed || selIdx + 1 < nCount) {
+              const nextN = getN((selIdx + 1) % nCount);
+              if (nextN.handle_in) visibleHandles.push({ anchor: nextN.pos, handle: nextN.handle_in });
+            }
+          }
+        }
+        if (
+          selSeg &&
+          selSeg.entityId === props.entityNodes?.entity_id &&
+          selSeg.subpathIdx === spIdx &&
+          nCount >= 2
+        ) {
+          const sIdx = selSeg.segIdx;
+          if (sIdx >= 0 && sIdx < segCount) {
+            const sa = getN(sIdx);
+            const sb = getN((sIdx + 1) % nCount);
+            if (sa.handle_out) visibleHandles.push({ anchor: sa.pos, handle: sa.handle_out });
+            if (sb.handle_in) visibleHandles.push({ anchor: sb.pos, handle: sb.handle_in });
+          }
+        }
+
+        if (visibleHandles.length > 0) {
+          ctx.save();
+          ctx.strokeStyle = "#38BDF8";
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([3, 2]);
+          for (const vh of visibleHandles) {
+            ctx.beginPath();
+            ctx.moveTo(toX(vh.anchor.x), toY(vh.anchor.y));
+            ctx.lineTo(toX(vh.handle.x), toY(vh.handle.y));
+            ctx.stroke();
+          }
+          ctx.restore();
+          for (const vh of visibleHandles) {
+            ctx.fillStyle = "#38BDF8";
+            ctx.strokeStyle = "#0D0E10";
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.arc(toX(vh.handle.x), toY(vh.handle.y), 4.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+
+        // Draw nodes
         for (let ni = 0; ni < nCount; ni++) {
           const n = getN(ni);
           const isNodeSel =
             props.selectedNodeRef?.entityId === props.entityNodes?.entity_id &&
             props.selectedNodeRef?.subpathIdx === spIdx &&
             props.selectedNodeRef?.nodeIdx === ni;
-
-          if (isNodeSel) {
-            ctx.save();
-            ctx.strokeStyle = "#38BDF8";
-            ctx.lineWidth = 1.2;
-            ctx.setLineDash([3, 2]);
-            for (const h of [n.handle_in, n.handle_out]) {
-              if (!h) continue;
-              ctx.beginPath();
-              ctx.moveTo(toX(n.pos.x), toY(n.pos.y));
-              ctx.lineTo(toX(h.x), toY(h.y));
-              ctx.stroke();
-            }
-            ctx.restore();
-
-            for (const h of [n.handle_in, n.handle_out]) {
-              if (!h) continue;
-              ctx.fillStyle = "#38BDF8";
-              ctx.strokeStyle = "#0D0E10";
-              ctx.beginPath();
-              ctx.arc(toX(h.x), toY(h.y), 4, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.stroke();
-            }
-          }
 
           const nx = toX(n.pos.x);
           const ny = toY(n.pos.y);
@@ -982,20 +1134,89 @@ export function VectorCanvas(props: Props) {
           ctx.lineTo(toX(b.pos.x), toY(b.pos.y));
         }
       }
+      if (drag?.mode === "bezier_close_pull" && bezierDraft.length >= 2) {
+        const last = bezierDraft[bezierDraft.length - 1];
+        const first = bezierDraft[0];
+        const c1 = last.handle_out ?? last.pos;
+        const c2 = first.handle_in ?? first.pos;
+        ctx.bezierCurveTo(toX(c1.x), toY(c1.y), toX(c2.x), toY(c2.y), toX(first.pos.x), toY(first.pos.y));
+      }
       ctx.stroke();
+
+      // Elastic preview to cursor & magnetic close highlight
+      const closeTolMm = Math.max(4, 11 / viewport.scale);
+      const isHoverClose =
+        bezierDraft.length >= 2 &&
+        bezierCursorMm !== null &&
+        drag?.mode !== "bezier_pull" &&
+        drag?.mode !== "bezier_close_pull" &&
+        Math.hypot(bezierDraft[0].pos.x - bezierCursorMm.x, bezierDraft[0].pos.y - bezierCursorMm.y) <= closeTolMm;
+
+      if (bezierCursorMm && drag?.mode !== "bezier_pull" && drag?.mode !== "bezier_close_pull") {
+        const last = bezierDraft[bezierDraft.length - 1];
+        const endPt = isHoverClose ? bezierDraft[0].pos : bezierCursorMm;
+        ctx.save();
+        ctx.strokeStyle = isHoverClose ? "#2DD4BF" : "#38BDF8";
+        ctx.lineWidth = isHoverClose ? 1.5 : 1.1;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(toX(last.pos.x), toY(last.pos.y));
+        if (last.handle_out) {
+          ctx.bezierCurveTo(
+            toX(last.handle_out.x),
+            toY(last.handle_out.y),
+            toX(endPt.x),
+            toY(endPt.y),
+            toX(endPt.x),
+            toY(endPt.y)
+          );
+        } else {
+          ctx.lineTo(toX(endPt.x), toY(endPt.y));
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (isHoverClose) {
+        const fp = bezierDraft[0].pos;
+        ctx.strokeStyle = "#2DD4BF";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(toX(fp.x), toY(fp.y), 9, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = "#1E2127";
+        ctx.fillRect(toX(fp.x) + 12, toY(fp.y) - 18, 162, 18);
+        ctx.strokeRect(toX(fp.x) + 12, toY(fp.y) - 18, 162, 18);
+        ctx.fillStyle = "#2DD4BF";
+        ctx.font = "10px 'JetBrains Mono', monospace";
+        ctx.fillText("Fechar (arraste p/ curvar)", toX(fp.x) + 17, toY(fp.y) - 6);
+      }
+
       for (let i = 0; i < bezierDraft.length; i++) {
         const p = bezierDraft[i].pos;
         ctx.fillStyle = i === 0 ? "#2DD4BF" : "#38BDF8";
         ctx.fillRect(toX(p.x) - 3.5, toY(p.y) - 3.5, 7, 7);
       }
       if (bezierPreviewHandle && bezierDraft.length > 0) {
-        const last = bezierDraft[bezierDraft.length - 1];
+        const anchor = drag?.mode === "bezier_close_pull" ? bezierDraft[0] : bezierDraft[bezierDraft.length - 1];
         ctx.strokeStyle = "#38BDF8";
         ctx.setLineDash([3, 2]);
         ctx.beginPath();
-        ctx.moveTo(toX(last.pos.x), toY(last.pos.y));
+        if (anchor.handle_in) {
+          ctx.moveTo(toX(anchor.handle_in.x), toY(anchor.handle_in.y));
+        } else {
+          ctx.moveTo(toX(anchor.pos.x), toY(anchor.pos.y));
+        }
         ctx.lineTo(toX(bezierPreviewHandle.x), toY(bezierPreviewHandle.y));
         ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#38BDF8";
+        ctx.beginPath();
+        ctx.arc(toX(bezierPreviewHandle.x), toY(bezierPreviewHandle.y), 3.5, 0, Math.PI * 2);
+        if (anchor.handle_in) {
+          ctx.arc(toX(anchor.handle_in.x), toY(anchor.handle_in.y), 3.5, 0, Math.PI * 2);
+        }
+        ctx.fill();
       }
       ctx.restore();
     }
@@ -1299,10 +1520,16 @@ export function VectorCanvas(props: Props) {
       ctx.stroke();
       ctx.restore();
     } else if (drag && (drag.mode === "draw" || drag.mode === "marquee" || drag.mode === "zoom_box")) {
-      const x0 = Math.min(drag.startPx.x, drag.currPx.x);
-      const y0 = Math.min(drag.startPx.y, drag.currPx.y);
-      const w = Math.abs(drag.currPx.x - drag.startPx.x);
-      const h = Math.abs(drag.currPx.y - drag.startPx.y);
+      const sx0 = drag.mode === "draw" ? toX(drag.startMm.x) : drag.startPx.x;
+      const sy0 = drag.mode === "draw" ? toY(drag.startMm.y) : drag.startPx.y;
+      const sx1 = drag.mode === "draw" ? toX(drag.currMm.x) : drag.currPx.x;
+      const sy1 = drag.mode === "draw" ? toY(drag.currMm.y) : drag.currPx.y;
+      const x0 = Math.min(sx0, sx1);
+      const y0 = Math.min(sy0, sy1);
+      const w = Math.abs(sx1 - sx0);
+      const h = Math.abs(sy1 - sy0);
+      const wMm = Math.abs(drag.currMm.x - drag.startMm.x);
+      const hMm = Math.abs(drag.currMm.y - drag.startMm.y);
       ctx.save();
       if (drag.mode === "marquee" || drag.mode === "zoom_box") {
         ctx.strokeStyle = drag.mode === "zoom_box" ? "#F5B800" : "#38BDF8";
@@ -1314,8 +1541,8 @@ export function VectorCanvas(props: Props) {
         ctx.strokeStyle = "#F5B800";
         ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.moveTo(drag.startPx.x, drag.startPx.y);
-        ctx.lineTo(drag.currPx.x, drag.currPx.y);
+        ctx.moveTo(sx0, sy0);
+        ctx.lineTo(sx1, sy1);
         ctx.stroke();
       } else if (props.activeTool === "ellipse") {
         ctx.strokeStyle = "#F5B800";
@@ -1327,6 +1554,34 @@ export function VectorCanvas(props: Props) {
         ctx.strokeStyle = "#F5B800";
         ctx.lineWidth = 1.6;
         ctx.strokeRect(x0, y0, w, h);
+      }
+      if (drag.mode === "draw" && Math.max(wMm, hMm) > 0.5) {
+        let hud = "";
+        if (props.activeTool === "ellipse") {
+          hud =
+            Math.abs(wMm - hMm) < 0.05
+              ? `Ø ${wMm.toFixed(1)} mm (1:1)`
+              : `${wMm.toFixed(1)} × ${hMm.toFixed(1)} mm (Shift: círculo)`;
+        } else if (props.activeTool === "rect") {
+          hud =
+            Math.abs(wMm - hMm) < 0.05
+              ? `${wMm.toFixed(1)} × ${hMm.toFixed(1)} mm (1:1)`
+              : `${wMm.toFixed(1)} × ${hMm.toFixed(1)} mm`;
+        } else if (props.activeTool === "line") {
+          const ang = ((Math.atan2(drag.currMm.y - drag.startMm.y, drag.currMm.x - drag.startMm.x) * 180) / Math.PI).toFixed(0);
+          hud = `${Math.hypot(wMm, hMm).toFixed(1)} mm · ${ang}°`;
+        } else {
+          hud = `R: ${(Math.max(wMm, hMm) * 0.5).toFixed(1)} mm`;
+        }
+        const bwHud = hud.length * 6.4 + 14;
+        ctx.fillStyle = "#1E2127";
+        ctx.fillRect(sx1 + 12, sy1 - 20, bwHud, 18);
+        ctx.strokeStyle = "#F5B800";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(sx1 + 12, sy1 - 20, bwHud, 18);
+        ctx.fillStyle = "#FFD038";
+        ctx.font = "10px 'JetBrains Mono', monospace";
+        ctx.fillText(hud, sx1 + 18, sy1 - 7);
       }
       ctx.restore();
     }
@@ -1375,6 +1630,7 @@ export function VectorCanvas(props: Props) {
       }
     }
   }, [
+    bezierCursorMm,
     bezierDraft,
     bezierPreviewHandle,
     customPivot,
@@ -1442,25 +1698,53 @@ export function VectorCanvas(props: Props) {
     if (!props.entityNodes) return null;
     for (let spIdx = 0; spIdx < props.entityNodes.subpaths.length; spIdx++) {
       const sp = props.entityNodes.subpaths[spIdx];
-      for (let ni = 0; ni < sp.nodes.length; ni++) {
-        const node = sp.nodes[ni];
-        const isSel =
-          props.selectedNodeRef?.entityId === props.entityNodes.entity_id &&
-          props.selectedNodeRef?.subpathIdx === spIdx &&
-          props.selectedNodeRef?.nodeIdx === ni;
-        if (isSel) {
-          for (const [isOut, h] of [
-            [true, node.handle_out],
-            [false, node.handle_in],
-          ] as Array<[boolean, Point2 | null]>) {
-            if (!h) continue;
-            const hx = h.x * viewport.scale + viewport.offsetX;
-            const hy = h.y * viewport.scale + viewport.offsetY;
-            if (Math.hypot(px.x - hx, px.y - hy) <= 7) {
-              return { kind: "handle" as const, subpathIdx: spIdx, nodeIdx: ni, isOut };
-            }
+      const nCount = sp.nodes.length;
+      const hitHandle = (h: Point2 | null) => {
+        if (!h) return false;
+        const hx = h.x * viewport.scale + viewport.offsetX;
+        const hy = h.y * viewport.scale + viewport.offsetY;
+        return Math.hypot(px.x - hx, px.y - hy) <= 7.5;
+      };
+
+      // Check handles of selected node + adjacent segment handles
+      if (
+        props.selectedNodeRef?.entityId === props.entityNodes.entity_id &&
+        props.selectedNodeRef.subpathIdx === spIdx
+      ) {
+        const selIdx = props.selectedNodeRef.nodeIdx;
+        if (selIdx >= 0 && selIdx < nCount) {
+          const node = sp.nodes[selIdx];
+          if (hitHandle(node.handle_out)) return { kind: "handle" as const, subpathIdx: spIdx, nodeIdx: selIdx, isOut: true };
+          if (hitHandle(node.handle_in)) return { kind: "handle" as const, subpathIdx: spIdx, nodeIdx: selIdx, isOut: false };
+          if (sp.closed || selIdx > 0) {
+            const pIdx = (selIdx - 1 + nCount) % nCount;
+            if (hitHandle(sp.nodes[pIdx].handle_out)) return { kind: "handle" as const, subpathIdx: spIdx, nodeIdx: pIdx, isOut: true };
+          }
+          if (sp.closed || selIdx + 1 < nCount) {
+            const nxtIdx = (selIdx + 1) % nCount;
+            if (hitHandle(sp.nodes[nxtIdx].handle_in)) return { kind: "handle" as const, subpathIdx: spIdx, nodeIdx: nxtIdx, isOut: false };
           }
         }
+      }
+
+      // Check handles of selected segment
+      if (
+        props.selectedSegment?.entityId === props.entityNodes.entity_id &&
+        props.selectedSegment.subpathIdx === spIdx &&
+        nCount >= 2
+      ) {
+        const sIdx = props.selectedSegment.segIdx;
+        const nextIdx = (sIdx + 1) % nCount;
+        if (sIdx < nCount && hitHandle(sp.nodes[sIdx].handle_out)) {
+          return { kind: "handle" as const, subpathIdx: spIdx, nodeIdx: sIdx, isOut: true };
+        }
+        if (sIdx < nCount && hitHandle(sp.nodes[nextIdx].handle_in)) {
+          return { kind: "handle" as const, subpathIdx: spIdx, nodeIdx: nextIdx, isOut: false };
+        }
+      }
+
+      for (let ni = 0; ni < nCount; ni++) {
+        const node = sp.nodes[ni];
         const nx = node.pos.x * viewport.scale + viewport.offsetX;
         const ny = node.pos.y * viewport.scale + viewport.offsetY;
         if (Math.hypot(px.x - nx, px.y - ny) <= 8) {
@@ -1469,6 +1753,24 @@ export function VectorCanvas(props: Props) {
       }
     }
     return null;
+  };
+
+  const hitTestF10Segment = (mm: Point2) => {
+    if (!props.entityNodes) return null;
+    const segTol = Math.max(3, 8 / viewport.scale);
+    let best: { subpathIdx: number; segIdx: number; dist: number; t: number } | null = null;
+    for (let spIdx = 0; spIdx < props.entityNodes.subpaths.length; spIdx++) {
+      const sp = props.entityNodes.subpaths[spIdx];
+      const n = sp.nodes.length;
+      const sc = sp.closed ? n : Math.max(0, n - 1);
+      for (let s = 0; s < sc; s++) {
+        const { dist, t } = pointToBezierSegmentDist(mm, sp.nodes[s], sp.nodes[(s + 1) % n]);
+        if (dist <= segTol && (!best || dist < best.dist)) {
+          best = { subpathIdx: spIdx, segIdx: s, dist, t };
+        }
+      }
+    }
+    return best;
   };
 
   const hitTestCornerHandle = (px: Point2): { entity: RenderEntityDto; cornerIdx: 0 | 1 | 2 | 3 } | null => {
@@ -1535,10 +1837,12 @@ export function VectorCanvas(props: Props) {
 
     if (props.activeTool === "bezier") {
       const target = liveSnap ? liveSnap.point : mm;
-      if (bezierDraft.length >= 3 && Math.hypot(bezierDraft[0].pos.x - target.x, bezierDraft[0].pos.y - target.y) <= Math.max(4, 10 / viewport.scale)) {
-        props.onCreateBezier([{ nodes: bezierDraft, closed: true }]);
-        setBezierDraft([]);
-        setBezierPreviewHandle(null);
+      if (
+        bezierDraft.length >= 2 &&
+        Math.hypot(bezierDraft[0].pos.x - target.x, bezierDraft[0].pos.y - target.y) <=
+          Math.max(4, 11 / viewport.scale)
+      ) {
+        setDrag({ mode: "bezier_close_pull" });
         return;
       }
       const nextNodes: BezierNode[] = [
@@ -1557,7 +1861,14 @@ export function VectorCanvas(props: Props) {
       props.activeTool === "line"
     ) {
       const snapped = liveSnap ? liveSnap.point : mm;
-      setDrag({ mode: "draw", startPx: px, currPx: px, startMm: snapped, currMm: snapped });
+      setDrag({
+        mode: "draw",
+        startPx: px,
+        currPx: px,
+        startMm: snapped,
+        currMm: snapped,
+        constrain: e.shiftKey || e.ctrlKey,
+      });
       return;
     }
 
@@ -1591,6 +1902,7 @@ export function VectorCanvas(props: Props) {
           });
           return;
         }
+        props.onSelectSegment(null);
         props.onSelectNode({
           entityId: props.entityNodes.entity_id,
           subpathIdx: hitNode.subpathIdx,
@@ -1606,25 +1918,29 @@ export function VectorCanvas(props: Props) {
         return;
       }
 
-      // Check segment click for Linha/Curva/+Nó
-      if (props.entityNodes) {
-        const segTol = Math.max(3, 8 / viewport.scale);
-        for (let spIdx = 0; spIdx < props.entityNodes.subpaths.length; spIdx++) {
-          const sp = props.entityNodes.subpaths[spIdx];
-          const n = sp.nodes.length;
-          const sc = sp.closed ? n : Math.max(0, n - 1);
-          for (let s = 0; s < sc; s++) {
-            const { dist } = pointToSegmentDist(mm, sp.nodes[s].pos, sp.nodes[(s + 1) % n].pos);
-            if (dist <= segTol) {
-              props.onSelectSegment({
-                entityId: props.entityNodes.entity_id,
-                subpathIdx: spIdx,
-                segIdx: s,
-              });
-              return;
-            }
-          }
-        }
+      // Check segment click/drag for Linha/Curva/+Nó or direct curve bend!
+      const segHit = hitTestF10Segment(mm);
+      if (segHit && props.entityNodes) {
+        const sp = props.entityNodes.subpaths[segHit.subpathIdx];
+        const a = sp.nodes[segHit.segIdx];
+        const b = sp.nodes[(segHit.segIdx + 1) % sp.nodes.length];
+        props.onSelectNode(null);
+        props.onSelectSegment({
+          entityId: props.entityNodes.entity_id,
+          subpathIdx: segHit.subpathIdx,
+          segIdx: segHit.segIdx,
+        });
+        setDrag({
+          mode: "drag_segment",
+          subpathIdx: segHit.subpathIdx,
+          segIdx: segHit.segIdx,
+          t: segHit.t,
+          startMm: mm,
+          handleOut: a.handle_out ?? lerpPt(a.pos, b.pos, 1 / 3),
+          handleIn: b.handle_in ?? lerpPt(a.pos, b.pos, 2 / 3),
+          didMove: false,
+        });
+        return;
       }
 
       const entHit = hitTestEntities(mm, props.entities, Math.max(3, 8 / viewport.scale));
@@ -1728,6 +2044,27 @@ export function VectorCanvas(props: Props) {
         return;
       }
 
+      if (props.activeTool === "shape" && props.entityNodes) {
+        const hitN = hitTestF10NodeOrHandle(px);
+        if (hitN) {
+          setHoverInfo({
+            kind: hitN.kind,
+            label: hitN.kind === "handle" ? "Ajustar Alça Tangente" : "Mover Nó (Duplo clique: -Nó)",
+          });
+          setLiveSnap(null);
+          return;
+        }
+        const hitSeg = hitTestF10Segment(mm);
+        if (hitSeg) {
+          setHoverInfo({
+            kind: null,
+            label: "Arrastar curva · Duplo clique: +Nó",
+          });
+          setLiveSnap(null);
+          return;
+        }
+      }
+
       const selBb = combinedBBox(props.entities, props.selectedIds);
       if (selBb && props.activeTool === "select") {
         if (rotateMode) {
@@ -1776,8 +2113,12 @@ export function VectorCanvas(props: Props) {
           props.snap
         );
         setLiveSnap(s);
+        if (props.activeTool === "bezier") {
+          setBezierCursorMm(s ? s.point : mm);
+        }
       } else {
         setLiveSnap(null);
+        setBezierCursorMm(null);
       }
       return;
     }
@@ -1861,6 +2202,47 @@ export function VectorCanvas(props: Props) {
           )
         );
       }
+      return;
+    }
+
+    if (drag.mode === "bezier_close_pull") {
+      const first = bezierDraft[0];
+      if (first && Math.hypot(mm.x - first.pos.x, mm.y - first.pos.y) > 1.0) {
+        setBezierPreviewHandle(mm);
+        const dx = mm.x - first.pos.x;
+        const dy = mm.y - first.pos.y;
+        setBezierDraft((prev) =>
+          prev.map((n, i) =>
+            i === 0
+              ? {
+                  ...n,
+                  node_type: "Smooth",
+                  handle_out: mm,
+                  handle_in: { x: first.pos.x - dx, y: first.pos.y - dy },
+                }
+              : n
+          )
+        );
+      }
+      return;
+    }
+
+    if (drag.mode === "drag_segment" && props.entityNodes) {
+      if (!drag.didMove && Math.hypot(mm.x - drag.startMm.x, mm.y - drag.startMm.y) <= 0.4) {
+        return;
+      }
+      const sp = props.entityNodes.subpaths[drag.subpathIdx];
+      if (!sp) return;
+      const a = sp.nodes[drag.segIdx];
+      const b = sp.nodes[(drag.segIdx + 1) % sp.nodes.length];
+      if (!a || !b) return;
+      const bent = bendCubicThroughPoint(a, b, drag.t, mm);
+      setDrag({
+        ...drag,
+        handleOut: bent.handleOut,
+        handleIn: bent.handleIn,
+        didMove: true,
+      });
       return;
     }
 
@@ -1994,7 +2376,30 @@ export function VectorCanvas(props: Props) {
             )
           : null;
       setLiveSnap(snapped);
-      setDrag({ ...drag, currPx: px, currMm: snapped ? snapped.point : mm });
+      let nextMm = snapped ? snapped.point : mm;
+      const constrain = drag.mode === "draw" && (e.shiftKey || e.ctrlKey);
+      if (constrain) {
+        if (props.activeTool === "line") {
+          const dx = nextMm.x - drag.startMm.x;
+          const dy = nextMm.y - drag.startMm.y;
+          const len = Math.hypot(dx, dy);
+          const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 12)) * (Math.PI / 12);
+          nextMm = { x: drag.startMm.x + Math.cos(ang) * len, y: drag.startMm.y + Math.sin(ang) * len };
+        } else {
+          const dx = nextMm.x - drag.startMm.x;
+          const dy = nextMm.y - drag.startMm.y;
+          const side = Math.max(Math.abs(dx), Math.abs(dy));
+          nextMm = {
+            x: drag.startMm.x + (dx < 0 ? -side : side),
+            y: drag.startMm.y + (dy < 0 ? -side : side),
+          };
+        }
+      }
+      const nextPx =
+        drag.mode === "draw"
+          ? { x: nextMm.x * viewport.scale + viewport.offsetX, y: nextMm.y * viewport.scale + viewport.offsetY }
+          : px;
+      setDrag({ ...drag, currPx: nextPx, currMm: nextMm, constrain });
     }
   };
 
@@ -2026,6 +2431,15 @@ export function VectorCanvas(props: Props) {
       if (drag.points.length >= 2) props.onCreateFreehand(drag.points);
     } else if (drag.mode === "bezier_pull") {
       setBezierPreviewHandle(null);
+    } else if (drag.mode === "bezier_close_pull") {
+      props.onCreateBezier([{ nodes: bezierDraft, closed: true }]);
+      setBezierDraft([]);
+      setBezierPreviewHandle(null);
+      setBezierCursorMm(null);
+    } else if (drag.mode === "drag_segment") {
+      if (drag.didMove) {
+        props.onCommitSegmentHandles(drag.subpathIdx, drag.segIdx, drag.handleOut, drag.handleIn);
+      }
     } else if (drag.mode === "drag_node") {
       const dx = drag.currPos.x - drag.startPos.x;
       const dy = drag.currPos.y - drag.startPos.y;
@@ -2106,7 +2520,7 @@ export function VectorCanvas(props: Props) {
       let y0 = Math.min(drag.startMm.y, drag.currMm.y);
       let w = Math.abs(drag.currMm.x - drag.startMm.x);
       let h = Math.abs(drag.currMm.y - drag.startMm.y);
-      if (e.ctrlKey && props.activeTool !== "line") {
+      if ((e.shiftKey || e.ctrlKey || drag.constrain) && props.activeTool !== "line") {
         const side = Math.max(w, h);
         w = side;
         h = side;
@@ -2134,6 +2548,7 @@ export function VectorCanvas(props: Props) {
       props.onCreateBezier([{ nodes: bezierDraft, closed: false }]);
       setBezierDraft([]);
       setBezierPreviewHandle(null);
+      setBezierCursorMm(null);
       return;
     }
 
@@ -2143,18 +2558,10 @@ export function VectorCanvas(props: Props) {
         props.onDeleteNodeAt(hitNode.subpathIdx, hitNode.nodeIdx);
         return;
       }
-      const segTol = Math.max(3, 8 / viewport.scale);
-      for (let spIdx = 0; spIdx < props.entityNodes.subpaths.length; spIdx++) {
-        const sp = props.entityNodes.subpaths[spIdx];
-        const n = sp.nodes.length;
-        const sc = sp.closed ? n : Math.max(0, n - 1);
-        for (let s = 0; s < sc; s++) {
-          const { dist, t } = pointToSegmentDist(mm, sp.nodes[s].pos, sp.nodes[(s + 1) % n].pos);
-          if (dist <= segTol) {
-            props.onInsertNodeAtSeg(spIdx, s, t);
-            return;
-          }
-        }
+      const segHit = hitTestF10Segment(mm);
+      if (segHit) {
+        props.onInsertNodeAtSeg(segHit.subpathIdx, segHit.segIdx, segHit.t);
+        return;
       }
     }
   };
@@ -2172,6 +2579,49 @@ export function VectorCanvas(props: Props) {
         return { scale: nextScale, offsetX: px.x - wx * nextScale, offsetY: px.y - wy * nextScale };
       });
       return;
+    }
+    if (props.activeTool === "shape" && props.entityNodes) {
+      const hitNode = hitTestF10NodeOrHandle(px);
+      if (hitNode && hitNode.kind === "node") {
+        props.onSelectSegment(null);
+        props.onSelectNode({
+          entityId: props.entityNodes.entity_id,
+          subpathIdx: hitNode.subpathIdx,
+          nodeIdx: hitNode.nodeIdx,
+        });
+        setContextMenu({
+          clientX: e.clientX,
+          clientY: e.clientY,
+          nodeMenu: {
+            subpathIdx: hitNode.subpathIdx,
+            nodeIdx: hitNode.nodeIdx,
+            hasNode: true,
+            hasSeg: false,
+          },
+        });
+        return;
+      }
+      const segHit = hitTestF10Segment(mm);
+      if (segHit) {
+        props.onSelectNode(null);
+        props.onSelectSegment({
+          entityId: props.entityNodes.entity_id,
+          subpathIdx: segHit.subpathIdx,
+          segIdx: segHit.segIdx,
+        });
+        setContextMenu({
+          clientX: e.clientX,
+          clientY: e.clientY,
+          nodeMenu: {
+            subpathIdx: segHit.subpathIdx,
+            segIdx: segHit.segIdx,
+            t: segHit.t,
+            hasNode: false,
+            hasSeg: true,
+          },
+        });
+        return;
+      }
     }
     const gHit = hitTestGuide(mm);
     setContextMenu({ clientX: e.clientX, clientY: e.clientY, guideId: gHit?.id });
@@ -2274,48 +2724,176 @@ export function VectorCanvas(props: Props) {
 
       {contextMenu && (
         <div className="context-menu" style={{ left: contextMenu.clientX, top: contextMenu.clientY }}>
-          {contextMenu.guideId && (
+          {contextMenu.nodeMenu ? (
             <>
+              {contextMenu.nodeMenu.hasSeg && (
+                <>
+                  <button
+                    type="button"
+                    className="menu-item"
+                    onClick={() => {
+                      props.onNodeContextAction("add_node", contextMenu.nodeMenu!);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>+ Adicionar Nó aqui</span>
+                    <span className="menu-kbd">2× Clique</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item"
+                    onClick={() => {
+                      props.onNodeContextAction("to_curve", contextMenu.nodeMenu!);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>Converter em Curva</span>
+                    <span className="menu-kbd" />
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item"
+                    onClick={() => {
+                      props.onNodeContextAction("to_line", contextMenu.nodeMenu!);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>Converter em Linha Reta</span>
+                    <span className="menu-kbd" />
+                  </button>
+                  <div className="menu-divider" />
+                </>
+              )}
+              {contextMenu.nodeMenu.hasNode && (
+                <>
+                  <button
+                    type="button"
+                    className="menu-item"
+                    onClick={() => {
+                      props.onNodeContextAction("cusp", contextMenu.nodeMenu!);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>Nó Cúspide</span>
+                    <span className="menu-kbd" />
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item"
+                    onClick={() => {
+                      props.onNodeContextAction("smooth", contextMenu.nodeMenu!);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>Nó Suave</span>
+                    <span className="menu-kbd" />
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item"
+                    onClick={() => {
+                      props.onNodeContextAction("symmetrical", contextMenu.nodeMenu!);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>Nó Simétrico</span>
+                    <span className="menu-kbd" />
+                  </button>
+                  <div className="menu-divider" />
+                  <button
+                    type="button"
+                    className="menu-item"
+                    onClick={() => {
+                      props.onNodeContextAction("del_node", contextMenu.nodeMenu!);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>Excluir Nó</span>
+                    <span className="menu-kbd">2× Clique</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item"
+                    onClick={() => {
+                      props.onNodeContextAction("break", contextMenu.nodeMenu!);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>Quebrar Contorno no Nó</span>
+                    <span className="menu-kbd" />
+                  </button>
+                  <button
+                    type="button"
+                    className="menu-item"
+                    onClick={() => {
+                      props.onNodeContextAction("set_start", contextMenu.nodeMenu!);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>★ Definir Início do Laser</span>
+                    <span className="menu-kbd" />
+                  </button>
+                  <div className="menu-divider" />
+                </>
+              )}
               <button
                 type="button"
                 className="menu-item"
                 onClick={() => {
-                  props.onRemoveGuide(contextMenu.guideId!);
+                  props.onNodeContextAction("close", contextMenu.nodeMenu!);
                   setContextMenu(null);
                 }}
               >
-                <span>Remover Linha-Guia</span>
+                <span>Fechar Contorno</span>
                 <span className="menu-kbd" />
               </button>
+            </>
+          ) : (
+            <>
+              {contextMenu.guideId && (
+                <>
+                  <button
+                    type="button"
+                    className="menu-item"
+                    onClick={() => {
+                      props.onRemoveGuide(contextMenu.guideId!);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>Remover Linha-Guia</span>
+                    <span className="menu-kbd" />
+                  </button>
+                  <div className="menu-divider" />
+                </>
+              )}
+              <button type="button" className="menu-item" disabled={props.selectedIds.length < 1} onClick={() => { props.onContextAction("copy"); setContextMenu(null); }}>
+                <span>Copiar</span><span className="menu-kbd">Ctrl+C</span>
+              </button>
+              <button type="button" className="menu-item" onClick={() => { props.onContextAction("paste"); setContextMenu(null); }}>
+                <span>Colar</span><span className="menu-kbd">Ctrl+V</span>
+              </button>
+              <button type="button" className="menu-item" disabled={props.selectedIds.length < 1} onClick={() => { props.onContextAction("duplicate"); setContextMenu(null); }}>
+                <span>Duplicar</span><span className="menu-kbd">Ctrl+D</span>
+              </button>
               <div className="menu-divider" />
+              <button type="button" className="menu-item" disabled={props.selectedIds.length < 1} onClick={() => { props.onContextAction("center"); setContextMenu(null); }}>
+                <span>Centralizar na Mesa</span><span className="menu-kbd">P</span>
+              </button>
+              <button type="button" className="menu-item" disabled={props.selectedIds.length < 2} onClick={() => { props.onContextAction("group"); setContextMenu(null); }}>
+                <span>Agrupar</span><span className="menu-kbd">Ctrl+G</span>
+              </button>
+              <button type="button" className="menu-item" disabled={props.selectedIds.length < 1} onClick={() => { props.onContextAction("ungroup"); setContextMenu(null); }}>
+                <span>Desagrupar</span><span className="menu-kbd">Ctrl+U</span>
+              </button>
+              <button type="button" className="menu-item" disabled={props.selectedIds.length < 1} onClick={() => { props.onContextAction("mirror_h"); setContextMenu(null); }}>
+                <span>Espelhar Horizontal</span><span className="menu-kbd" />
+              </button>
+              <div className="menu-divider" />
+              <button type="button" className="menu-item" disabled={props.selectedIds.length < 1} onClick={() => { props.onContextAction("delete"); setContextMenu(null); }}>
+                <span>Excluir</span><span className="menu-kbd">Del</span>
+              </button>
             </>
           )}
-          <button type="button" className="menu-item" disabled={props.selectedIds.length < 1} onClick={() => { props.onContextAction("copy"); setContextMenu(null); }}>
-            <span>Copiar</span><span className="menu-kbd">Ctrl+C</span>
-          </button>
-          <button type="button" className="menu-item" onClick={() => { props.onContextAction("paste"); setContextMenu(null); }}>
-            <span>Colar</span><span className="menu-kbd">Ctrl+V</span>
-          </button>
-          <button type="button" className="menu-item" disabled={props.selectedIds.length < 1} onClick={() => { props.onContextAction("duplicate"); setContextMenu(null); }}>
-            <span>Duplicar</span><span className="menu-kbd">Ctrl+D</span>
-          </button>
-          <div className="menu-divider" />
-          <button type="button" className="menu-item" disabled={props.selectedIds.length < 1} onClick={() => { props.onContextAction("center"); setContextMenu(null); }}>
-            <span>Centralizar na Mesa</span><span className="menu-kbd">P</span>
-          </button>
-          <button type="button" className="menu-item" disabled={props.selectedIds.length < 2} onClick={() => { props.onContextAction("group"); setContextMenu(null); }}>
-            <span>Agrupar</span><span className="menu-kbd">Ctrl+G</span>
-          </button>
-          <button type="button" className="menu-item" disabled={props.selectedIds.length < 1} onClick={() => { props.onContextAction("ungroup"); setContextMenu(null); }}>
-            <span>Desagrupar</span><span className="menu-kbd">Ctrl+U</span>
-          </button>
-          <button type="button" className="menu-item" disabled={props.selectedIds.length < 1} onClick={() => { props.onContextAction("mirror_h"); setContextMenu(null); }}>
-            <span>Espelhar Horizontal</span><span className="menu-kbd" />
-          </button>
-          <div className="menu-divider" />
-          <button type="button" className="menu-item" disabled={props.selectedIds.length < 1} onClick={() => { props.onContextAction("delete"); setContextMenu(null); }}>
-            <span>Excluir</span><span className="menu-kbd">Del</span>
-          </button>
         </div>
       )}
     </div>
