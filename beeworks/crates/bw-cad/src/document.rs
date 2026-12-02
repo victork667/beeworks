@@ -85,6 +85,8 @@ pub struct Entity {
     pub visible: bool,
     pub locked: bool,
     pub path: Path2D,
+    #[serde(default)]
+    pub corner_radii: Option<[f64; 4]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,8 +182,15 @@ impl Document {
             visible: true,
             locked: false,
             path,
+            corner_radii: None,
         });
         id
+    }
+
+    pub fn set_entity_corner_radii(&mut self, id: u64, radii: Option<[f64; 4]>) {
+        if let Some(ent) = self.entity_mut(id) {
+            ent.corner_radii = radii;
+        }
     }
 
     pub fn add_raster(&mut self, mut raster: RasterEntity) -> u64 {

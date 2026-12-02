@@ -99,6 +99,7 @@ export function StandardBar(props: Props) {
           if (val === "fit") props.onFitBed();
           else if (val === "sel") props.onZoomSelection();
           else props.onZoomPreset(Number(val));
+          e.currentTarget.blur();
         }}
         title="Nível de Zoom"
       >

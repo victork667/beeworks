@@ -116,6 +116,9 @@ export function App() {
   const [editingLayer, setEditingLayer] = useState<Layer | null>(null);
   const [showMachineModal, setShowMachineModal] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [quickNudgeOpen, setQuickNudgeOpen] = useState(false);
+  const [bezierDraftActive, setBezierDraftActive] = useState(false);
+  const [focusCanvasTrigger, setFocusCanvasTrigger] = useState(0);
 
   const [toast, setToast] = useState<{ msg: string; alert?: boolean } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -263,60 +266,203 @@ export function App() {
       .catch((e) => notify(String(e), true));
   }, [notify, snap?.doc_name]);
 
-  // CorelDRAW keyboard shortcuts
+  const commitNodeMove = useCallback(
+    (entityId: number, subpathIdx: number, nodeIdx: number, dx: number, dy: number) => {
+      setEntityNodes((prev) => {
+        if (!prev || prev.entity_id !== entityId) return prev;
+        return {
+          ...prev,
+          corner_radii: null,
+          subpaths: prev.subpaths.map((sp, spI) =>
+            spI !== subpathIdx
+              ? sp
+              : {
+                  ...sp,
+                  nodes: sp.nodes.map((n, nI) =>
+                    nI !== nodeIdx
+                      ? n
+                      : {
+                          ...n,
+                          pos: { x: n.pos.x + dx, y: n.pos.y + dy },
+                          handle_in: n.handle_in ? { x: n.handle_in.x + dx, y: n.handle_in.y + dy } : null,
+                          handle_out: n.handle_out ? { x: n.handle_out.x + dx, y: n.handle_out.y + dy } : null,
+                        }
+                  ),
+                }
+          ),
+        };
+      });
+      beeworksApi
+        .commitNodeEdit(entityId, { op: "move_node", subpath_idx: subpathIdx, node_idx: nodeIdx, dx, dy })
+        .then((ws) => {
+          applySnap(ws);
+          beeworksApi.getEntityNodes(entityId).then(setEntityNodes).catch(() => {});
+        })
+        .catch((e) => {
+          beeworksApi.getEntityNodes(entityId).then(setEntityNodes).catch(() => {});
+          notify(String(e), true);
+        });
+    },
+    [applySnap, notify]
+  );
+
+  const commitHandleMove = useCallback(
+    (entityId: number, subpathIdx: number, nodeIdx: number, isOut: boolean, newPos: Point2) => {
+      setEntityNodes((prev) => {
+        if (!prev || prev.entity_id !== entityId) return prev;
+        return {
+          ...prev,
+          corner_radii: null,
+          subpaths: prev.subpaths.map((sp, spI) =>
+            spI !== subpathIdx
+              ? sp
+              : {
+                  ...sp,
+                  nodes: sp.nodes.map((n, nI) =>
+                    nI !== nodeIdx
+                      ? n
+                      : {
+                          ...n,
+                          handle_out: isOut ? newPos : n.handle_out,
+                          handle_in: !isOut ? newPos : n.handle_in,
+                        }
+                  ),
+                }
+          ),
+        };
+      });
+      beeworksApi
+        .commitNodeEdit(entityId, { op: "move_handle", subpath_idx: subpathIdx, node_idx: nodeIdx, is_out: isOut, new_pos: newPos })
+        .then((ws) => {
+          applySnap(ws);
+          beeworksApi.getEntityNodes(entityId).then(setEntityNodes).catch(() => {});
+        })
+        .catch((e) => {
+          beeworksApi.getEntityNodes(entityId).then(setEntityNodes).catch(() => {});
+          notify(String(e), true);
+        });
+    },
+    [applySnap, notify]
+  );
+
+  const commitNudgeMove = useCallback(
+    (
+      stepMm: number,
+      arrowKey: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown",
+      shiftKey: boolean,
+      ctrlKey: boolean
+    ) => {
+      const mult = shiftKey ? 5 : ctrlKey ? 0.25 : 1;
+      const step = stepMm * mult;
+      const dx = arrowKey === "ArrowLeft" ? -step : arrowKey === "ArrowRight" ? step : 0;
+      const dy = arrowKey === "ArrowUp" ? -step : arrowKey === "ArrowDown" ? step : 0;
+      if (activeTool === "shape" && selectedNodeRef) {
+        commitNodeMove(selectedNodeRef.entityId, selectedNodeRef.subpathIdx, selectedNodeRef.nodeIdx, dx, dy);
+        return;
+      }
+      if (selectedIds.length >= 1) {
+        beeworksApi.transformSelection({ ids: selectedIds, dx, dy }).then(applySnap).catch((e) => notify(String(e), true));
+      }
+    },
+    [activeTool, applySnap, commitNodeMove, notify, selectedIds, selectedNodeRef]
+  );
+
+  // CorelDRAW keyboard shortcuts (Capture phase so F5/F6/F7/F10 and single-key tool shortcuts always work)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA")) {
+      const isTextInput = Boolean(
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "SELECT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable)
+      );
+      const isFreeTextTyping = Boolean(
+        target &&
+          (target.tagName === "TEXTAREA" ||
+            (target.tagName === "INPUT" && (target as HTMLInputElement).type === "text") ||
+            target.isContentEditable)
+      );
+      const modalActive = Boolean(editingLayer || showMachineModal || showShortcutsModal);
+
+      if (quickNudgeOpen) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setQuickNudgeOpen(false);
+          setFocusCanvasTrigger((n) => n + 1);
+        }
         return;
       }
 
-      if (e.key === "F1") {
-        e.preventDefault();
-        setShowShortcutsModal((s) => !s);
-        return;
+      // Function keys (allow switching tools even from numeric inputs/buttons/selects, blocking WebView reload/caret/menu)
+      if (!isFreeTextTyping && !modalActive) {
+        const keyOrCode = (k: string) => e.key === k || e.code === k;
+        if (keyOrCode("F1")) {
+          e.preventDefault();
+          e.stopPropagation();
+          setShowShortcutsModal((s) => !s);
+          return;
+        }
+        if (keyOrCode("F4")) {
+          e.preventDefault();
+          e.stopPropagation();
+          target?.blur?.();
+          setFitTrigger((n) => n + 1);
+          setFocusCanvasTrigger((n) => n + 1);
+          return;
+        }
+        if (e.shiftKey && keyOrCode("F2")) {
+          e.preventDefault();
+          e.stopPropagation();
+          target?.blur?.();
+          setZoomSelectionTrigger((n) => n + 1);
+          setFocusCanvasTrigger((n) => n + 1);
+          return;
+        }
+        const fnToolMap: Array<[string, ToolKind]> = [
+          ["F5", "freehand"],
+          ["F6", "rect"],
+          ["F7", "ellipse"],
+          ["F8", "text"],
+          ["F10", "shape"],
+        ];
+        for (const [fnKey, tool] of fnToolMap) {
+          if (keyOrCode(fnKey)) {
+            e.preventDefault();
+            e.stopPropagation();
+            target?.blur?.();
+            setActiveTool(tool);
+            setFocusCanvasTrigger((n) => n + 1);
+            return;
+          }
+        }
       }
-      if (e.key === "F4") {
-        e.preventDefault();
-        setFitTrigger((n) => n + 1);
-        return;
-      }
-      if (e.shiftKey && e.key === "F2") {
-        e.preventDefault();
-        setZoomSelectionTrigger((n) => n + 1);
-        return;
-      }
-      if (e.key === "F5") {
-        e.preventDefault();
-        setActiveTool("freehand");
-        return;
-      }
-      if (e.key === "F6") {
-        e.preventDefault();
-        setActiveTool("rect");
-        return;
-      }
-      if (e.key === "F7") {
-        e.preventDefault();
-        setActiveTool("ellipse");
-        return;
-      }
-      if (e.key === "F8") {
-        e.preventDefault();
-        setActiveTool("text");
-        return;
-      }
-      if (e.key === "F10") {
-        e.preventDefault();
-        setActiveTool("shape");
-        return;
-      }
+
       if (e.key === "Escape") {
         setActiveTool("select");
         setSimPlaying(false);
         setEditingLayer(null);
         setShowMachineModal(false);
         setShowShortcutsModal(false);
+        setQuickNudgeOpen(false);
+        setFocusCanvasTrigger((n) => n + 1);
+        return;
+      }
+
+      if (isTextInput || modalActive) {
+        return;
+      }
+
+      // Enter opens the quick Corel-style Nudge distance field (unless finishing an active Bezier draft)
+      if (e.key === "Enter" || e.code === "NumpadEnter") {
+        if (activeTool === "bezier" && bezierDraftActive) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        setQuickNudgeOpen(true);
         return;
       }
 
@@ -406,15 +552,15 @@ export function App() {
         return;
       }
 
-      if (selectedIds.length >= 1 && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
-        e.preventDefault();
-        const mult = e.shiftKey ? 5 : 1;
-        const step = nudgeMm * mult;
-        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
-        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
-        beeworksApi.transformSelection({ ids: selectedIds, dx, dy }).then(applySnap);
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown") {
+        if ((activeTool === "shape" && selectedNodeRef) || selectedIds.length >= 1) {
+          e.preventDefault();
+          commitNudgeMove(nudgeMm, e.key, e.shiftKey, e.ctrlKey);
+        }
         return;
       }
+
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
 
       if (selectedIds.length >= 1 && lower === "p") {
         e.preventDefault();
@@ -437,19 +583,40 @@ export function App() {
         }
       }
 
-      if (lower === "v") setActiveTool("select");
-      if (lower === "z") setActiveTool("zoom");
-      if (lower === "h") setActiveTool("pan");
-      if (lower === "b") setActiveTool("bezier");
-      if (lower === "l") setActiveTool("line");
-      if (lower === "y") setActiveTool("polygon");
-      if (lower === "s") handleRunCam();
+      const singleToolKeys: Record<string, ToolKind> = {
+        v: "select",
+        n: "shape",
+        z: "zoom",
+        h: "pan",
+        b: "bezier",
+        f: "freehand",
+        l: "line",
+        r: "rect",
+        o: "ellipse",
+        e: "ellipse",
+        y: "polygon",
+        t: "text",
+      };
+      if (singleToolKeys[lower]) {
+        e.preventDefault();
+        setActiveTool(singleToolKeys[lower]);
+        setFocusCanvasTrigger((n) => n + 1);
+        return;
+      }
+      if (lower === "s") {
+        e.preventDefault();
+        handleRunCam();
+      }
     };
 
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [
+    activeTool,
     applySnap,
+    bezierDraftActive,
+    commitNudgeMove,
+    editingLayer,
     handleAlign,
     handleCopy,
     handleDelete,
@@ -461,7 +628,11 @@ export function App() {
     handleUndo,
     notify,
     nudgeMm,
+    quickNudgeOpen,
     selectedIds,
+    selectedNodeRef,
+    showMachineModal,
+    showShortcutsModal,
     snap,
   ]);
 
@@ -639,24 +810,29 @@ export function App() {
           if (!eid) return;
           const spIdx = selectedNodeRef?.subpathIdx ?? selectedSegment?.subpathIdx ?? 0;
           const nIdx = selectedNodeRef?.nodeIdx ?? 0;
+          const finishNodeOp = (ws: WorkspaceSnapshot, msg?: string) => {
+            applySnap(ws);
+            beeworksApi.getEntityNodes(eid).then(setEntityNodes).catch(() => {});
+            if (msg) notify(msg);
+          };
           if (action.kind === "type") {
-            beeworksApi.commitNodeEdit(eid, { op: "set_node_type", subpath_idx: spIdx, node_idx: nIdx, node_type: action.nodeType }).then(applySnap).catch((e) => notify(String(e), true));
+            beeworksApi.commitNodeEdit(eid, { op: "set_node_type", subpath_idx: spIdx, node_idx: nIdx, node_type: action.nodeType }).then((ws) => finishNodeOp(ws)).catch((e) => notify(String(e), true));
           } else if (action.kind === "to_line" && selectedSegment) {
-            beeworksApi.commitNodeEdit(eid, { op: "segment_to_line", subpath_idx: selectedSegment.subpathIdx, seg_idx: selectedSegment.segIdx }).then(applySnap).catch((e) => notify(String(e), true));
+            beeworksApi.commitNodeEdit(eid, { op: "segment_to_line", subpath_idx: selectedSegment.subpathIdx, seg_idx: selectedSegment.segIdx }).then((ws) => finishNodeOp(ws)).catch((e) => notify(String(e), true));
           } else if (action.kind === "to_curve" && selectedSegment) {
-            beeworksApi.commitNodeEdit(eid, { op: "segment_to_curve", subpath_idx: selectedSegment.subpathIdx, seg_idx: selectedSegment.segIdx }).then(applySnap).catch((e) => notify(String(e), true));
+            beeworksApi.commitNodeEdit(eid, { op: "segment_to_curve", subpath_idx: selectedSegment.subpathIdx, seg_idx: selectedSegment.segIdx }).then((ws) => finishNodeOp(ws)).catch((e) => notify(String(e), true));
           } else if (action.kind === "add_node" && selectedSegment) {
-            beeworksApi.commitNodeEdit(eid, { op: "insert_node", subpath_idx: selectedSegment.subpathIdx, seg_idx: selectedSegment.segIdx, t: 0.5 }).then(applySnap).catch((e) => notify(String(e), true));
+            beeworksApi.commitNodeEdit(eid, { op: "insert_node", subpath_idx: selectedSegment.subpathIdx, seg_idx: selectedSegment.segIdx, t: 0.5 }).then((ws) => finishNodeOp(ws)).catch((e) => notify(String(e), true));
           } else if (action.kind === "del_node") {
-            beeworksApi.commitNodeEdit(eid, { op: "delete_node", subpath_idx: spIdx, node_idx: nIdx }).then(applySnap).catch((e) => notify(String(e), true));
+            beeworksApi.commitNodeEdit(eid, { op: "delete_node", subpath_idx: spIdx, node_idx: nIdx }).then((ws) => { finishNodeOp(ws); setSelectedNodeRef(null); }).catch((e) => notify(String(e), true));
           } else if (action.kind === "close") {
-            beeworksApi.nodeTopologyOp(eid, spIdx, nIdx, "join_ends").then(applySnap).catch((e) => notify(String(e), true));
+            beeworksApi.nodeTopologyOp(eid, spIdx, nIdx, "join_ends").then((ws) => finishNodeOp(ws)).catch((e) => notify(String(e), true));
           } else if (action.kind === "break") {
-            beeworksApi.nodeTopologyOp(eid, spIdx, nIdx, "break_at_node").then(applySnap).catch((e) => notify(String(e), true));
+            beeworksApi.nodeTopologyOp(eid, spIdx, nIdx, "break_at_node").then((ws) => finishNodeOp(ws)).catch((e) => notify(String(e), true));
           } else if (action.kind === "reverse") {
-            beeworksApi.nodeTopologyOp(eid, spIdx, nIdx, "reverse").then(applySnap).catch((e) => notify(String(e), true));
+            beeworksApi.nodeTopologyOp(eid, spIdx, nIdx, "reverse").then((ws) => finishNodeOp(ws)).catch((e) => notify(String(e), true));
           } else if (action.kind === "set_start") {
-            beeworksApi.nodeTopologyOp(eid, spIdx, nIdx, "set_start_node").then((ws) => { applySnap(ws); notify("Ponto inicial de corte atualizado."); }).catch((e) => notify(String(e), true));
+            beeworksApi.nodeTopologyOp(eid, spIdx, nIdx, "set_start_node").then((ws) => finishNodeOp(ws, "Ponto inicial de corte atualizado.")).catch((e) => notify(String(e), true));
           }
         }}
         onChangeAnchor9={setAnchor9}
@@ -725,6 +901,10 @@ export function App() {
             fitTrigger={fitTrigger}
             zoomPresetTrigger={zoomPresetTrigger}
             zoomSelectionTrigger={zoomSelectionTrigger}
+            focusCanvasTrigger={focusCanvasTrigger}
+            unitMode={unitMode}
+            nudgeMm={nudgeMm}
+            quickNudgeOpen={quickNudgeOpen}
             onSelectIds={setSelectedIds}
             onSelectNode={setSelectedNodeRef}
             onSelectSegment={setSelectedSegment}
@@ -752,32 +932,56 @@ export function App() {
                 .transformSelection({ ids: selectedIds, dx: 0, dy: 0, skew_x_deg, skew_y_deg, pivot_x: pivot.x, pivot_y: pivot.y })
                 .then(applySnap)
             }
-            onCommitNodeMove={(subpath_idx, node_idx, dx, dy) => {
-              if (!entityNodes) return;
+            onCommitCornerRadii4={(entityId, radii) => {
               beeworksApi
-                .commitNodeEdit(entityNodes.entity_id, { op: "move_node", subpath_idx, node_idx, dx, dy })
+                .applyCornerRadii4([entityId], radii)
                 .then(applySnap)
                 .catch((e) => notify(String(e), true));
+            }}
+            onBezierDraftActiveChange={setBezierDraftActive}
+            onCommitNudge={(nextMm) => {
+              setNudgeMm(nextMm);
+              notify(`Deslocamento: ${(nextMm * (unitMode === "cm" ? 0.1 : 1)).toFixed(2)} ${unitMode}`);
+              setFocusCanvasTrigger((n) => n + 1);
+            }}
+            onCommitNudgeAndMove={(nextMm, arrowKey, shiftKey, ctrlKey) => {
+              setNudgeMm(nextMm);
+              commitNudgeMove(nextMm, arrowKey, shiftKey, ctrlKey);
+              setFocusCanvasTrigger((n) => n + 1);
+            }}
+            onCloseQuickNudge={() => {
+              setQuickNudgeOpen(false);
+              setFocusCanvasTrigger((n) => n + 1);
+            }}
+            onCommitNodeMove={(subpath_idx, node_idx, dx, dy) => {
+              if (!entityNodes) return;
+              commitNodeMove(entityNodes.entity_id, subpath_idx, node_idx, dx, dy);
             }}
             onCommitHandleMove={(subpath_idx, node_idx, is_out, new_pos) => {
               if (!entityNodes) return;
-              beeworksApi
-                .commitNodeEdit(entityNodes.entity_id, { op: "move_handle", subpath_idx, node_idx, is_out, new_pos })
-                .then(applySnap)
-                .catch((e) => notify(String(e), true));
+              commitHandleMove(entityNodes.entity_id, subpath_idx, node_idx, is_out, new_pos);
             }}
             onInsertNodeAtSeg={(subpath_idx, seg_idx, t) => {
               if (!entityNodes) return;
+              const eid = entityNodes.entity_id;
               beeworksApi
-                .commitNodeEdit(entityNodes.entity_id, { op: "insert_node", subpath_idx, seg_idx, t })
-                .then(applySnap)
+                .commitNodeEdit(eid, { op: "insert_node", subpath_idx, seg_idx, t })
+                .then((ws) => {
+                  applySnap(ws);
+                  beeworksApi.getEntityNodes(eid).then(setEntityNodes).catch(() => {});
+                })
                 .catch((e) => notify(String(e), true));
             }}
             onDeleteNodeAt={(subpath_idx, node_idx) => {
               if (!entityNodes) return;
+              const eid = entityNodes.entity_id;
               beeworksApi
-                .commitNodeEdit(entityNodes.entity_id, { op: "delete_node", subpath_idx, node_idx })
-                .then((ws) => { applySnap(ws); setSelectedNodeRef(null); })
+                .commitNodeEdit(eid, { op: "delete_node", subpath_idx, node_idx })
+                .then((ws) => {
+                  applySnap(ws);
+                  setSelectedNodeRef(null);
+                  beeworksApi.getEntityNodes(eid).then(setEntityNodes).catch(() => {});
+                })
                 .catch((e) => notify(String(e), true));
             }}
             onCreateRect={(x, y, width, height) => {
@@ -914,9 +1118,11 @@ export function App() {
         cursorMm={cursorMm}
         zoomPct={zoomPct}
         unitMode={unitMode}
+        nudgeMm={nudgeMm}
         snap={snapSettings}
         hardwareLabel={probe ? `${probe.endpoint_label} (${probe.machine_key})` : "Controladora Offline"}
         hardwareConnected={Boolean(probe)}
+        onOpenQuickNudge={() => setQuickNudgeOpen(true)}
       />
 
       {editingLayer && (
@@ -957,14 +1163,14 @@ export function App() {
               <button type="button" className="btn-secondary" onClick={() => setShowShortcutsModal(false)}>Fechar</button>
             </div>
             <div className="stat-grid mono" style={{ fontSize: 11 }}>
-              <div className="stat-cell">V / F10 / B / F5 : Seleção / Nós / Bézier / Mão Livre</div>
-              <div className="stat-cell">F6 / F7 / Y / F8 : Retângulo / Elipse / Estrela / Texto</div>
+              <div className="stat-cell">V / F10 (N) / B / F5 (F) : Seleção / Nós / Bézier / Mão Livre</div>
+              <div className="stat-cell">F6 (R) / F7 (O) / Y / F8 (T) : Retângulo / Elipse / Estrela / Texto</div>
+              <div className="stat-cell">Arrastar Alça de Canto (Shift) : Arredondar 4 ou 1 Canto</div>
+              <div className="stat-cell">Enter no Canvas : Medida Rápida de Deslocamento + Setas</div>
               <div className="stat-cell">2º Clique no Objeto : Girar (setas) / Skew + Pivô</div>
-              <div className="stat-cell">P / L / R / T / B / C / E : Alinhamentos Corel</div>
-              <div className="stat-cell">Ctrl+D / + : Duplicar (com passo / no lugar)</div>
-              <div className="stat-cell">Ctrl+G / U / L / K / Q : Agrupar / Combinar / Curvas</div>
-              <div className="stat-cell">Arrastar da Régua : Criar Guia · Arrastar p/ Régua: Apagar</div>
-              <div className="stat-cell">Setas (+Shift) / F4 : Nudge mm / Enquadrar Mesa</div>
+              <div className="stat-cell">P / L / R / T / B / C / E (2+ sel) : Alinhamentos Corel</div>
+              <div className="stat-cell">Ctrl+D / + : Duplicar · Ctrl+G/U/L/K/Q : Agrupar/Curvas</div>
+              <div className="stat-cell">Setas (+Shift 5x / +Ctrl 0.25x) / F4 : Nudge / Enquadrar</div>
             </div>
           </div>
         </div>

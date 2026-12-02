@@ -242,3 +242,15 @@ export function IconConvertToCurves({ size = 15 }: IconProps) {
     </svg>
   );
 }
+
+export function IconNudge({ size = 15 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none">
+      <rect x="7" y="7" width="6" height="6" stroke="#F5B800" strokeWidth="1.5" />
+      <path d="M10 2L8.2 4.5H11.8L10 2Z" fill="currentColor" />
+      <path d="M10 18L8.2 15.5H11.8L10 18Z" fill="currentColor" />
+      <path d="M2 10L4.5 8.2V11.8L2 10Z" fill="currentColor" />
+      <path d="M18 10L15.5 8.2V11.8L18 10Z" fill="currentColor" />
+    </svg>
+  );
+}

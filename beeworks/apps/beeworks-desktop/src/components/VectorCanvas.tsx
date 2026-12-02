@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { QuickNudgePopover } from "./QuickNudgePopover";
 import type {
   BBox2,
   BezierNode,
@@ -12,6 +13,7 @@ import type {
   SnapSettings,
   SubPath,
   ToolKind,
+  UnitMode,
 } from "../types/beeworks";
 
 interface Viewport {
@@ -63,6 +65,10 @@ interface Props {
   fitTrigger: number;
   zoomPresetTrigger: { scalePct: number; seq: number } | null;
   zoomSelectionTrigger: number;
+  focusCanvasTrigger: number;
+  unitMode: UnitMode;
+  nudgeMm: number;
+  quickNudgeOpen: boolean;
   onSelectIds: (ids: number[]) => void;
   onSelectNode: (ref: SelectedNodeRef | null) => void;
   onSelectSegment: (seg: { entityId: number; subpathIdx: number; segIdx: number } | null) => void;
@@ -70,6 +76,16 @@ interface Props {
   onCommitScale: (bounds: { x_mm: number; y_mm: number; width_mm: number; height_mm: number }) => void;
   onCommitRotate: (deg: number, pivot: Point2) => void;
   onCommitSkew: (skewXDeg: number, skewYDeg: number, pivot: Point2) => void;
+  onCommitCornerRadii4: (entityId: number, radii: [number, number, number, number]) => void;
+  onBezierDraftActiveChange: (active: boolean) => void;
+  onCommitNudge: (nextMm: number) => void;
+  onCommitNudgeAndMove: (
+    nextMm: number,
+    arrowKey: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown",
+    shiftKey: boolean,
+    ctrlKey: boolean
+  ) => void;
+  onCloseQuickNudge: () => void;
   onCommitNodeMove: (subpathIdx: number, nodeIdx: number, dx: number, dy: number) => void;
   onCommitHandleMove: (subpathIdx: number, nodeIdx: number, isOut: boolean, pos: Point2) => void;
   onInsertNodeAtSeg: (subpathIdx: number, segIdx: number, t: number) => void;
@@ -437,9 +453,68 @@ function drawCurvedRotateArrow(ctx: CanvasRenderingContext2D, cx: number, cy: nu
   ctx.restore();
 }
 
+function computeCornerHandles(
+  bb: BBox2,
+  radii: [number, number, number, number],
+  viewport: Viewport
+): Array<{ cornerIdx: 0 | 1 | 2 | 3; vx: number; vy: number; hx: number; hy: number; rMm: number }> {
+  const sx0 = bb.min_x * viewport.scale + viewport.offsetX;
+  const sy0 = bb.min_y * viewport.scale + viewport.offsetY;
+  const sx1 = bb.max_x * viewport.scale + viewport.offsetX;
+  const sy1 = bb.max_y * viewport.scale + viewport.offsetY;
+  const maxInsetPx = Math.max(12, Math.min(sx1 - sx0, sy1 - sy0) * 0.44);
+  const dirs: Array<[0 | 1 | 2 | 3, number, number, number, number]> = [
+    [0, sx0, sy0, 1, 1],   // TL
+    [1, sx1, sy0, -1, 1],  // TR
+    [2, sx1, sy1, -1, -1], // BR
+    [3, sx0, sy1, 1, -1],  // BL
+  ];
+  return dirs.map(([cornerIdx, vx, vy, dx, dy]) => {
+    const rMm = Math.max(0, radii[cornerIdx] ?? 0);
+    const insetPx = Math.max(12, Math.min(maxInsetPx, rMm * viewport.scale));
+    return {
+      cornerIdx,
+      vx,
+      vy,
+      hx: vx + dx * insetPx,
+      hy: vy + dy * insetPx,
+      rMm,
+    };
+  });
+}
+
+function drawRoundedRectPathPx(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radiiPx: [number, number, number, number]
+) {
+  const maxR = Math.max(0, Math.min(w, h) * 0.5);
+  const [tl, tr, br, bl] = radiiPx.map((r) => Math.max(0, Math.min(maxR, r))) as [
+    number,
+    number,
+    number,
+    number,
+  ];
+  ctx.beginPath();
+  ctx.moveTo(x + tl, y);
+  ctx.lineTo(x + w - tr, y);
+  if (tr > 0) ctx.arcTo(x + w, y, x + w, y + tr, tr);
+  ctx.lineTo(x + w, y + h - br);
+  if (br > 0) ctx.arcTo(x + w, y + h, x + w - br, y + h, br);
+  ctx.lineTo(x + bl, y + h);
+  if (bl > 0) ctx.arcTo(x, y + h, x, y + h - bl, bl);
+  ctx.lineTo(x, y + tl);
+  if (tl > 0) ctx.arcTo(x, y, x + tl, y, tl);
+  ctx.closePath();
+}
+
 export function VectorCanvas(props: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastCursorPxRef = useRef<Point2>({ x: 180, y: 140 });
   const [viewport, setViewport] = useState<Viewport>({ scale: 0.65, offsetX: 80, offsetY: 60 });
   const [rotateMode, setRotateMode] = useState(false);
   const [customPivot, setCustomPivot] = useState<Point2 | null>(null);
@@ -447,8 +522,19 @@ export function VectorCanvas(props: Props) {
   const [liveSnap, setLiveSnap] = useState<SnapTarget | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hoverInfo, setHoverInfo] = useState<{
-    kind: "rotate" | "skew" | "pivot" | "resize" | "guide_x" | "guide_y" | "node" | "handle" | null;
+    kind:
+      | "rotate"
+      | "skew"
+      | "pivot"
+      | "resize"
+      | "guide_x"
+      | "guide_y"
+      | "node"
+      | "handle"
+      | "corner_radius"
+      | null;
     handleId?: HandleId;
+    cornerIdx?: 0 | 1 | 2 | 3;
     guideId?: string;
     label?: string;
   }>({ kind: null });
@@ -470,7 +556,16 @@ export function VectorCanvas(props: Props) {
     | { mode: "new_guide"; axis: "x" | "y"; posMm: number }
     | { mode: "move_guide"; guideId: string; axis: "x" | "y"; posMm: number; cursorPx: Point2 }
     | { mode: "drag_node"; subpathIdx: number; nodeIdx: number; startPos: Point2; currPos: Point2 }
-    | { mode: "drag_handle"; subpathIdx: number; nodeIdx: number; isOut: boolean; currPos: Point2 };
+    | { mode: "drag_handle"; subpathIdx: number; nodeIdx: number; isOut: boolean; currPos: Point2 }
+    | {
+        mode: "corner_radius";
+        entityId: number;
+        cornerIdx: 0 | 1 | 2 | 3;
+        origRadii: [number, number, number, number];
+        currRadii: [number, number, number, number];
+        singleCorner: boolean;
+        bbox: BBox2;
+      };
 
   const [drag, setDrag] = useState<DragState | null>(null);
 
@@ -478,6 +573,16 @@ export function VectorCanvas(props: Props) {
     setRotateMode(false);
     setCustomPivot(null);
   }, [props.selectedIds.join(",")]);
+
+  useEffect(() => {
+    if (props.focusCanvasTrigger > 0) {
+      canvasRef.current?.focus({ preventScroll: true });
+    }
+  }, [props.focusCanvasTrigger]);
+
+  useEffect(() => {
+    props.onBezierDraftActiveChange(bezierDraft.length >= 2);
+  }, [bezierDraft.length, props.onBezierDraftActiveChange]);
 
   useEffect(() => {
     if (props.activeTool !== "bezier") {
@@ -488,9 +593,17 @@ export function VectorCanvas(props: Props) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === "Space") setSpaceDown(true);
+      const tgt = e.target as HTMLElement | null;
+      const inInput =
+        tgt &&
+        (tgt.tagName === "INPUT" ||
+          tgt.tagName === "TEXTAREA" ||
+          tgt.tagName === "SELECT" ||
+          tgt.isContentEditable);
+      if (e.code === "Space" && !inInput) setSpaceDown(true);
       if (props.activeTool === "bezier" && e.key === "Enter" && bezierDraft.length >= 2) {
         e.preventDefault();
+        e.stopPropagation();
         props.onCreateBezier([{ nodes: bezierDraft, closed: false }]);
         setBezierDraft([]);
         setBezierPreviewHandle(null);
@@ -710,6 +823,8 @@ export function VectorCanvas(props: Props) {
 
     for (const ent of props.entities) {
       if (!ent.visible) continue;
+      if (props.activeTool === "shape" && props.entityNodes?.entity_id === ent.id) continue;
+      if (drag?.mode === "corner_radius" && drag.entityId === ent.id) continue;
       const isSelected = selSet.has(ent.id);
       ctx.strokeStyle = isSelected ? "#FFD038" : ent.color_hex;
       ctx.lineWidth = isSelected ? 2.1 : 1.4;
@@ -726,6 +841,27 @@ export function VectorCanvas(props: Props) {
         if (sp.closed) ctx.closePath();
         ctx.stroke();
       }
+    }
+
+    // Live interactive corner radius preview at 60 FPS
+    if (drag?.mode === "corner_radius") {
+      const bb = drag.bbox;
+      const x = toX(bb.min_x);
+      const y = toY(bb.min_y);
+      const w = (bb.max_x - bb.min_x) * viewport.scale;
+      const h = (bb.max_y - bb.min_y) * viewport.scale;
+      const radiiPx: [number, number, number, number] = [
+        drag.currRadii[0] * viewport.scale,
+        drag.currRadii[1] * viewport.scale,
+        drag.currRadii[2] * viewport.scale,
+        drag.currRadii[3] * viewport.scale,
+      ];
+      ctx.save();
+      ctx.strokeStyle = "#FFD038";
+      ctx.lineWidth = 2.1;
+      drawRoundedRectPathPx(ctx, x, y, w, h, radiiPx);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // F10 Interactive Bezier Nodes & Control Handles Overlay
@@ -866,6 +1002,61 @@ export function VectorCanvas(props: Props) {
 
     // Selection Bounding Box & Handles (with clear Hover Rotation Arrows!)
     const rawBb = combinedBBox(props.entities, props.selectedIds);
+    const singleSelEnt =
+      props.selectedIds.length === 1
+        ? props.entities.find((e) => e.id === props.selectedIds[0]) ?? null
+        : null;
+    if (
+      singleSelEnt &&
+      singleSelEnt.bbox &&
+      singleSelEnt.corner_radii != null &&
+      (props.activeTool === "shape" || (props.activeTool === "select" && !rotateMode))
+    ) {
+      const activeRadii =
+        drag?.mode === "corner_radius" && drag.entityId === singleSelEnt.id
+          ? drag.currRadii
+          : singleSelEnt.corner_radii;
+      const cornerHandles = computeCornerHandles(singleSelEnt.bbox, activeRadii, viewport);
+      ctx.save();
+      for (const ch of cornerHandles) {
+        const isHot =
+          (hoverInfo.kind === "corner_radius" && hoverInfo.cornerIdx === ch.cornerIdx) ||
+          (drag?.mode === "corner_radius" &&
+            (!drag.singleCorner || drag.cornerIdx === ch.cornerIdx));
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(ch.vx, ch.vy);
+        ctx.lineTo(ch.hx, ch.hy);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        ctx.fillStyle = isHot ? "#FFD038" : "#15171B";
+        ctx.strokeStyle = isHot ? "#FFD038" : "#F5B800";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(ch.hx, ch.hy, isHot ? 5.2 : 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      if (drag?.mode === "corner_radius") {
+        const activeCh = cornerHandles[drag.cornerIdx];
+        const rVal = drag.currRadii[drag.cornerIdx];
+        const label = drag.singleCorner
+          ? `${["TL", "TR", "BR", "BL"][drag.cornerIdx]}: ${rVal.toFixed(1)} mm`
+          : `R Cantos: ${rVal.toFixed(1)} mm`;
+        const boxW = label.length * 6.6 + 14;
+        ctx.fillStyle = "#1E2127";
+        ctx.fillRect(activeCh.hx + 10, activeCh.hy - 18, boxW, 18);
+        ctx.strokeStyle = "#F5B800";
+        ctx.strokeRect(activeCh.hx + 10, activeCh.hy - 18, boxW, 18);
+        ctx.fillStyle = "#FFD038";
+        ctx.font = "10px 'JetBrains Mono', monospace";
+        ctx.fillText(label, activeCh.hx + 16, activeCh.hy - 5);
+      }
+      ctx.restore();
+    }
     if (rawBb && props.activeTool === "select") {
       let dispBb = { ...rawBb };
       if (drag?.mode === "move") {
@@ -1280,9 +1471,25 @@ export function VectorCanvas(props: Props) {
     return null;
   };
 
+  const hitTestCornerHandle = (px: Point2): { entity: RenderEntityDto; cornerIdx: 0 | 1 | 2 | 3 } | null => {
+    if (props.selectedIds.length !== 1) return null;
+    if (props.activeTool !== "shape" && !(props.activeTool === "select" && !rotateMode)) return null;
+    const ent = props.entities.find((e) => e.id === props.selectedIds[0]);
+    if (!ent || !ent.bbox || ent.corner_radii == null) return null;
+    const handles = computeCornerHandles(ent.bbox, ent.corner_radii, viewport);
+    for (const h of handles) {
+      if (Math.hypot(px.x - h.hx, px.y - h.hy) <= 8) {
+        return { entity: ent, cornerIdx: h.cornerIdx };
+      }
+    }
+    return null;
+  };
+
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    canvasRef.current?.focus({ preventScroll: true });
     setContextMenu(null);
     const px = localPoint(e.clientX, e.clientY);
+    lastCursorPxRef.current = px;
     const mm = pxToMm(px);
 
     // 1. Pull new guide from Rulers
@@ -1351,6 +1558,22 @@ export function VectorCanvas(props: Props) {
     ) {
       const snapped = liveSnap ? liveSnap.point : mm;
       setDrag({ mode: "draw", startPx: px, currPx: px, startMm: snapped, currMm: snapped });
+      return;
+    }
+
+    // 2.5. Grab Interactive Corner Rounding Handle (Select mode & F10 Shape mode)
+    const cornerHit = hitTestCornerHandle(px);
+    if (cornerHit && cornerHit.entity.bbox && cornerHit.entity.corner_radii) {
+      const orig = [...cornerHit.entity.corner_radii] as [number, number, number, number];
+      setDrag({
+        mode: "corner_radius",
+        entityId: cornerHit.entity.id,
+        cornerIdx: cornerHit.cornerIdx,
+        origRadii: orig,
+        currRadii: [...orig] as [number, number, number, number],
+        singleCorner: e.shiftKey,
+        bbox: cornerHit.entity.bbox,
+      });
       return;
     }
 
@@ -1477,6 +1700,7 @@ export function VectorCanvas(props: Props) {
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const px = localPoint(e.clientX, e.clientY);
+    lastCursorPxRef.current = px;
     const mm = pxToMm(px);
     props.onCursorMoveMm(mm);
 
@@ -1488,6 +1712,17 @@ export function VectorCanvas(props: Props) {
           kind: gHit.axis === "x" ? "guide_x" : "guide_y",
           guideId: gHit.id,
           label: `Mover Guia ${gHit.axis.toUpperCase()} (${gHit.posMm.toFixed(1)} mm)`,
+        });
+        setLiveSnap(null);
+        return;
+      }
+
+      const cHit = hitTestCornerHandle(px);
+      if (cHit) {
+        setHoverInfo({
+          kind: "corner_radius",
+          cornerIdx: cHit.cornerIdx,
+          label: "Arredondar Cantos (Shift: individual)",
         });
         setLiveSnap(null);
         return;
@@ -1651,6 +1886,35 @@ export function VectorCanvas(props: Props) {
       return;
     }
 
+    if (drag.mode === "corner_radius") {
+      const bb = drag.bbox;
+      const w = Math.max(0.2, bb.max_x - bb.min_x);
+      const h = Math.max(0.2, bb.max_y - bb.min_y);
+      const maxR = Math.max(0, Math.min(w, h) * 0.5 - 1e-4);
+      const cornersMm: Array<[number, number, number, number]> = [
+        [bb.min_x, bb.min_y, 1, 1],
+        [bb.max_x, bb.min_y, -1, 1],
+        [bb.max_x, bb.max_y, -1, -1],
+        [bb.min_x, bb.max_y, 1, -1],
+      ];
+      const [cx, cy, sx, sy] = cornersMm[drag.cornerIdx];
+      const dxIn = (mm.x - cx) * sx;
+      const dyIn = (mm.y - cy) * sy;
+      const rawR = Math.max(0, Math.min(maxR, (dxIn + dyIn) * 0.5));
+      const nextR = Math.round(rawR * 2) / 2;
+      const single = e.shiftKey || drag.singleCorner;
+      const currRadii: [number, number, number, number] = single
+        ? (drag.currRadii.map((v, i) => (i === drag.cornerIdx ? nextR : v)) as [
+            number,
+            number,
+            number,
+            number,
+          ])
+        : [nextR, nextR, nextR, nextR];
+      setDrag({ ...drag, currRadii, singleCorner: single });
+      return;
+    }
+
     if (drag.mode === "pivot") {
       setDrag({ mode: "pivot", pivot: mm });
       return;
@@ -1770,6 +2034,11 @@ export function VectorCanvas(props: Props) {
       }
     } else if (drag.mode === "drag_handle") {
       props.onCommitHandleMove(drag.subpathIdx, drag.nodeIdx, drag.isOut, drag.currPos);
+    } else if (drag.mode === "corner_radius") {
+      const changed = drag.currRadii.some((v, i) => Math.abs(v - drag.origRadii[i]) > 0.05);
+      if (changed) {
+        props.onCommitCornerRadii4(drag.entityId, drag.currRadii);
+      }
     } else if (drag.mode === "pivot") {
       setCustomPivot(drag.pivot);
     } else if (drag.mode === "resize") {
@@ -1928,6 +2197,7 @@ export function VectorCanvas(props: Props) {
     if (hoverInfo.kind === "pivot") return "move";
     if (hoverInfo.kind === "guide_x" || (drag?.mode === "move_guide" && drag.axis === "x")) return "col-resize";
     if (hoverInfo.kind === "guide_y" || (drag?.mode === "move_guide" && drag.axis === "y")) return "row-resize";
+    if (hoverInfo.kind === "corner_radius" || drag?.mode === "corner_radius") return "pointer";
     if (hoverInfo.kind === "resize") {
       const h = hoverInfo.handleId;
       if (h === "nw" || h === "se") return "nwse-resize";
@@ -1944,10 +2214,24 @@ export function VectorCanvas(props: Props) {
     props.camPlan && (props.activeTool === "simulate" || props.simPlaying || props.simProgress < 100)
   );
 
+  const nudgeAnchorPx = (() => {
+    const el = containerRef.current;
+    const maxW = el ? el.clientWidth : 900;
+    const maxH = el ? el.clientHeight : 600;
+    const selBb = combinedBBox(props.entities, props.selectedIds);
+    const rawX = selBb ? selBb.max_x * viewport.scale + viewport.offsetX + 12 : lastCursorPxRef.current.x + 12;
+    const rawY = selBb ? selBb.max_y * viewport.scale + viewport.offsetY + 12 : lastCursorPxRef.current.y + 12;
+    return {
+      x: Math.max(36, Math.min(maxW - 250, rawX)),
+      y: Math.max(36, Math.min(maxH - 48, rawY)),
+    };
+  })();
+
   return (
     <div ref={containerRef} className="canvas-stage">
       <canvas
         ref={canvasRef}
+        tabIndex={0}
         className="canvas-element"
         style={{ cursor: resolveCursor() }}
         onMouseDown={handleMouseDown}
@@ -1956,6 +2240,16 @@ export function VectorCanvas(props: Props) {
         onDoubleClick={handleDoubleClick}
         onContextMenu={handleContextMenu}
         onWheel={handleWheel}
+      />
+
+      <QuickNudgePopover
+        open={props.quickNudgeOpen}
+        anchorPx={nudgeAnchorPx}
+        nudgeMm={props.nudgeMm}
+        unitMode={props.unitMode}
+        onCommitNudge={props.onCommitNudge}
+        onCommitAndMove={props.onCommitNudgeAndMove}
+        onClose={props.onCloseQuickNudge}
       />
 
       {showSimBar && props.camPlan && (

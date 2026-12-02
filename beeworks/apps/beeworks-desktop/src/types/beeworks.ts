@@ -83,6 +83,7 @@ export interface SubPath {
 export interface EntityNodesDto {
   entity_id: number;
   subpaths: SubPath[];
+  corner_radii?: [number, number, number, number] | null;
 }
 
 export interface SelectedNodeRef {
@@ -164,6 +165,7 @@ export interface RenderEntityDto {
   color_hex: string;
   bbox: BBox2 | null;
   subpaths: RenderSubpathDto[];
+  corner_radii?: [number, number, number, number] | null;
 }
 
 export interface TabSummaryDto {

@@ -53,6 +53,7 @@ pub struct RenderEntityDto {
     pub color_hex: String,
     pub bbox: Option<BBox2>,
     pub subpaths: Vec<RenderSubpathDto>,
+    pub corner_radii: Option<[f64; 4]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +203,7 @@ pub struct DuplicateReq {
 pub struct EntityNodesDto {
     pub entity_id: u64,
     pub subpaths: Vec<SubPath>,
+    pub corner_radii: Option<[f64; 4]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -567,13 +569,15 @@ fn make_demo_document(name: &str, bed_w: f64, bed_h: f64) -> Document {
     let engrave_layer = doc.ensure_layer_for_pen(1);
 
     if let Ok(outer) = Path2D::rectangle(500.0, 350.0, 300.0, 200.0, 8.0) {
-        doc.add_entity(cut_layer, outer, Some("Placa Externa".to_string()));
+        let id = doc.add_entity(cut_layer, outer, Some("Placa Externa".to_string()));
+        doc.set_entity_corner_radii(id, Some([8.0, 8.0, 8.0, 8.0]));
     }
     if let Ok(hole) = Path2D::ellipse(565.0, 450.0, 26.0, 26.0) {
         doc.add_entity(cut_layer, hole, Some("Furo Fixação".to_string()));
     }
     if let Ok(badge) = Path2D::rectangle(620.0, 405.0, 140.0, 90.0, 4.0) {
-        doc.add_entity(engrave_layer, badge, Some("Selo Gravação".to_string()));
+        let id = doc.add_entity(engrave_layer, badge, Some("Selo Gravação".to_string()));
+        doc.set_entity_corner_radii(id, Some([4.0, 4.0, 4.0, 4.0]));
     }
     doc
 }
@@ -676,6 +680,7 @@ impl AppState {
                     color_hex,
                     bbox,
                     subpaths,
+                    corner_radii: e.corner_radii,
                 }
             })
             .collect();
@@ -808,10 +813,12 @@ impl AppState {
     pub fn add_rectangle(&mut self, req: AddRectReq) -> Result<WorkspaceSnapshot, String> {
         let path = Path2D::rectangle(req.x, req.y, req.width, req.height, req.corner_radius_mm)
             .map_err(|e| e.to_string())?;
+        let r = req.corner_radius_mm.max(0.0);
         self.checkpoint_active();
         let tab = self.active_tab_mut();
         let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
-        tab.doc.add_entity(layer_id, path, req.name);
+        let id = tab.doc.add_entity(layer_id, path, req.name);
+        tab.doc.set_entity_corner_radii(id, Some([r, r, r, r]));
         self.recompute_cam_if_present();
         Ok(self.snapshot())
     }
@@ -1077,7 +1084,7 @@ impl AppState {
         if !req.radius_mm.is_finite() || req.radius_mm < 0.0 {
             return Err("Raio de canto deve ser >= 0 mm".to_string());
         }
-        let mut updates: Vec<(u64, Path2D)> = Vec::new();
+        let mut updates: Vec<(u64, Path2D, f64)> = Vec::new();
         {
             let doc = &self.active_tab().doc;
             for &id in &req.ids {
@@ -1091,7 +1098,7 @@ impl AppState {
                 let r = req.radius_mm.min(max_r);
                 let rounded = Path2D::rectangle(bb.min_x, bb.min_y, bb.width(), bb.height(), r)
                     .map_err(|e| e.to_string())?;
-                updates.push((id, rounded));
+                updates.push((id, rounded, r));
             }
         }
         if updates.is_empty() {
@@ -1099,9 +1106,10 @@ impl AppState {
         }
         self.checkpoint_active();
         let tab = self.active_tab_mut();
-        for (id, path) in updates {
+        for (id, path, r) in updates {
             if let Some(ent) = tab.doc.entity_mut(id) {
                 ent.path = path;
+                ent.corner_radii = Some([r, r, r, r]);
             }
         }
         self.recompute_cam_if_present();
@@ -1605,6 +1613,7 @@ impl AppState {
         Ok(EntityNodesDto {
             entity_id: ent.id,
             subpaths: ent.path.subpaths.clone(),
+            corner_radii: ent.corner_radii,
         })
     }
 
@@ -1658,6 +1667,7 @@ impl AppState {
         self.checkpoint_active();
         if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
             ent.path = path;
+            ent.corner_radii = None;
         }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
@@ -1688,6 +1698,7 @@ impl AppState {
         self.checkpoint_active();
         if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
             ent.path = path;
+            ent.corner_radii = None;
         }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
@@ -1792,7 +1803,7 @@ impl AppState {
         if req.ids.is_empty() {
             return Err("Selecione um ou mais objetos".to_string());
         }
-        let mut updates: Vec<(u64, Path2D)> = Vec::new();
+        let mut updates: Vec<(u64, Path2D, [f64; 4])> = Vec::new();
         {
             let doc = &self.active_tab().doc;
             for &id in &req.ids {
@@ -1802,10 +1813,17 @@ impl AppState {
                 let Some(bb) = ent.path.bbox(0.05) else {
                     continue;
                 };
+                let max_r = (bb.width().min(bb.height()) * 0.5 - 1e-4).max(0.0);
+                let clamped = [
+                    req.radii[0].clamp(0.0, max_r),
+                    req.radii[1].clamp(0.0, max_r),
+                    req.radii[2].clamp(0.0, max_r),
+                    req.radii[3].clamp(0.0, max_r),
+                ];
                 let path =
-                    rectangle_with_4_radii(bb.min_x, bb.min_y, bb.width(), bb.height(), req.radii)
+                    rectangle_with_4_radii(bb.min_x, bb.min_y, bb.width(), bb.height(), clamped)
                         .map_err(|e| e.to_string())?;
-                updates.push((id, path));
+                updates.push((id, path, clamped));
             }
         }
         if updates.is_empty() {
@@ -1813,9 +1831,10 @@ impl AppState {
         }
         self.checkpoint_active();
         let tab = self.active_tab_mut();
-        for (id, path) in updates {
+        for (id, path, clamped) in updates {
             if let Some(ent) = tab.doc.entity_mut(id) {
                 ent.path = path;
+                ent.corner_radii = Some(clamped);
             }
         }
         self.recompute_cam_if_present();
@@ -1830,6 +1849,7 @@ impl AppState {
         let tab = self.active_tab_mut();
         for &id in ids {
             if let Some(ent) = tab.doc.entity_mut(id) {
+                ent.corner_radii = None;
                 if let Some(name) = &ent.name {
                     if !name.ends_with(" (Curva)") {
                         ent.name = Some(format!("{name} (Curva)"));
@@ -2244,6 +2264,20 @@ mod tests {
             })
             .unwrap();
         let id = s.entities[0].id;
+        assert_eq!(s.entities[0].corner_radii, Some([0.0, 0.0, 0.0, 0.0]));
+
+        let r4 = state
+            .apply_corner_radii_4(CornerRadii4Req {
+                ids: vec![id],
+                radii: [10.0, 5.0, 0.0, 2.0],
+            })
+            .unwrap();
+        assert_eq!(r4.entities[0].corner_radii, Some([10.0, 5.0, 0.0, 2.0]));
+        assert_eq!(
+            state.get_entity_nodes(id).unwrap().corner_radii,
+            Some([10.0, 5.0, 0.0, 2.0])
+        );
+        state.undo();
 
         let nodes_before = state.get_entity_nodes(id).unwrap();
         assert_eq!(nodes_before.subpaths[0].nodes.len(), 4);
@@ -2271,10 +2305,19 @@ mod tests {
                 },
             })
             .unwrap();
-        assert!((state.get_entity_nodes(id).unwrap().subpaths[0].nodes[1].pos.y - 40.0).abs() < 1e-6);
+        let moved_nodes = state.get_entity_nodes(id).unwrap();
+        assert!((moved_nodes.subpaths[0].nodes[1].pos.y - 40.0).abs() < 1e-6);
+        assert_eq!(moved_nodes.corner_radii, None);
 
         state.undo();
-        assert!((state.get_entity_nodes(id).unwrap().subpaths[0].nodes[1].pos.y - 50.0).abs() < 1e-6);
+        let undone_nodes = state.get_entity_nodes(id).unwrap();
+        assert!((undone_nodes.subpaths[0].nodes[1].pos.y - 50.0).abs() < 1e-6);
+
+        state.undo();
+        assert_eq!(
+            state.get_entity_nodes(id).unwrap().corner_radii,
+            Some([0.0, 0.0, 0.0, 0.0])
+        );
 
         state
             .node_topology_op(NodeTopologyReq {

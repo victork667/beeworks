@@ -1015,3 +1015,70 @@ input[type="number"] {
   background: var(--gold-primary);
   transition: width 180ms ease;
 }
+
+.canvas-element:focus {
+  outline: none;
+}
+
+/* Quick Nudge Popover (Enter key shortcut, CorelDRAW ergonomics in BeeWorks palette) */
+.quick-nudge-popover {
+  position: absolute;
+  z-index: 95;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-graphite);
+  border: 1.5px solid var(--gold-primary);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.72);
+  color: var(--ink-primary);
+}
+
+.quick-nudge-input {
+  width: 74px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hair);
+  color: var(--gold-hover);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+}
+
+.quick-nudge-input:focus {
+  border-color: var(--gold-primary);
+}
+
+.quick-nudge-unit {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.quick-nudge-hint {
+  font-size: 10px;
+  color: var(--ink-muted);
+  padding-left: 4px;
+  border-left: 1px solid var(--border-hair);
+}
+
+.status-pill-btn {
+  border: 1px solid var(--border-hair);
+  border-radius: 3px;
+  background: var(--bg-elevated);
+  color: var(--ink-secondary);
+  height: 18px;
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.status-pill-btn:hover {
+  border-color: var(--gold-primary);
+  color: var(--gold-hover);
+}

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AlignOp,
   Anchor9,
+  BezierNode,
   BooleanOp,
   CamPlan,
   CamRunReq,
@@ -16,6 +17,7 @@ import type {
   Point2,
   PulseCalibrationDto,
   RenderEntityDto,
+  RenderSubpathDto,
   RotaryCalibrationDto,
   SerialPortDto,
   SubPath,
@@ -110,11 +112,138 @@ function makeEllipsePoints(cx: number, cy: number, rx: number, ry: number, steps
   return pts;
 }
 
+const KAPPA = 0.5522847498307936;
+
+function lerpPt(a: Point2, b: Point2, t: number): Point2 {
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+}
+
+function sampleSubPath(sp: SubPath): RenderSubpathDto {
+  const n = sp.nodes.length;
+  if (n === 0) return { points: [], closed: sp.closed };
+  if (n === 1) return { points: [{ ...sp.nodes[0].pos }], closed: sp.closed };
+  const pts: Point2[] = [{ ...sp.nodes[0].pos }];
+  const segCount = sp.closed ? n : n - 1;
+  for (let i = 0; i < segCount; i++) {
+    const a = sp.nodes[i];
+    const b = sp.nodes[(i + 1) % n];
+    if (!a.handle_out && !b.handle_in) {
+      if (!(sp.closed && i === segCount - 1)) {
+        pts.push({ ...b.pos });
+      }
+    } else {
+      const p0 = a.pos;
+      const p1 = a.handle_out ?? a.pos;
+      const p2 = b.handle_in ?? b.pos;
+      const p3 = b.pos;
+      const steps = 16;
+      for (let s = 1; s <= steps; s++) {
+        if (sp.closed && i === segCount - 1 && s === steps) continue;
+        const t = s / steps;
+        const mt = 1 - t;
+        pts.push({
+          x: mt * mt * mt * p0.x + 3 * mt * mt * t * p1.x + 3 * mt * t * t * p2.x + t * t * t * p3.x,
+          y: mt * mt * mt * p0.y + 3 * mt * mt * t * p1.y + 3 * mt * t * t * p2.y + t * t * t * p3.y,
+        });
+      }
+    }
+  }
+  return { points: pts, closed: sp.closed };
+}
+
+function buildRoundedRectSubPath(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radii: [number, number, number, number]
+): SubPath {
+  const maxR = Math.max(0, Math.min(w, h) * 0.5 - 1e-4);
+  const [tl, tr, br, bl] = radii.map((r) => Math.max(0, Math.min(maxR, r))) as [
+    number,
+    number,
+    number,
+    number,
+  ];
+  const nodes: BezierNode[] = [];
+  const push = (pos: Point2, handle_in: Point2 | null, handle_out: Point2 | null) =>
+    nodes.push({ pos, handle_in, handle_out, node_type: "Cusp" });
+
+  // Top-Left corner
+  if (tl > 1e-4) {
+    push({ x, y: y + tl }, null, { x, y: y + tl * (1 - KAPPA) });
+    push({ x: x + tl, y }, { x: x + tl * (1 - KAPPA), y }, null);
+  } else {
+    push({ x, y }, null, null);
+  }
+  // Top-Right corner
+  if (tr > 1e-4) {
+    push({ x: x + w - tr, y }, null, { x: x + w - tr * (1 - KAPPA), y });
+    push({ x: x + w, y: y + tr }, { x: x + w, y: y + tr * (1 - KAPPA) }, null);
+  } else {
+    push({ x: x + w, y }, null, null);
+  }
+  // Bottom-Right corner
+  if (br > 1e-4) {
+    push({ x: x + w, y: y + h - br }, null, { x: x + w, y: y + h - br * (1 - KAPPA) });
+    push({ x: x + w - br, y: y + h }, { x: x + w - br * (1 - KAPPA), y: y + h }, null);
+  } else {
+    push({ x: x + w, y: y + h }, null, null);
+  }
+  // Bottom-Left corner
+  if (bl > 1e-4) {
+    push({ x: x + bl, y: y + h }, null, { x: x + bl * (1 - KAPPA), y: y + h });
+    push({ x, y: y + h - bl }, { x, y: y + h - bl * (1 - KAPPA) }, null);
+  } else {
+    push({ x, y: y + h }, null, null);
+  }
+  return { nodes, closed: true };
+}
+
+function alignBezierContinuity(node: BezierNode, movedOut: boolean) {
+  if (node.node_type === "Cusp") return;
+  if (movedOut) {
+    if (!node.handle_out) return;
+    const dx = node.handle_out.x - node.pos.x;
+    const dy = node.handle_out.y - node.pos.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) return;
+    const prevLen =
+      node.node_type === "Symmetrical" || !node.handle_in
+        ? len
+        : Math.hypot(node.handle_in.x - node.pos.x, node.handle_in.y - node.pos.y);
+    node.handle_in = {
+      x: node.pos.x - (dx / len) * prevLen,
+      y: node.pos.y - (dy / len) * prevLen,
+    };
+  } else {
+    if (!node.handle_in) return;
+    const dx = node.handle_in.x - node.pos.x;
+    const dy = node.handle_in.y - node.pos.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) return;
+    const prevLen =
+      node.node_type === "Symmetrical" || !node.handle_out
+        ? len
+        : Math.hypot(node.handle_out.x - node.pos.x, node.handle_out.y - node.pos.y);
+    node.handle_out = {
+      x: node.pos.x - (dx / len) * prevLen,
+      y: node.pos.y - (dy / len) * prevLen,
+    };
+  }
+}
+
+interface FallbackStateSnapshot {
+  snap: WorkspaceSnapshot;
+  bezierPaths: Record<number, SubPath[]>;
+}
+
 interface PreviewTab {
   id: number;
   snap: WorkspaceSnapshot;
-  undoStack: WorkspaceSnapshot[];
-  redoStack: WorkspaceSnapshot[];
+  bezierPaths: Record<number, SubPath[]>;
+  undoStack: FallbackStateSnapshot[];
+  redoStack: FallbackStateSnapshot[];
   nextEntityId: number;
 }
 
@@ -122,19 +251,25 @@ class LocalFallbackStore {
   private tabs: PreviewTab[] = [];
   private activeTabId = 1;
   private nextTabId = 2;
-  private clipboard: RenderEntityDto[] = [];
+  private clipboard: Array<{ entity: RenderEntityDto; bezier?: SubPath[] }> = [];
 
   constructor() {
     const l0 = makeDefaultLayer(0);
     const l1 = makeDefaultLayer(1);
-    const e1 = makeRectPoints(500, 350, 300, 200);
+    const bp1 = [buildRoundedRectSubPath(500, 350, 300, 200, [8, 8, 8, 8])];
+    const e1 = sampleSubPath(bp1[0]).points;
     const e2 = makeEllipsePoints(565, 450, 26, 26);
-    const e3 = makeRectPoints(620, 405, 140, 90);
+    const bp3 = [buildRoundedRectSubPath(620, 405, 140, 90, [4, 4, 4, 4])];
+    const e3 = sampleSubPath(bp3[0]).points;
     this.tabs.push({
       id: 1,
       nextEntityId: 4,
       undoStack: [],
       redoStack: [],
+      bezierPaths: {
+        1: bp1,
+        3: bp3,
+      },
       snap: {
         tabs: [{ id: 1, name: "Projeto BeeWorks 01", dirty: false }],
         active_tab_id: 1,
@@ -154,6 +289,7 @@ class LocalFallbackStore {
             color_hex: l0.color_hex,
             bbox: computeBBox(e1),
             subpaths: [{ points: e1, closed: true }],
+            corner_radii: [8, 8, 8, 8],
           },
           {
             id: 2,
@@ -165,6 +301,7 @@ class LocalFallbackStore {
             color_hex: l0.color_hex,
             bbox: computeBBox(e2),
             subpaths: [{ points: e2, closed: true }],
+            corner_radii: null,
           },
           {
             id: 3,
@@ -176,6 +313,7 @@ class LocalFallbackStore {
             color_hex: l1.color_hex,
             bbox: computeBBox(e3),
             subpaths: [{ points: e3, closed: true }],
+            corner_radii: [4, 4, 4, 4],
           },
         ],
         palette: WEB_PALETTE,
@@ -212,7 +350,10 @@ class LocalFallbackStore {
 
   private checkpoint() {
     const tab = this.active();
-    tab.undoStack.push(this.clone(tab.snap));
+    tab.undoStack.push({
+      snap: this.clone(tab.snap),
+      bezierPaths: this.clone(tab.bezierPaths),
+    });
     tab.redoStack = [];
   }
 
@@ -223,6 +364,27 @@ class LocalFallbackStore {
     const created = makeDefaultLayer(pen);
     tab.snap.layers.push(created);
     return created;
+  }
+
+  private ensureBezier(ent: RenderEntityDto): SubPath[] {
+    const tab = this.active();
+    if (!tab.bezierPaths[ent.id]) {
+      tab.bezierPaths[ent.id] = ent.subpaths.map((sp) => ({
+        closed: sp.closed,
+        nodes: sp.points.map((p) => ({
+          pos: { ...p },
+          handle_in: null,
+          handle_out: null,
+          node_type: "Cusp" as NodeType,
+        })),
+      }));
+    }
+    return tab.bezierPaths[ent.id];
+  }
+
+  private syncEntityFromBezier(ent: RenderEntityDto, subpaths: SubPath[]) {
+    ent.subpaths = subpaths.map(sampleSubPath);
+    ent.bbox = computeBBox(ent.subpaths.flatMap((s) => s.points));
   }
 
   getWorkspace() {
@@ -236,6 +398,7 @@ class LocalFallbackStore {
       nextEntityId: 1,
       undoStack: [],
       redoStack: [],
+      bezierPaths: {},
       snap: {
         tabs: [],
         active_tab_id: id,
@@ -284,34 +447,58 @@ class LocalFallbackStore {
     return this.buildSnapshot();
   }
 
-  addEntity(pts: Point2[], closed: boolean, pen: number, name: string) {
+  addEntity(
+    pts: Point2[],
+    closed: boolean,
+    pen: number,
+    name: string,
+    cornerRadii: [number, number, number, number] | null = null,
+    initialSubpaths?: SubPath[]
+  ) {
     this.checkpoint();
     const layer = this.ensureLayer(pen);
     const tab = this.active();
+    const id = tab.nextEntityId++;
+    const renderSubpaths = initialSubpaths
+      ? initialSubpaths.map(sampleSubPath)
+      : [{ points: pts, closed }];
+    const bbox = computeBBox(renderSubpaths.flatMap((s) => s.points));
     tab.snap.entities.push({
-      id: tab.nextEntityId++,
+      id,
       layer_id: layer.id,
       group_id: null,
       name,
       visible: true,
       locked: false,
       color_hex: layer.color_hex,
-      bbox: computeBBox(pts),
-      subpaths: [{ points: pts, closed }],
+      bbox,
+      subpaths: renderSubpaths,
+      corner_radii: cornerRadii,
     });
+    if (initialSubpaths) {
+      tab.bezierPaths[id] = this.clone(initialSubpaths);
+    }
     return this.buildSnapshot();
   }
 
   deleteEntities(ids: number[]) {
     this.checkpoint();
     const set = new Set(ids);
-    this.active().snap.entities = this.active().snap.entities.filter((e) => !set.has(e.id));
+    const tab = this.active();
+    tab.snap.entities = tab.snap.entities.filter((e) => !set.has(e.id));
+    for (const id of ids) delete tab.bezierPaths[id];
     return this.buildSnapshot();
   }
 
   copySelection(ids: number[]) {
     const set = new Set(ids);
-    this.clipboard = this.clone(this.active().snap.entities.filter((e) => set.has(e.id)));
+    const tab = this.active();
+    this.clipboard = tab.snap.entities
+      .filter((e) => set.has(e.id))
+      .map((e) => ({
+        entity: this.clone(e),
+        bezier: tab.bezierPaths[e.id] ? this.clone(tab.bezierPaths[e.id]) : undefined,
+      }));
     return this.buildSnapshot();
   }
 
@@ -320,10 +507,22 @@ class LocalFallbackStore {
     this.checkpoint();
     const tab = this.active();
     for (const item of this.clipboard) {
-      const cloned = this.clone(item);
-      cloned.id = tab.nextEntityId++;
+      const cloned = this.clone(item.entity);
+      const newId = tab.nextEntityId++;
+      cloned.id = newId;
       for (const sp of cloned.subpaths) {
         sp.points = sp.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+      }
+      if (item.bezier) {
+        tab.bezierPaths[newId] = this.clone(item.bezier).map((sp) => ({
+          ...sp,
+          nodes: sp.nodes.map((n) => ({
+            ...n,
+            pos: { x: n.pos.x + dx, y: n.pos.y + dy },
+            handle_in: n.handle_in ? { x: n.handle_in.x + dx, y: n.handle_in.y + dy } : null,
+            handle_out: n.handle_out ? { x: n.handle_out.x + dx, y: n.handle_out.y + dy } : null,
+          })),
+        }));
       }
       cloned.bbox = computeBBox(cloned.subpaths.flatMap((s) => s.points));
       tab.snap.entities.push(cloned);
@@ -363,19 +562,36 @@ class LocalFallbackStore {
     const tSkewX = Math.tan(((req.skew_x_deg ?? 0) * Math.PI) / 180);
     const tSkewY = Math.tan(((req.skew_y_deg ?? 0) * Math.PI) / 180);
 
+    const mapPt = (pt: Point2): Point2 => {
+      const lx = (pt.x - px) * sx;
+      const ly = (pt.y - py) * sy;
+      const kx = lx + ly * tSkewX;
+      const ky = ly + lx * tSkewY;
+      const rx = kx * cos - ky * sin;
+      const ry = kx * sin + ky * cos;
+      return { x: px + rx + req.dx, y: py + ry + req.dy };
+    };
+
     for (const ent of targets) {
-      for (const sp of ent.subpaths) {
-        sp.points = sp.points.map((pt) => {
-          const lx = (pt.x - px) * sx;
-          const ly = (pt.y - py) * sy;
-          const kx = lx + ly * tSkewX;
-          const ky = ly + lx * tSkewY;
-          const rx = kx * cos - ky * sin;
-          const ry = kx * sin + ky * cos;
-          return { x: px + rx + req.dx, y: py + ry + req.dy };
-        });
+      if (Math.abs(req.rotate_deg ?? 0) > 1e-4 || Math.abs(req.skew_x_deg ?? 0) > 1e-4 || Math.abs(req.skew_y_deg ?? 0) > 1e-4) {
+        ent.corner_radii = null;
       }
-      ent.bbox = computeBBox(ent.subpaths.flatMap((s) => s.points));
+      if (tab.bezierPaths[ent.id]) {
+        for (const sp of tab.bezierPaths[ent.id]) {
+          sp.nodes = sp.nodes.map((n) => ({
+            ...n,
+            pos: mapPt(n.pos),
+            handle_in: n.handle_in ? mapPt(n.handle_in) : null,
+            handle_out: n.handle_out ? mapPt(n.handle_out) : null,
+          }));
+        }
+        this.syncEntityFromBezier(ent, tab.bezierPaths[ent.id]);
+      } else {
+        for (const sp of ent.subpaths) {
+          sp.points = sp.points.map(mapPt);
+        }
+        ent.bbox = computeBBox(ent.subpaths.flatMap((s) => s.points));
+      }
     }
     return this.buildSnapshot();
   }
@@ -423,6 +639,16 @@ class LocalFallbackStore {
       const dy = tab.snap.bed_height_mm * 0.5 - (selBb.min_y + selBb.max_y) * 0.5;
       for (const ent of targets) {
         for (const sp of ent.subpaths) sp.points = sp.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+        if (tab.bezierPaths[ent.id]) {
+          for (const sp of tab.bezierPaths[ent.id]) {
+            sp.nodes = sp.nodes.map((n) => ({
+              ...n,
+              pos: { x: n.pos.x + dx, y: n.pos.y + dy },
+              handle_in: n.handle_in ? { x: n.handle_in.x + dx, y: n.handle_in.y + dy } : null,
+              handle_out: n.handle_out ? { x: n.handle_out.x + dx, y: n.handle_out.y + dy } : null,
+            }));
+          }
+        }
         ent.bbox = computeBBox(ent.subpaths.flatMap((s) => s.points));
       }
     } else {
@@ -439,6 +665,16 @@ class LocalFallbackStore {
         if (op === "center_vertical")
           dy = (selBb.min_y + selBb.max_y) * 0.5 - (ent.bbox.min_y + ent.bbox.max_y) * 0.5;
         for (const sp of ent.subpaths) sp.points = sp.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+        if (tab.bezierPaths[ent.id]) {
+          for (const sp of tab.bezierPaths[ent.id]) {
+            sp.nodes = sp.nodes.map((n) => ({
+              ...n,
+              pos: { x: n.pos.x + dx, y: n.pos.y + dy },
+              handle_in: n.handle_in ? { x: n.handle_in.x + dx, y: n.handle_in.y + dy } : null,
+              handle_out: n.handle_out ? { x: n.handle_out.x + dx, y: n.handle_out.y + dy } : null,
+            }));
+          }
+        }
         ent.bbox = computeBBox(ent.subpaths.flatMap((s) => s.points));
       }
     }
@@ -482,8 +718,12 @@ class LocalFallbackStore {
     const tab = this.active();
     const prev = tab.undoStack.pop();
     if (!prev) return this.buildSnapshot();
-    tab.redoStack.push(this.clone(tab.snap));
-    tab.snap = prev;
+    tab.redoStack.push({
+      snap: this.clone(tab.snap),
+      bezierPaths: this.clone(tab.bezierPaths),
+    });
+    tab.snap = prev.snap;
+    tab.bezierPaths = prev.bezierPaths;
     return this.buildSnapshot();
   }
 
@@ -491,8 +731,208 @@ class LocalFallbackStore {
     const tab = this.active();
     const next = tab.redoStack.pop();
     if (!next) return this.buildSnapshot();
-    tab.undoStack.push(this.clone(tab.snap));
-    tab.snap = next;
+    tab.undoStack.push({
+      snap: this.clone(tab.snap),
+      bezierPaths: this.clone(tab.bezierPaths),
+    });
+    tab.snap = next.snap;
+    tab.bezierPaths = next.bezierPaths;
+    return this.buildSnapshot();
+  }
+
+  getEntityNodes(entityId: number): EntityNodesDto {
+    const tab = this.active();
+    const ent = tab.snap.entities.find((e) => e.id === entityId);
+    if (!ent) return { entity_id: entityId, subpaths: [], corner_radii: null };
+    const subpaths = this.ensureBezier(ent);
+    return {
+      entity_id: entityId,
+      subpaths: this.clone(subpaths),
+      corner_radii: ent.corner_radii ?? null,
+    };
+  }
+
+  commitNodeEdit(
+    entityId: number,
+    edit:
+      | { op: "move_node"; subpath_idx: number; node_idx: number; dx: number; dy: number }
+      | { op: "move_handle"; subpath_idx: number; node_idx: number; is_out: boolean; new_pos: Point2 }
+      | { op: "set_node_type"; subpath_idx: number; node_idx: number; node_type: NodeType }
+      | { op: "insert_node"; subpath_idx: number; seg_idx: number; t: number }
+      | { op: "delete_node"; subpath_idx: number; node_idx: number }
+      | { op: "segment_to_line"; subpath_idx: number; seg_idx: number }
+      | { op: "segment_to_curve"; subpath_idx: number; seg_idx: number }
+  ): WorkspaceSnapshot {
+    const tab = this.active();
+    const ent = tab.snap.entities.find((e) => e.id === entityId);
+    if (!ent) return this.buildSnapshot();
+    this.checkpoint();
+    const sps = this.ensureBezier(ent);
+    const sp = sps[edit.subpath_idx];
+    if (!sp) return this.buildSnapshot();
+
+    if (edit.op === "move_node") {
+      const n = sp.nodes[edit.node_idx];
+      if (n) {
+        n.pos = { x: n.pos.x + edit.dx, y: n.pos.y + edit.dy };
+        if (n.handle_in) n.handle_in = { x: n.handle_in.x + edit.dx, y: n.handle_in.y + edit.dy };
+        if (n.handle_out) n.handle_out = { x: n.handle_out.x + edit.dx, y: n.handle_out.y + edit.dy };
+      }
+    } else if (edit.op === "move_handle") {
+      const n = sp.nodes[edit.node_idx];
+      if (n) {
+        if (edit.is_out) n.handle_out = { ...edit.new_pos };
+        else n.handle_in = { ...edit.new_pos };
+        alignBezierContinuity(n, edit.is_out);
+      }
+    } else if (edit.op === "set_node_type") {
+      const n = sp.nodes[edit.node_idx];
+      if (n) {
+        n.node_type = edit.node_type;
+        alignBezierContinuity(n, Boolean(n.handle_out));
+      }
+    } else if (edit.op === "insert_node") {
+      const count = sp.nodes.length;
+      if (count >= 2 && edit.seg_idx < (sp.closed ? count : count - 1)) {
+        const nextIdx = (edit.seg_idx + 1) % count;
+        const a = sp.nodes[edit.seg_idx];
+        const b = sp.nodes[nextIdx];
+        const t = Math.max(0.01, Math.min(0.99, edit.t));
+        if (!a.handle_out && !b.handle_in) {
+          const mid = lerpPt(a.pos, b.pos, t);
+          sp.nodes.splice(edit.seg_idx + 1, 0, {
+            pos: mid,
+            handle_in: null,
+            handle_out: null,
+            node_type: "Cusp",
+          });
+        } else {
+          const p0 = a.pos;
+          const p1 = a.handle_out ?? a.pos;
+          const p2 = b.handle_in ?? b.pos;
+          const p3 = b.pos;
+          const q0 = lerpPt(p0, p1, t);
+          const q1 = lerpPt(p1, p2, t);
+          const q2 = lerpPt(p2, p3, t);
+          const r0 = lerpPt(q0, q1, t);
+          const r1 = lerpPt(q1, q2, t);
+          const s = lerpPt(r0, r1, t);
+          a.handle_out = q0;
+          b.handle_in = q2;
+          sp.nodes.splice(edit.seg_idx + 1, 0, {
+            pos: s,
+            handle_in: r0,
+            handle_out: r1,
+            node_type: "Smooth",
+          });
+        }
+      }
+    } else if (edit.op === "delete_node") {
+      const minNodes = sp.closed ? 3 : 2;
+      if (sp.nodes.length > minNodes && edit.node_idx < sp.nodes.length) {
+        sp.nodes.splice(edit.node_idx, 1);
+      }
+    } else if (edit.op === "segment_to_line") {
+      const count = sp.nodes.length;
+      if (count >= 2) {
+        sp.nodes[edit.seg_idx].handle_out = null;
+        sp.nodes[(edit.seg_idx + 1) % count].handle_in = null;
+      }
+    } else if (edit.op === "segment_to_curve") {
+      const count = sp.nodes.length;
+      if (count >= 2) {
+        const a = sp.nodes[edit.seg_idx];
+        const b = sp.nodes[(edit.seg_idx + 1) % count];
+        a.handle_out = lerpPt(a.pos, b.pos, 1 / 3);
+        b.handle_in = lerpPt(a.pos, b.pos, 2 / 3);
+      }
+    }
+
+    ent.corner_radii = null;
+    this.syncEntityFromBezier(ent, sps);
+    return this.buildSnapshot();
+  }
+
+  nodeTopologyOp(
+    entityId: number,
+    subpathIdx: number,
+    nodeIdx: number,
+    op: "close" | "join_ends" | "break_at_node" | "reverse" | "set_start_node"
+  ): WorkspaceSnapshot {
+    const tab = this.active();
+    const ent = tab.snap.entities.find((e) => e.id === entityId);
+    if (!ent) return this.buildSnapshot();
+    this.checkpoint();
+    const sps = this.ensureBezier(ent);
+    const sp = sps[subpathIdx];
+    if (!sp || sp.nodes.length === 0) return this.buildSnapshot();
+
+    if (op === "close" || op === "join_ends") {
+      sp.closed = true;
+    } else if (op === "reverse") {
+      sp.nodes.reverse();
+      for (const n of sp.nodes) {
+        const tmp = n.handle_in;
+        n.handle_in = n.handle_out;
+        n.handle_out = tmp;
+      }
+    } else if (op === "set_start_node") {
+      if (sp.closed && nodeIdx < sp.nodes.length) {
+        sp.nodes = [...sp.nodes.slice(nodeIdx), ...sp.nodes.slice(0, nodeIdx)];
+      }
+    } else if (op === "break_at_node") {
+      if (sp.closed && nodeIdx < sp.nodes.length) {
+        sp.nodes = [...sp.nodes.slice(nodeIdx), ...sp.nodes.slice(0, nodeIdx)];
+        sp.closed = false;
+      } else if (!sp.closed && nodeIdx > 0 && nodeIdx < sp.nodes.length - 1) {
+        const left = sp.nodes.slice(0, nodeIdx + 1);
+        const right = sp.nodes.slice(nodeIdx);
+        sp.nodes = left;
+        sps.splice(subpathIdx + 1, 0, { closed: false, nodes: right });
+      }
+    }
+
+    ent.corner_radii = null;
+    this.syncEntityFromBezier(ent, sps);
+    return this.buildSnapshot();
+  }
+
+  applyCornerRadii4(ids: number[], radii: [number, number, number, number]): WorkspaceSnapshot {
+    const tab = this.active();
+    const targets = tab.snap.entities.filter((e) => ids.includes(e.id) && e.bbox);
+    if (targets.length === 0) return this.buildSnapshot();
+    this.checkpoint();
+    for (const ent of targets) {
+      const bb = ent.bbox!;
+      const w = Math.max(0.2, bb.max_x - bb.min_x);
+      const h = Math.max(0.2, bb.max_y - bb.min_y);
+      const maxR = Math.max(0, Math.min(w, h) * 0.5 - 1e-4);
+      const clamped = radii.map((r) => Math.max(0, Math.min(maxR, r))) as [
+        number,
+        number,
+        number,
+        number,
+      ];
+      const sp = buildRoundedRectSubPath(bb.min_x, bb.min_y, w, h, clamped);
+      tab.bezierPaths[ent.id] = [sp];
+      ent.corner_radii = clamped;
+      this.syncEntityFromBezier(ent, [sp]);
+    }
+    return this.buildSnapshot();
+  }
+
+  convertToCurves(ids: number[]): WorkspaceSnapshot {
+    const tab = this.active();
+    const set = new Set(ids);
+    if (ids.length === 0) return this.buildSnapshot();
+    this.checkpoint();
+    for (const ent of tab.snap.entities) {
+      if (!set.has(ent.id)) continue;
+      ent.corner_radii = null;
+      if (ent.name && !ent.name.endsWith(" (Curva)")) {
+        ent.name = `${ent.name} (Curva)`;
+      }
+    }
     return this.buildSnapshot();
   }
 
@@ -613,17 +1053,15 @@ export const beeworksApi = {
     corner_radius_mm: number;
     pen_index: number;
     name?: string;
-  }): Promise<WorkspaceSnapshot> =>
-    isTauriRuntime()
-      ? invoke("add_rectangle", { req })
-      : Promise.resolve(
-          fallback.addEntity(
-            makeRectPoints(req.x, req.y, req.width, req.height),
-            true,
-            req.pen_index,
-            req.name ?? "Retângulo"
-          )
-        ),
+  }): Promise<WorkspaceSnapshot> => {
+    if (isTauriRuntime()) return invoke("add_rectangle", { req });
+    const r = Math.max(0, req.corner_radius_mm || 0);
+    const radii: [number, number, number, number] = [r, r, r, r];
+    const sp = buildRoundedRectSubPath(req.x, req.y, req.width, req.height, radii);
+    return Promise.resolve(
+      fallback.addEntity([], true, req.pen_index, req.name ?? "Retângulo", radii, [sp])
+    );
+  },
 
   addEllipse: (req: {
     cx: number;
@@ -769,7 +1207,7 @@ export const beeworksApi = {
   applyCornerRadius: (ids: number[], radius_mm: number): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("apply_corner_radius", { req: { ids, radius_mm } })
-      : Promise.reject(new Error("Arredondamento Bézier preciso disponível no runtime Tauri.")),
+      : Promise.resolve(fallback.applyCornerRadii4(ids, [radius_mm, radius_mm, radius_mm, radius_mm])),
 
   alignSelection: (ids: number[], op: AlignOp): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
@@ -890,19 +1328,7 @@ export const beeworksApi = {
 
   getEntityNodes: (entity_id: number): Promise<EntityNodesDto> => {
     if (isTauriRuntime()) return invoke("get_entity_nodes", { entityId: entity_id });
-    const ent = fallback.getWorkspace().entities.find((e) => e.id === entity_id);
-    return Promise.resolve({
-      entity_id,
-      subpaths: (ent?.subpaths ?? []).map((sp) => ({
-        closed: sp.closed,
-        nodes: sp.points.map((p) => ({
-          pos: p,
-          handle_in: null,
-          handle_out: null,
-          node_type: "Cusp" as NodeType,
-        })),
-      })),
-    });
+    return Promise.resolve(fallback.getEntityNodes(entity_id));
   },
 
   commitNodeEdit: (
@@ -918,7 +1344,7 @@ export const beeworksApi = {
   ): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("commit_node_edit", { req: { entity_id, edit } })
-      : Promise.resolve(fallback.getWorkspace()),
+      : Promise.resolve(fallback.commitNodeEdit(entity_id, edit)),
 
   nodeTopologyOp: (
     entity_id: number,
@@ -928,7 +1354,7 @@ export const beeworksApi = {
   ): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("node_topology_op", { req: { entity_id, subpath_idx, node_idx, op } })
-      : Promise.resolve(fallback.getWorkspace()),
+      : Promise.resolve(fallback.nodeTopologyOp(entity_id, subpath_idx, node_idx, op)),
 
   addBezierPath: (req: {
     subpaths: SubPath[];
@@ -938,12 +1364,7 @@ export const beeworksApi = {
     isTauriRuntime()
       ? invoke("add_bezier_path", { req })
       : Promise.resolve(
-          fallback.addEntity(
-            req.subpaths[0]?.nodes.map((n) => n.pos) ?? [],
-            req.subpaths[0]?.closed ?? false,
-            req.pen_index,
-            req.name ?? "Curva Bézier"
-          )
+          fallback.addEntity([], false, req.pen_index, req.name ?? "Curva Bézier", null, req.subpaths)
         ),
 
   addFreehandPath: (req: {
@@ -1020,10 +1441,10 @@ export const beeworksApi = {
   applyCornerRadii4: (ids: number[], radii: [number, number, number, number]): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("apply_corner_radii_4", { req: { ids, radii } })
-      : Promise.reject(new Error("Arredondamento 4 cantos requer runtime desktop Tauri.")),
+      : Promise.resolve(fallback.applyCornerRadii4(ids, radii)),
 
   convertToCurves: (ids: number[]): Promise<WorkspaceSnapshot> =>
     isTauriRuntime()
       ? invoke("convert_to_curves", { ids })
-      : Promise.resolve(fallback.getWorkspace()),
+      : Promise.resolve(fallback.convertToCurves(ids)),
 };

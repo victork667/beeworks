@@ -131,6 +131,10 @@ export function PropertyBar(props: Props) {
   const factor = props.unitMode === "cm" ? 0.1 : 1;
   const unitLabel = props.unitMode;
   const selBb = computeSelectionBBox(props.entities, props.selectedIds);
+  const selEntity =
+    props.selectedIds.length === 1
+      ? props.entities.find((e) => e.id === props.selectedIds[0]) ?? null
+      : null;
   const anchorPt = selBb ? getAnchorCoord(selBb, props.anchor9) : null;
 
   const [bedWStr, setBedWStr] = useState((props.bedWidthMm * factor).toFixed(1));
@@ -147,6 +151,35 @@ export function PropertyBar(props: Props) {
     setBedWStr((props.bedWidthMm * factor).toFixed(1));
     setBedHStr((props.bedHeightMm * factor).toFixed(1));
   }, [props.bedWidthMm, props.bedHeightMm, factor]);
+
+  useEffect(() => {
+    if (selEntity?.corner_radii) {
+      const cr = selEntity.corner_radii;
+      setRadii4([cr[0], cr[1], cr[2], cr[3]]);
+      const allEqual =
+        Math.abs(cr[0] - cr[1]) < 1e-3 &&
+        Math.abs(cr[0] - cr[2]) < 1e-3 &&
+        Math.abs(cr[0] - cr[3]) < 1e-3;
+      setLockCorners(allEqual);
+    } else {
+      setRadii4([0, 0, 0, 0]);
+    }
+  }, [
+    selEntity?.id,
+    selEntity?.corner_radii?.[0],
+    selEntity?.corner_radii?.[1],
+    selEntity?.corner_radii?.[2],
+    selEntity?.corner_radii?.[3],
+  ]);
+
+  const updateCorner = (idx: number, val: number) => {
+    const clean = Math.max(0, val);
+    const next: [number, number, number, number] = lockCorners
+      ? [clean, clean, clean, clean]
+      : ([...radii4] as [number, number, number, number]);
+    if (!lockCorners) next[idx] = clean;
+    setRadii4(next);
+  };
 
   useEffect(() => {
     if (selBb && anchorPt) {
@@ -285,6 +318,70 @@ export function PropertyBar(props: Props) {
             </span>
           </>
         )}
+
+        {selEntity?.corner_radii && (
+          <>
+            <div className="bar-sep" />
+            <div className="prop-group" title="Arraste as alças circulares no canvas (Shift = canto individual)">
+              <span className="prop-label">Cantos</span>
+              <button
+                type="button"
+                className={`icon-btn ${lockCorners ? "active" : ""}`}
+                onClick={() => setLockCorners((v) => !v)}
+                title={lockCorners ? "Cantos sincronizados" : "4 cantos independentes"}
+              >
+                {lockCorners ? "≡" : "4"}
+              </button>
+              {lockCorners ? (
+                <div className="prop-input-wrap">
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    className="prop-input narrow"
+                    value={Number(radii4[0].toFixed(1))}
+                    onChange={(e) => updateCorner(0, Number(e.target.value) || 0)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        props.onCornerRadius4(radii4);
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                  <span className="prop-unit">mm</span>
+                </div>
+              ) : (
+                radii4.map((rv, idx) => (
+                  <input
+                    key={idx}
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    className="prop-input narrow"
+                    style={{ width: 42, padding: "0 4px" }}
+                    value={Number(rv.toFixed(1))}
+                    title={["Superior Esq.", "Superior Dir.", "Inferior Dir.", "Inferior Esq."][idx]}
+                    onChange={(e) => updateCorner(idx, Number(e.target.value) || 0)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        props.onCornerRadius4(radii4);
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                ))
+              )}
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={props.onConvertToCurves}
+                title="Converter Retângulo em Curvas (Ctrl+Q)"
+              >
+                <IconConvertToCurves />
+              </button>
+            </div>
+          </>
+        )}
       </div>
     );
   }
@@ -403,7 +500,10 @@ export function PropertyBar(props: Props) {
         <select
           className="compact-select"
           value={props.textFont}
-          onChange={(e) => props.onChangeTextOpts(props.textDraft, e.target.value, props.textHeightMm, props.textTrackingPct)}
+          onChange={(e) => {
+            props.onChangeTextOpts(props.textDraft, e.target.value, props.textHeightMm, props.textTrackingPct);
+            e.currentTarget.blur();
+          }}
         >
           <option value="Arial">Arial (Curvas TTF)</option>
           <option value="Segoe UI">Segoe UI (TTF)</option>
@@ -447,6 +547,7 @@ export function PropertyBar(props: Props) {
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   props.onSetBedSize((Number(bedWStr) || 1300) / factor, props.bedHeightMm);
+                  e.currentTarget.blur();
                 }
               }}
             />
@@ -463,6 +564,7 @@ export function PropertyBar(props: Props) {
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   props.onSetBedSize(props.bedWidthMm, (Number(bedHStr) || 900) / factor);
+                  e.currentTarget.blur();
                 }
               }}
             />
@@ -477,7 +579,10 @@ export function PropertyBar(props: Props) {
           <select
             className="compact-select"
             value={props.unitMode}
-            onChange={(e) => props.onChangeUnitMode(e.target.value as UnitMode)}
+            onChange={(e) => {
+              props.onChangeUnitMode(e.target.value as UnitMode);
+              e.currentTarget.blur();
+            }}
           >
             <option value="mm">milímetros (mm)</option>
             <option value="cm">centímetros (cm)</option>
@@ -496,6 +601,9 @@ export function PropertyBar(props: Props) {
               className="prop-input narrow"
               value={(props.nudgeMm * factor).toFixed(2)}
               onChange={(e) => props.onChangeNudgeMm((Number(e.target.value) || 0.5) / factor)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
             />
             <span className="prop-unit">{unitLabel}</span>
           </div>
@@ -512,6 +620,9 @@ export function PropertyBar(props: Props) {
               className="prop-input narrow"
               value={(props.dupDxMm * factor).toFixed(1)}
               onChange={(e) => props.onChangeDupOffset((Number(e.target.value) || 0) / factor, props.dupDyMm)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
             />
             <span className="prop-unit">X</span>
           </div>
@@ -522,6 +633,9 @@ export function PropertyBar(props: Props) {
               className="prop-input narrow"
               value={(props.dupDyMm * factor).toFixed(1)}
               onChange={(e) => props.onChangeDupOffset(props.dupDxMm, (Number(e.target.value) || 0) / factor)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
             />
             <span className="prop-unit">Y</span>
           </div>
@@ -539,6 +653,9 @@ export function PropertyBar(props: Props) {
               className="prop-input narrow"
               value={props.gridStepMm}
               onChange={(e) => props.onChangeGridStepMm(Math.max(1, Number(e.target.value) || 50))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
             />
             <span className="prop-unit">mm</span>
           </div>
@@ -546,15 +663,6 @@ export function PropertyBar(props: Props) {
       </div>
     );
   }
-
-  const updateCorner = (idx: number, val: number) => {
-    const clean = Math.max(0, val);
-    const next: [number, number, number, number] = lockCorners
-      ? [clean, clean, clean, clean]
-      : [...radii4] as [number, number, number, number];
-    if (!lockCorners) next[idx] = clean;
-    setRadii4(next);
-  };
 
   return (
     <div className="property-bar">
@@ -580,7 +688,10 @@ export function PropertyBar(props: Props) {
             value={xStr}
             onChange={(e) => setXStr(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") props.onSetBounds(Number(xStr) / factor, undefined, undefined, undefined);
+              if (e.key === "Enter") {
+                props.onSetBounds(Number(xStr) / factor, undefined, undefined, undefined);
+                e.currentTarget.blur();
+              }
             }}
             onBlur={() => props.onSetBounds(Number(xStr) / factor, undefined, undefined, undefined)}
           />
@@ -595,7 +706,10 @@ export function PropertyBar(props: Props) {
             value={yStr}
             onChange={(e) => setYStr(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") props.onSetBounds(undefined, Number(yStr) / factor, undefined, undefined);
+              if (e.key === "Enter") {
+                props.onSetBounds(undefined, Number(yStr) / factor, undefined, undefined);
+                e.currentTarget.blur();
+              }
             }}
             onBlur={() => props.onSetBounds(undefined, Number(yStr) / factor, undefined, undefined)}
           />
@@ -616,7 +730,10 @@ export function PropertyBar(props: Props) {
             value={wStr}
             onChange={(e) => setWStr(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") props.onSetBounds(undefined, undefined, Number(wStr) / factor, undefined);
+              if (e.key === "Enter") {
+                props.onSetBounds(undefined, undefined, Number(wStr) / factor, undefined);
+                e.currentTarget.blur();
+              }
             }}
             onBlur={() => props.onSetBounds(undefined, undefined, Number(wStr) / factor, undefined)}
           />
@@ -632,7 +749,10 @@ export function PropertyBar(props: Props) {
             value={hStr}
             onChange={(e) => setHStr(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") props.onSetBounds(undefined, undefined, undefined, Number(hStr) / factor);
+              if (e.key === "Enter") {
+                props.onSetBounds(undefined, undefined, undefined, Number(hStr) / factor);
+                e.currentTarget.blur();
+              }
             }}
             onBlur={() => props.onSetBounds(undefined, undefined, undefined, Number(hStr) / factor)}
           />
@@ -669,6 +789,7 @@ export function PropertyBar(props: Props) {
                   props.onRotateDeg(deg);
                   setRotStr("0.0");
                 }
+                e.currentTarget.blur();
               }
             }}
             title="Girar seleção (Enter)"
@@ -702,10 +823,13 @@ export function PropertyBar(props: Props) {
               step="1"
               min="0"
               className="prop-input narrow"
-              value={radii4[0]}
+              value={Number(radii4[0].toFixed(1))}
               onChange={(e) => updateCorner(0, Number(e.target.value) || 0)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") props.onCornerRadius4(radii4);
+                if (e.key === "Enter") {
+                  props.onCornerRadius4(radii4);
+                  e.currentTarget.blur();
+                }
               }}
               onBlur={() => {
                 if (radii4[0] > 0) props.onCornerRadius4(radii4);
@@ -722,11 +846,14 @@ export function PropertyBar(props: Props) {
               min="0"
               className="prop-input narrow"
               style={{ width: 42, padding: "0 4px" }}
-              value={rv}
+              value={Number(rv.toFixed(1))}
               title={["Superior Esq.", "Superior Dir.", "Inferior Dir.", "Inferior Esq."][idx]}
               onChange={(e) => updateCorner(idx, Number(e.target.value) || 0)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") props.onCornerRadius4(radii4);
+                if (e.key === "Enter") {
+                  props.onCornerRadius4(radii4);
+                  e.currentTarget.blur();
+                }
               }}
             />
           ))

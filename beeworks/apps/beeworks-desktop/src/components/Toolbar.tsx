@@ -19,7 +19,7 @@ export function Toolbar({ activeTool, onSelectTool }: Props) {
     },
     {
       id: "shape",
-      label: "Forma / Nós Bézier (F10)",
+      label: "Forma / Nós Bézier (F10 / N)",
       icon: (
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
           <path d="M4 14.5C6.5 6.5 12 4.5 16 5.5" stroke="currentColor" strokeWidth="1.5" />
@@ -62,7 +62,7 @@ export function Toolbar({ activeTool, onSelectTool }: Props) {
     },
     {
       id: "freehand",
-      label: "Mão Livre / Polilinha (F5)",
+      label: "Mão Livre / Polilinha (F5 / F)",
       icon: (
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
           <path d="M3.5 14C5.5 9 8 15 10.5 8.5C12.2 4.5 14.5 11.5 16.5 7" stroke="currentColor" strokeWidth="1.5" />
@@ -82,7 +82,7 @@ export function Toolbar({ activeTool, onSelectTool }: Props) {
     },
     {
       id: "rect",
-      label: "Retângulo (F6)",
+      label: "Retângulo (F6 / R)",
       icon: (
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
           <rect x="3.5" y="4.5" width="13" height="11" rx="1" stroke="currentColor" strokeWidth="1.5" />
@@ -91,7 +91,7 @@ export function Toolbar({ activeTool, onSelectTool }: Props) {
     },
     {
       id: "ellipse",
-      label: "Elipse / Arco (F7)",
+      label: "Elipse / Arco (F7 / O)",
       icon: (
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
           <circle cx="10" cy="10" r="6.5" stroke="currentColor" strokeWidth="1.5" />
@@ -109,7 +109,7 @@ export function Toolbar({ activeTool, onSelectTool }: Props) {
     },
     {
       id: "text",
-      label: "Texto Vetorial (F8)",
+      label: "Texto Vetorial (F8 / T)",
       icon: (
         <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
           <path d="M5 16L10 4L15 16" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="miter" />

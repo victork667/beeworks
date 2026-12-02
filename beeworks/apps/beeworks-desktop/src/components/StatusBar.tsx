@@ -6,9 +6,11 @@ interface Props {
   cursorMm: Point2;
   zoomPct: number;
   unitMode: UnitMode;
+  nudgeMm: number;
   snap: SnapSettings;
   hardwareLabel: string;
   hardwareConnected: boolean;
+  onOpenQuickNudge: () => void;
 }
 
 function selSummary(entities: RenderEntityDto[], selectedIds: number[], unitMode: UnitMode): string {
@@ -32,9 +34,11 @@ export function StatusBar({
   cursorMm,
   zoomPct,
   unitMode,
+  nudgeMm,
   snap,
   hardwareLabel,
   hardwareConnected,
+  onOpenQuickNudge,
 }: Props) {
   const f = unitMode === "cm" ? 0.1 : 1;
   return (
@@ -47,6 +51,14 @@ export function StatusBar({
       </div>
 
       <div className="status-right mono">
+        <button
+          type="button"
+          className="status-pill-btn"
+          onClick={onOpenQuickNudge}
+          title="Pressione Enter no canvas para editar rapidamente a distância das setas"
+        >
+          Desloc.: {(nudgeMm * f).toFixed(2)} {unitMode} (Enter)
+        </button>
         <span style={{ color: snap.enabled ? "var(--state-ready)" : "var(--ink-muted)" }}>
           Snap: {snap.enabled ? "Ativo" : "Desligado"}
         </span>
