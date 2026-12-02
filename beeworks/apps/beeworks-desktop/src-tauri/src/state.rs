@@ -2,13 +2,14 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use bw_cad::{
     align_entities, boolean_paths, break_apart_entity, break_subpath_at_node, close_subpath,
     combine_entities, create_ellipse_mode, create_star_or_polygon, delete_node,
-    fillet_path_corners, group_entities, insert_node_de_casteljau, join_end_nodes, move_node,
-    move_node_handle, move_nodes_batch, offset_path, rectangle_with_4_radii, reverse_subpath,
-    segment_to_curve, segment_to_line, set_node_type, set_segment_handles, set_start_node,
-    simplify_polyline_rdp, solve_sketch, swatch_for_pen, transform_entities, ungroup_entities,
-    vectorize_text, AlignOp, BBox2, BooleanOpKind, CommandHistory, DistanceAxis, Document,
-    EllipseMode, Entity, Layer, NodeType, ParametricSketch, Path2D, Point2, SketchConstraint,
-    SketchSolveReport, SubPath, Transform2D, BEEWORKS_DEFAULT_PALETTE,
+    eval_sketch_expr, fillet_path_corners, group_entities, insert_node_de_casteljau,
+    join_end_nodes, move_node, move_node_handle, move_nodes_batch, offset_path,
+    rectangle_with_4_radii, reverse_subpath, segment_to_curve, segment_to_line, set_node_type,
+    set_segment_handles, set_start_node, simplify_polyline_rdp, solve_sketch, swatch_for_pen,
+    transform_entities, ungroup_entities, vectorize_text, AlignOp, BBox2, BooleanOpKind,
+    CommandHistory, DistanceAxis, Document, EllipseMode, Entity, Layer, NodeType,
+    ParametricSketch, Path2D, Point2, SketchConstraint, SketchSolveReport, SketchVariable,
+    SubPath, Transform2D, BEEWORKS_DEFAULT_PALETTE,
 };
 use bw_cam::{
     auto_fix_minimal_entities, build_cam_plan, compile_to_phsoft, CamPlan, CheckConfig, LeadType,
@@ -86,6 +87,8 @@ pub struct WorkspaceSnapshot {
     pub cam_plan: Option<CamPlan>,
     pub sketch: Option<ParametricSketch>,
     pub sketch_report: Option<SketchSolveReport>,
+    pub dimensions: Vec<CanvasDimension>,
+    pub global_vars: Vec<SketchVariable>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -609,6 +612,129 @@ pub struct SmartDimReq {
     pub target_expr: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DimAnchorKind {
+    EntityCenter,
+    EntityVertex,
+    EntityMidpoint,
+    EntityCircle,
+    BedPoint,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DimAnchor {
+    pub entity_id: Option<u64>,
+    pub kind: DimAnchorKind,
+    pub subpath_idx: Option<usize>,
+    pub node_idx: Option<usize>,
+    pub fallback_pt: Point2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanvasDimKind {
+    ObjectWidth,
+    ObjectHeight,
+    Diameter,
+    Radius,
+    EdgeLength,
+    DistanceX,
+    DistanceY,
+    DistanceAligned,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanvasDimension {
+    pub id: u64,
+    pub kind: CanvasDimKind,
+    pub a: DimAnchor,
+    pub b: Option<DimAnchor>,
+    pub target_expr: String,
+    pub value_mm: f64,
+    pub offset_pt: Point2,
+    pub reference_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertCanvasDimReq {
+    pub id: Option<u64>,
+    pub kind: CanvasDimKind,
+    pub a: DimAnchor,
+    pub b: Option<DimAnchor>,
+    pub target_expr: String,
+    pub offset_pt: Point2,
+    pub reference_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveCanvasDimReq {
+    pub id: u64,
+    pub offset_pt: Point2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickConstraintOp {
+    Concentric,
+    EqualSize,
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuickConstraintReq {
+    pub op: QuickConstraintOp,
+    pub entity_ids: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuideLineDto {
+    pub id: String,
+    pub axis: String,
+    #[serde(rename = "posMm", alias = "position_mm")]
+    pub position_mm: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BeeWorksProjectFile {
+    pub format: String,
+    pub version: u32,
+    pub doc: Document,
+    pub dimensions: Vec<CanvasDimension>,
+    pub variables: Vec<SketchVariable>,
+    pub guides: Vec<GuideLineDto>,
+    pub unit_mode: String,
+    pub grid_step_mm: f64,
+    pub nudge_mm: f64,
+    pub cam_config: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveProjectBwReq {
+    pub guides: Vec<GuideLineDto>,
+    pub unit_mode: String,
+    pub grid_step_mm: f64,
+    pub nudge_mm: f64,
+    pub cam_config: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoadProjectBwReq {
+    pub bytes_base64: String,
+    pub filename: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoadedProjectDto {
+    pub snapshot: WorkspaceSnapshot,
+    pub guides: Vec<GuideLineDto>,
+    pub unit_mode: String,
+    pub grid_step_mm: f64,
+    pub nudge_mm: f64,
+    pub cam_config: Option<serde_json::Value>,
+}
+
 pub struct DocumentTab {
     pub id: u64,
     pub doc: Document,
@@ -617,6 +743,9 @@ pub struct DocumentTab {
     pub dirty: bool,
     pub sketch: Option<ParametricSketch>,
     pub sketch_report: Option<SketchSolveReport>,
+    pub dimensions: Vec<CanvasDimension>,
+    pub next_dim_id: u64,
+    pub global_vars: Vec<SketchVariable>,
 }
 
 pub struct AppState {
@@ -671,6 +800,283 @@ fn make_demo_document(name: &str, bed_w: f64, bed_h: f64) -> Document {
     doc
 }
 
+fn default_global_vars() -> Vec<SketchVariable> {
+    vec![
+        SketchVariable {
+            name: "espessura".to_string(),
+            value_mm: 3.0,
+            description: Some("Espessura do material (mm)".to_string()),
+        },
+        SketchVariable {
+            name: "kerf".to_string(),
+            value_mm: 0.15,
+            description: Some("Compensação de feixe (mm)".to_string()),
+        },
+    ]
+}
+
+fn resolve_dim_anchor(doc: &Document, anchor: &DimAnchor) -> Point2 {
+    let Some(eid) = anchor.entity_id else {
+        return anchor.fallback_pt;
+    };
+    let Some(ent) = doc.entity(eid) else {
+        return anchor.fallback_pt;
+    };
+    match anchor.kind {
+        DimAnchorKind::EntityCenter | DimAnchorKind::EntityCircle => ent
+            .path
+            .bbox(0.01)
+            .map(|b| b.center())
+            .unwrap_or(anchor.fallback_pt),
+        DimAnchorKind::EntityVertex => {
+            if let (Some(si), Some(ni)) = (anchor.subpath_idx, anchor.node_idx) {
+                if let Some(sp) = ent.path.subpaths.get(si) {
+                    if let Some(node) = sp.nodes.get(ni) {
+                        return node.pos;
+                    }
+                }
+            }
+            ent.path
+                .bbox(0.01)
+                .map(|b| b.center())
+                .unwrap_or(anchor.fallback_pt)
+        }
+        DimAnchorKind::EntityMidpoint => {
+            if let (Some(si), Some(ni)) = (anchor.subpath_idx, anchor.node_idx) {
+                if let Some(sp) = ent.path.subpaths.get(si) {
+                    if !sp.nodes.is_empty() {
+                        let a = sp.nodes[ni % sp.nodes.len()].pos;
+                        let next_idx = if sp.closed {
+                            (ni + 1) % sp.nodes.len()
+                        } else {
+                            (ni + 1).min(sp.nodes.len() - 1)
+                        };
+                        let b = sp.nodes[next_idx].pos;
+                        return Point2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+                    }
+                }
+            }
+            ent.path
+                .bbox(0.01)
+                .map(|b| b.center())
+                .unwrap_or(anchor.fallback_pt)
+        }
+        DimAnchorKind::BedPoint => anchor.fallback_pt,
+    }
+}
+
+fn measure_canvas_dim(doc: &Document, dim: &CanvasDimension) -> Option<f64> {
+    match dim.kind {
+        CanvasDimKind::ObjectWidth => {
+            let eid = dim.a.entity_id?;
+            let bb = doc.entity(eid)?.path.bbox(0.01)?;
+            Some(bb.width())
+        }
+        CanvasDimKind::ObjectHeight => {
+            let eid = dim.a.entity_id?;
+            let bb = doc.entity(eid)?.path.bbox(0.01)?;
+            Some(bb.height())
+        }
+        CanvasDimKind::Diameter => {
+            let eid = dim.a.entity_id?;
+            let bb = doc.entity(eid)?.path.bbox(0.01)?;
+            Some(bb.width().max(bb.height()))
+        }
+        CanvasDimKind::Radius => {
+            let eid = dim.a.entity_id?;
+            let bb = doc.entity(eid)?.path.bbox(0.01)?;
+            Some(bb.width().max(bb.height()) * 0.5)
+        }
+        CanvasDimKind::EdgeLength => {
+            let pa = resolve_dim_anchor(doc, &dim.a);
+            if let Some(ref b_anc) = dim.b {
+                let pb = resolve_dim_anchor(doc, b_anc);
+                Some((pb.x - pa.x).hypot(pb.y - pa.y))
+            } else {
+                let eid = dim.a.entity_id?;
+                let bb = doc.entity(eid)?.path.bbox(0.01)?;
+                Some(bb.width().max(bb.height()))
+            }
+        }
+        CanvasDimKind::DistanceX => {
+            let pa = resolve_dim_anchor(doc, &dim.a);
+            let pb = resolve_dim_anchor(doc, dim.b.as_ref()?);
+            Some((pb.x - pa.x).abs())
+        }
+        CanvasDimKind::DistanceY => {
+            let pa = resolve_dim_anchor(doc, &dim.a);
+            let pb = resolve_dim_anchor(doc, dim.b.as_ref()?);
+            Some((pb.y - pa.y).abs())
+        }
+        CanvasDimKind::DistanceAligned => {
+            let pa = resolve_dim_anchor(doc, &dim.a);
+            let pb = resolve_dim_anchor(doc, dim.b.as_ref()?);
+            Some((pb.x - pa.x).hypot(pb.y - pa.y))
+        }
+    }
+}
+
+fn apply_canvas_dim_to_doc(
+    doc: &mut Document,
+    dim: &CanvasDimension,
+    vars: &[SketchVariable],
+) -> Result<f64, String> {
+    let raw_val = eval_sketch_expr(&dim.target_expr, vars).map_err(|e| e.to_string())?;
+    if !raw_val.is_finite() {
+        return Err("Valor numérico inválido na cota".to_string());
+    }
+    if dim.reference_only {
+        return Ok(measure_canvas_dim(doc, dim).unwrap_or(raw_val.abs()));
+    }
+    let target_val = raw_val.abs().max(0.05);
+
+    match dim.kind {
+        CanvasDimKind::ObjectWidth => {
+            let eid = dim
+                .a
+                .entity_id
+                .ok_or_else(|| "Cota de largura requer entidade".to_string())?;
+            let bb = doc
+                .entity(eid)
+                .and_then(|e| e.path.bbox(0.01))
+                .ok_or_else(|| format!("Entidade {eid} não encontrada"))?;
+            let sx = target_val / bb.width().max(1e-6);
+            transform_entities(doc, &[eid], &Transform2D::scale_around(sx, 1.0, bb.center()))
+                .map_err(|e| e.to_string())?;
+        }
+        CanvasDimKind::ObjectHeight => {
+            let eid = dim
+                .a
+                .entity_id
+                .ok_or_else(|| "Cota de altura requer entidade".to_string())?;
+            let bb = doc
+                .entity(eid)
+                .and_then(|e| e.path.bbox(0.01))
+                .ok_or_else(|| format!("Entidade {eid} não encontrada"))?;
+            let sy = target_val / bb.height().max(1e-6);
+            transform_entities(doc, &[eid], &Transform2D::scale_around(1.0, sy, bb.center()))
+                .map_err(|e| e.to_string())?;
+        }
+        CanvasDimKind::Diameter | CanvasDimKind::Radius => {
+            let eid = dim
+                .a
+                .entity_id
+                .ok_or_else(|| "Cota radial requer entidade".to_string())?;
+            let bb = doc
+                .entity(eid)
+                .and_then(|e| e.path.bbox(0.01))
+                .ok_or_else(|| format!("Entidade {eid} não encontrada"))?;
+            let desired_diam = if dim.kind == CanvasDimKind::Radius {
+                target_val * 2.0
+            } else {
+                target_val
+            };
+            let s = desired_diam / bb.width().max(bb.height()).max(1e-6);
+            transform_entities(doc, &[eid], &Transform2D::scale_around(s, s, bb.center()))
+                .map_err(|e| e.to_string())?;
+        }
+        CanvasDimKind::EdgeLength => {
+            let eid = dim
+                .a
+                .entity_id
+                .ok_or_else(|| "Cota de aresta requer entidade".to_string())?;
+            let pa = resolve_dim_anchor(doc, &dim.a);
+            let pb = dim
+                .b
+                .as_ref()
+                .map(|b| resolve_dim_anchor(doc, b))
+                .unwrap_or(pa);
+            let dx = pb.x - pa.x;
+            let dy = pb.y - pa.y;
+            let cur_len = dx.hypot(dy).max(1e-6);
+
+            let mut moved_single_segment = false;
+            if let (Some(si_a), Some(ni_a), Some(b_anc)) = (
+                dim.a.subpath_idx,
+                dim.a.node_idx,
+                dim.b.as_ref(),
+            ) {
+                if b_anc.entity_id == Some(eid) {
+                    if let (Some(si_b), Some(ni_b)) = (b_anc.subpath_idx, b_anc.node_idx) {
+                        if si_a == si_b && ni_a != ni_b {
+                            if let Some(ent) = doc.entity_mut(eid) {
+                                if let Some(sp) = ent.path.subpaths.get(si_a) {
+                                    if !sp.closed && sp.nodes.len() == 2 {
+                                        let ux = dx / cur_len;
+                                        let uy = dy / cur_len;
+                                        let new_pos = Point2::new(
+                                            pa.x + ux * target_val,
+                                            pa.y + uy * target_val,
+                                        );
+                                        let _ = move_node(
+                                            &mut ent.path,
+                                            si_a,
+                                            ni_b,
+                                            new_pos.x,
+                                            new_pos.y,
+                                        );
+                                        moved_single_segment = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !moved_single_segment {
+                let bb = doc
+                    .entity(eid)
+                    .and_then(|e| e.path.bbox(0.01))
+                    .ok_or_else(|| format!("Entidade {eid} não encontrada"))?;
+                let s = target_val / cur_len;
+                transform_entities(doc, &[eid], &Transform2D::scale_around(s, s, bb.center()))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        CanvasDimKind::DistanceX | CanvasDimKind::DistanceY | CanvasDimKind::DistanceAligned => {
+            let b_anc = dim
+                .b
+                .as_ref()
+                .ok_or_else(|| "Cota de distância requer dois alvos".to_string())?;
+            let eid_b = b_anc
+                .entity_id
+                .ok_or_else(|| "Segundo alvo deve pertencer a um objeto".to_string())?;
+            if doc.entity(eid_b).is_none() {
+                return Err(format!("Entidade {eid_b} não encontrada"));
+            }
+            let pa = resolve_dim_anchor(doc, &dim.a);
+            let pb = resolve_dim_anchor(doc, b_anc);
+            let (dx, dy) = match dim.kind {
+                CanvasDimKind::DistanceX => {
+                    let sign = if pb.x >= pa.x { 1.0 } else { -1.0 };
+                    ((pa.x + sign * target_val) - pb.x, 0.0)
+                }
+                CanvasDimKind::DistanceY => {
+                    let sign = if pb.y >= pa.y { 1.0 } else { -1.0 };
+                    (0.0, (pa.y + sign * target_val) - pb.y)
+                }
+                CanvasDimKind::DistanceAligned => {
+                    let vx = pb.x - pa.x;
+                    let vy = pb.y - pa.y;
+                    let len = vx.hypot(vy);
+                    if len < 1e-6 {
+                        (target_val, 0.0)
+                    } else {
+                        let ux = vx / len;
+                        let uy = vy / len;
+                        ((pa.x + ux * target_val) - pb.x, (pa.y + uy * target_val) - pb.y)
+                    }
+                }
+                _ => (0.0, 0.0),
+            };
+            transform_entities(doc, &[eid_b], &Transform2D::translate(dx, dy))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+
+    Ok(measure_canvas_dim(doc, dim).unwrap_or(target_val))
+}
+
 impl AppState {
     /// Initializes BeeWorks desktop state with a sample nested tab (`1300x900 mm`).
     pub fn new_demo() -> Self {
@@ -683,6 +1089,9 @@ impl AppState {
             dirty: false,
             sketch: None,
             sketch_report: None,
+            dimensions: Vec::new(),
+            next_dim_id: 1,
+            global_vars: default_global_vars(),
         };
         Self {
             tabs: vec![tab],
@@ -805,6 +1214,25 @@ impl AppState {
             })
             .collect();
 
+        let resolved_dimensions = active
+            .dimensions
+            .iter()
+            .filter(|d| {
+                d.a.entity_id.is_none_or(|eid| doc.entity(eid).is_some())
+                    && d.b
+                        .as_ref()
+                        .and_then(|b| b.entity_id)
+                        .is_none_or(|eid| doc.entity(eid).is_some())
+            })
+            .cloned()
+            .map(|mut d| {
+                if let Some(m) = measure_canvas_dim(doc, &d) {
+                    d.value_mm = m;
+                }
+                d
+            })
+            .collect();
+
         WorkspaceSnapshot {
             tabs,
             active_tab_id: active.id,
@@ -821,6 +1249,8 @@ impl AppState {
             cam_plan: active.cam_plan.clone(),
             sketch: active.sketch.clone(),
             sketch_report: active.sketch_report.clone(),
+            dimensions: resolved_dimensions,
+            global_vars: active.global_vars.clone(),
         }
     }
 
@@ -840,6 +1270,9 @@ impl AppState {
             dirty: false,
             sketch: None,
             sketch_report: None,
+            dimensions: Vec::new(),
+            next_dim_id: 1,
+            global_vars: default_global_vars(),
         });
         self.active_tab_id = id;
         self.snapshot()
@@ -868,6 +1301,9 @@ impl AppState {
                 dirty: false,
                 sketch: None,
                 sketch_report: None,
+                dimensions: Vec::new(),
+                next_dim_id: 1,
+                global_vars: default_global_vars(),
             };
             self.active_tab_id = new_id;
             return Ok(self.snapshot());
@@ -885,6 +1321,11 @@ impl AppState {
         let tab = self.active_tab_mut();
         tab.doc = Document::new(name, bed_w, bed_h);
         tab.cam_plan = None;
+        tab.sketch = None;
+        tab.sketch_report = None;
+        tab.dimensions.clear();
+        tab.next_dim_id = 1;
+        tab.global_vars = default_global_vars();
         self.snapshot()
     }
 
@@ -2341,6 +2782,288 @@ impl AppState {
         self.recompute_cam_if_present();
         self.snapshot()
     }
+
+    pub fn upsert_canvas_dimension(
+        &mut self,
+        req: UpsertCanvasDimReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        if req.target_expr.trim().is_empty() {
+            return Err("Informe um valor ou expressão para a cota".to_string());
+        }
+        let vars = self.active_tab().global_vars.clone();
+        let _ = eval_sketch_expr(&req.target_expr, &vars).map_err(|e| e.to_string())?;
+
+        self.checkpoint_active();
+        {
+            let tab = self.active_tab_mut();
+            let mut dim = if let Some(existing_id) = req.id {
+                let existing = tab
+                    .dimensions
+                    .iter()
+                    .find(|d| d.id == existing_id)
+                    .cloned()
+                    .ok_or_else(|| format!("Cota {existing_id} não encontrada"))?;
+                CanvasDimension {
+                    id: existing.id,
+                    kind: req.kind,
+                    a: req.a,
+                    b: req.b,
+                    target_expr: req.target_expr.trim().to_string(),
+                    value_mm: existing.value_mm,
+                    offset_pt: req.offset_pt,
+                    reference_only: req.reference_only.unwrap_or(existing.reference_only),
+                }
+            } else {
+                let id = tab.next_dim_id;
+                tab.next_dim_id += 1;
+                CanvasDimension {
+                    id,
+                    kind: req.kind,
+                    a: req.a,
+                    b: req.b,
+                    target_expr: req.target_expr.trim().to_string(),
+                    value_mm: 0.0,
+                    offset_pt: req.offset_pt,
+                    reference_only: req.reference_only.unwrap_or(false),
+                }
+            };
+
+            let measured = apply_canvas_dim_to_doc(&mut tab.doc, &dim, &tab.global_vars)?;
+            dim.value_mm = measured;
+
+            if let Some(pos) = tab.dimensions.iter().position(|d| d.id == dim.id) {
+                tab.dimensions[pos] = dim;
+            } else {
+                tab.dimensions.push(dim);
+            }
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn move_canvas_dimension(&mut self, req: MoveCanvasDimReq) -> WorkspaceSnapshot {
+        let tab = self.active_tab_mut();
+        if let Some(dim) = tab.dimensions.iter_mut().find(|d| d.id == req.id) {
+            dim.offset_pt = req.offset_pt;
+        }
+        self.snapshot()
+    }
+
+    pub fn delete_canvas_dimension(&mut self, id: u64) -> WorkspaceSnapshot {
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        tab.dimensions.retain(|d| d.id != id);
+        self.snapshot()
+    }
+
+    pub fn upsert_global_var(
+        &mut self,
+        req: SketchVariableReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() || !req.value_mm.is_finite() {
+            return Err("Nome e valor válidos são obrigatórios para a variável".to_string());
+        }
+        self.checkpoint_active();
+        {
+            let tab = self.active_tab_mut();
+            if let Some(existing) = tab.global_vars.iter_mut().find(|v| v.name == name) {
+                existing.value_mm = req.value_mm;
+                existing.description = req.description.clone();
+            } else {
+                tab.global_vars.push(SketchVariable {
+                    name: name.clone(),
+                    value_mm: req.value_mm,
+                    description: req.description.clone(),
+                });
+            }
+            if let Some(sk) = &mut tab.sketch {
+                sk.upsert_variable(name, req.value_mm, req.description);
+            }
+            let vars = tab.global_vars.clone();
+            let dims = tab.dimensions.clone();
+            for mut d in dims {
+                if !d.reference_only {
+                    if let Ok(val) = apply_canvas_dim_to_doc(&mut tab.doc, &d, &vars) {
+                        d.value_mm = val;
+                        if let Some(slot) = tab.dimensions.iter_mut().find(|x| x.id == d.id) {
+                            slot.value_mm = val;
+                        }
+                    }
+                }
+            }
+        }
+        self.sync_active_sketch_internal();
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn delete_global_var(&mut self, name: &str) -> WorkspaceSnapshot {
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        tab.global_vars.retain(|v| v.name != name);
+        if let Some(sk) = &mut tab.sketch {
+            sk.variables.retain(|v| v.name != name);
+        }
+        self.sync_active_sketch_internal();
+        self.recompute_cam_if_present();
+        self.snapshot()
+    }
+
+    pub fn apply_quick_constraint(
+        &mut self,
+        req: QuickConstraintReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let mut unique = Vec::new();
+        for id in req.entity_ids {
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        if unique.len() < 2 {
+            return Err("Selecione pelo menos 2 objetos para aplicar a restrição".to_string());
+        }
+        self.checkpoint_active();
+        {
+            let tab = self.active_tab_mut();
+            let base_bb = tab
+                .doc
+                .entity(unique[0])
+                .and_then(|e| e.path.bbox(0.01))
+                .ok_or_else(|| "Objeto de referência sem geometria".to_string())?;
+            let base_c = base_bb.center();
+            let base_span = base_bb.width().max(base_bb.height()).max(1e-6);
+
+            for &eid in &unique[1..] {
+                let Some(bb) = tab.doc.entity(eid).and_then(|e| e.path.bbox(0.01)) else {
+                    continue;
+                };
+                let c = bb.center();
+                let xform = match req.op {
+                    QuickConstraintOp::Concentric => {
+                        Transform2D::translate(base_c.x - c.x, base_c.y - c.y)
+                    }
+                    QuickConstraintOp::EqualSize => {
+                        let span = bb.width().max(bb.height()).max(1e-6);
+                        let s = base_span / span;
+                        Transform2D::scale_around(s, s, c)
+                    }
+                    QuickConstraintOp::Horizontal => Transform2D::translate(0.0, base_c.y - c.y),
+                    QuickConstraintOp::Vertical => Transform2D::translate(base_c.x - c.x, 0.0),
+                };
+                transform_entities(&mut tab.doc, &[eid], &xform).map_err(|e| e.to_string())?;
+            }
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    pub fn save_project_bw(&mut self, req: SaveProjectBwReq) -> Result<ExportedFileDto, String> {
+        let tab = self.active_tab_mut();
+        let proj = BeeWorksProjectFile {
+            format: "beeworks-project".to_string(),
+            version: 1,
+            doc: tab.doc.clone(),
+            dimensions: tab.dimensions.clone(),
+            variables: tab.global_vars.clone(),
+            guides: req.guides,
+            unit_mode: req.unit_mode,
+            grid_step_mm: req.grid_step_mm,
+            nudge_mm: req.nudge_mm,
+            cam_config: req.cam_config,
+        };
+        let bytes = serde_json::to_vec_pretty(&proj)
+            .map_err(|e| format!("Falha ao serializar projeto .bw: {e}"))?;
+        let base_name: String = tab
+            .doc
+            .name
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let stem = if base_name.is_empty() {
+            "projeto_beeworks".to_string()
+        } else {
+            base_name
+        };
+        let filename = if stem.to_ascii_lowercase().ends_with(".bw") {
+            stem
+        } else {
+            format!("{stem}.bw")
+        };
+        tab.dirty = false;
+        let byte_len = bytes.len();
+        Ok(ExportedFileDto {
+            filename,
+            mime: "application/vnd.beeworks+json".to_string(),
+            content_base64: BASE64_STANDARD.encode(bytes),
+            byte_len,
+        })
+    }
+
+    pub fn load_project_bw(&mut self, req: LoadProjectBwReq) -> Result<LoadedProjectDto, String> {
+        let bytes = BASE64_STANDARD
+            .decode(req.bytes_base64.trim())
+            .map_err(|e| format!("Base64 inválido do projeto .bw: {e}"))?;
+        let mut proj: BeeWorksProjectFile = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Arquivo .bw inválido: {e}"))?;
+        if proj.format != "beeworks-project" || proj.version != 1 {
+            return Err(format!(
+                "Formato/versão .bw não suportado ({} v{})",
+                proj.format, proj.version
+            ));
+        }
+        if proj.doc.name.trim().is_empty() {
+            if let Some(ref fname) = req.filename {
+                let stem = Path::new(fname)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Projeto");
+                proj.doc.name = stem.to_string();
+            }
+        }
+        let next_dim_id = proj
+            .dimensions
+            .iter()
+            .map(|d| d.id)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let vars = if proj.variables.is_empty() {
+            default_global_vars()
+        } else {
+            proj.variables
+        };
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(DocumentTab {
+            id,
+            doc: proj.doc,
+            history: CommandHistory::default(),
+            cam_plan: None,
+            dirty: false,
+            sketch: None,
+            sketch_report: None,
+            dimensions: proj.dimensions,
+            next_dim_id,
+            global_vars: vars,
+        });
+        self.active_tab_id = id;
+        Ok(LoadedProjectDto {
+            snapshot: self.snapshot(),
+            guides: proj.guides,
+            unit_mode: proj.unit_mode,
+            grid_step_mm: proj.grid_step_mm,
+            nudge_mm: proj.nudge_mm,
+            cam_config: proj.cam_config,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -2894,6 +3617,188 @@ mod tests {
             })
             .unwrap();
         assert_eq!(r4.entities.len(), 3);
+    }
+
+    #[test]
+    fn desktop_state_canvas_dimensions_resize_and_move_objects() {
+        let mut state = AppState::new_demo();
+        state.new_document("CotasFusion".into(), 1000.0, 600.0);
+
+        let snap1 = state
+            .add_rectangle(AddRectReq {
+                x: 50.0,
+                y: 50.0,
+                width: 80.0,
+                height: 40.0,
+                corner_radius_mm: 0.0,
+                pen_index: 0,
+                name: Some("Placa".into()),
+            })
+            .unwrap();
+        let rect_id = snap1.entities[0].id;
+
+        let snap2 = state
+            .add_ellipse(AddEllipseReq {
+                cx: 200.0,
+                cy: 70.0,
+                rx: 10.0,
+                ry: 10.0,
+                pen_index: 0,
+                name: Some("Furo".into()),
+            })
+            .unwrap();
+        let hole_id = snap2.entities[1].id;
+
+        let snapped_var = state
+            .upsert_global_var(SketchVariableReq {
+                name: "largura_placa".into(),
+                value_mm: 120.0,
+                description: None,
+            })
+            .unwrap();
+        assert!(snapped_var
+            .global_vars
+            .iter()
+            .any(|v| v.name == "largura_placa" && (v.value_mm - 120.0).abs() < 1e-6));
+
+        let sized = state
+            .upsert_canvas_dimension(UpsertCanvasDimReq {
+                id: None,
+                kind: CanvasDimKind::ObjectWidth,
+                a: DimAnchor {
+                    entity_id: Some(rect_id),
+                    kind: DimAnchorKind::EntityCenter,
+                    subpath_idx: None,
+                    node_idx: None,
+                    fallback_pt: Point2::new(90.0, 70.0),
+                },
+                b: None,
+                target_expr: "largura_placa".into(),
+                offset_pt: Point2::new(90.0, 30.0),
+                reference_only: Some(false),
+            })
+            .unwrap();
+        let rect_bb = sized.entities[0].bbox.unwrap();
+        assert!((rect_bb.width() - 120.0).abs() < 1e-3);
+
+        let diam = state
+            .upsert_canvas_dimension(UpsertCanvasDimReq {
+                id: None,
+                kind: CanvasDimKind::Diameter,
+                a: DimAnchor {
+                    entity_id: Some(hole_id),
+                    kind: DimAnchorKind::EntityCircle,
+                    subpath_idx: None,
+                    node_idx: None,
+                    fallback_pt: Point2::new(200.0, 70.0),
+                },
+                b: None,
+                target_expr: "30".into(),
+                offset_pt: Point2::new(225.0, 45.0),
+                reference_only: Some(false),
+            })
+            .unwrap();
+        let hole_bb = diam.entities[1].bbox.unwrap();
+        assert!((hole_bb.width() - 30.0).abs() < 1e-2);
+
+        let spaced = state
+            .upsert_canvas_dimension(UpsertCanvasDimReq {
+                id: None,
+                kind: CanvasDimKind::DistanceX,
+                a: DimAnchor {
+                    entity_id: Some(rect_id),
+                    kind: DimAnchorKind::EntityCenter,
+                    subpath_idx: None,
+                    node_idx: None,
+                    fallback_pt: Point2::new(90.0, 70.0),
+                },
+                b: Some(DimAnchor {
+                    entity_id: Some(hole_id),
+                    kind: DimAnchorKind::EntityCenter,
+                    subpath_idx: None,
+                    node_idx: None,
+                    fallback_pt: Point2::new(200.0, 70.0),
+                }),
+                target_expr: "200".into(),
+                offset_pt: Point2::new(190.0, 20.0),
+                reference_only: Some(false),
+            })
+            .unwrap();
+        let c_rect = spaced.entities[0].bbox.unwrap().center();
+        let c_hole = spaced.entities[1].bbox.unwrap().center();
+        assert!(((c_hole.x - c_rect.x).abs() - 200.0).abs() < 1e-2);
+
+        // Alterar variável global atualiza cota automaticamente
+        let updated = state
+            .upsert_global_var(SketchVariableReq {
+                name: "largura_placa".into(),
+                value_mm: 150.0,
+                description: None,
+            })
+            .unwrap();
+        assert!((updated.entities[0].bbox.unwrap().width() - 150.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn desktop_state_saves_and_loads_bw_project_roundtrip() {
+        let mut state = AppState::new_demo();
+        state.new_document("Suporte Laser".into(), 1000.0, 700.0);
+        let s1 = state
+            .add_rectangle(AddRectReq {
+                x: 20.0,
+                y: 20.0,
+                width: 100.0,
+                height: 50.0,
+                corner_radius_mm: 4.0,
+                pen_index: 0,
+                name: Some("Base".into()),
+            })
+            .unwrap();
+        let eid = s1.entities[0].id;
+        state
+            .upsert_canvas_dimension(UpsertCanvasDimReq {
+                id: None,
+                kind: CanvasDimKind::ObjectWidth,
+                a: DimAnchor {
+                    entity_id: Some(eid),
+                    kind: DimAnchorKind::EntityCenter,
+                    subpath_idx: None,
+                    node_idx: None,
+                    fallback_pt: Point2::new(70.0, 45.0),
+                },
+                b: None,
+                target_expr: "110".into(),
+                offset_pt: Point2::new(70.0, 10.0),
+                reference_only: Some(false),
+            })
+            .unwrap();
+
+        let saved = state
+            .save_project_bw(SaveProjectBwReq {
+                guides: vec![GuideLineDto {
+                    id: "g1".into(),
+                    axis: "x".into(),
+                    position_mm: 250.0,
+                }],
+                unit_mode: "mm".into(),
+                grid_step_mm: 10.0,
+                nudge_mm: 0.5,
+                cam_config: None,
+            })
+            .unwrap();
+        assert!(saved.filename.ends_with(".bw"));
+
+        let loaded = state
+            .load_project_bw(LoadProjectBwReq {
+                bytes_base64: saved.content_base64,
+                filename: Some(saved.filename),
+            })
+            .unwrap();
+        assert_eq!(loaded.snapshot.doc_name, "Suporte Laser");
+        assert_eq!(loaded.snapshot.dimensions.len(), 1);
+        assert_eq!(loaded.guides.len(), 1);
+        assert!((loaded.guides[0].position_mm - 250.0).abs() < 1e-6);
+        assert!((loaded.snapshot.entities[0].bbox.unwrap().width() - 110.0).abs() < 1e-3);
     }
 }
 

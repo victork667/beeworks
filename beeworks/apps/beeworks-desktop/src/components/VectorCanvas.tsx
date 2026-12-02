@@ -4,6 +4,9 @@ import type {
   BBox2,
   BezierNode,
   CamPlan,
+  CanvasDimension,
+  CanvasDimKind,
+  DimAnchor,
   DistanceAxis,
   EllipseMode,
   EntityNodesDto,
@@ -147,6 +150,19 @@ interface Props {
   }) => void;
   onEditDimension: (dimId: number, expr: string) => void;
   onOpenSketchModal: () => void;
+  dimensions: CanvasDimension[];
+  showDimensions: boolean;
+  onUpsertCanvasDimension: (req: {
+    id?: number | null;
+    kind: CanvasDimKind;
+    a: DimAnchor;
+    b?: DimAnchor | null;
+    target_expr: string;
+    offset_pt: Point2;
+    reference_only?: boolean | null;
+  }) => void;
+  onMoveCanvasDimension: (id: number, offset_pt: Point2) => void;
+  onDeleteCanvasDimension: (id: number) => void;
   onContextAction: (
     action: "copy" | "paste" | "duplicate" | "center" | "group" | "ungroup" | "mirror_h" | "delete"
   ) => void;
@@ -168,6 +184,368 @@ function pointToSegmentDist(p: Point2, a: Point2, b: Point2): { dist: number; t:
 
 function lerpPt(a: Point2, b: Point2, t: number): Point2 {
   return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+}
+
+interface DimHitTarget {
+  anchor: DimAnchor;
+  secondAnchor?: DimAnchor;
+  previewKind: CanvasDimKind;
+  entity: RenderEntityDto;
+  label: string;
+  highlightPts: Point2[];
+  isCircle?: boolean;
+  circleRadius?: number;
+}
+
+function resolveDimAnchorFront(entities: RenderEntityDto[], anchor: DimAnchor): Point2 {
+  if (anchor.entity_id == null) return anchor.fallback_pt;
+  const ent = entities.find((e) => e.id === anchor.entity_id);
+  if (!ent) return anchor.fallback_pt;
+  const bb = ent.bbox;
+  const center = bb
+    ? { x: (bb.min_x + bb.max_x) * 0.5, y: (bb.min_y + bb.max_y) * 0.5 }
+    : anchor.fallback_pt;
+  if (anchor.kind === "entity_center" || anchor.kind === "entity_circle") {
+    return center;
+  }
+  const bps = ent.bezier_subpaths;
+  if (anchor.kind === "entity_vertex" && anchor.subpath_idx != null && anchor.node_idx != null) {
+    const node = bps?.[anchor.subpath_idx]?.nodes?.[anchor.node_idx];
+    if (node) return node.pos;
+  }
+  if (anchor.kind === "entity_midpoint" && anchor.subpath_idx != null && anchor.node_idx != null) {
+    const sp = bps?.[anchor.subpath_idx];
+    if (sp && sp.nodes.length > 0) {
+      const a = sp.nodes[anchor.node_idx % sp.nodes.length].pos;
+      const nb = sp.closed
+        ? (anchor.node_idx + 1) % sp.nodes.length
+        : Math.min(sp.nodes.length - 1, anchor.node_idx + 1);
+      const b = sp.nodes[nb].pos;
+      return { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+    }
+  }
+  if (anchor.kind === "bed_point") return anchor.fallback_pt;
+  return center;
+}
+
+function isCircularEntity(ent: RenderEntityDto): boolean {
+  if (!ent.bbox) return false;
+  const w = ent.bbox.max_x - ent.bbox.min_x;
+  const h = ent.bbox.max_y - ent.bbox.min_y;
+  const maxD = Math.max(w, h);
+  if (maxD < 0.5 || Math.abs(w - h) / maxD > 0.08) return false;
+  const bez0 = ent.bezier_subpaths?.[0];
+  if (bez0 && bez0.closed && bez0.nodes.length === 4) {
+    return bez0.nodes.some((n) => n.handle_in != null || n.handle_out != null);
+  }
+  const sp0 = ent.subpaths[0];
+  return Boolean(sp0 && sp0.closed && sp0.points.length >= 24 && ent.corner_radii == null);
+}
+
+function hitTestDimTarget(
+  mm: Point2,
+  entities: RenderEntityDto[],
+  scale: number
+): DimHitTarget | null {
+  const tol = Math.max(4, 10 / Math.max(0.15, scale));
+
+  for (let i = entities.length - 1; i >= 0; i--) {
+    const ent = entities[i];
+    if (!ent.visible || !ent.bbox) continue;
+    if (isCircularEntity(ent)) {
+      const c = {
+        x: (ent.bbox.min_x + ent.bbox.max_x) * 0.5,
+        y: (ent.bbox.min_y + ent.bbox.max_y) * 0.5,
+      };
+      const r = Math.max(ent.bbox.max_x - ent.bbox.min_x, ent.bbox.max_y - ent.bbox.min_y) * 0.5;
+      const dCenter = Math.hypot(mm.x - c.x, mm.y - c.y);
+      if (Math.abs(dCenter - r) <= tol || dCenter <= tol) {
+        return {
+          anchor: {
+            entity_id: ent.id,
+            kind: "entity_circle",
+            subpath_idx: null,
+            node_idx: null,
+            fallback_pt: c,
+          },
+          previewKind: "diameter",
+          entity: ent,
+          label: `Ø ${(r * 2).toFixed(1)} mm`,
+          highlightPts: [c],
+          isCircle: true,
+          circleRadius: r,
+        };
+      }
+    }
+  }
+
+  for (let i = entities.length - 1; i >= 0; i--) {
+    const ent = entities[i];
+    if (!ent.visible || !ent.bezier_subpaths) continue;
+    for (let si = 0; si < ent.bezier_subpaths.length; si++) {
+      const sp = ent.bezier_subpaths[si];
+      for (let ni = 0; ni < sp.nodes.length; ni++) {
+        const node = sp.nodes[ni];
+        if (Math.hypot(mm.x - node.pos.x, mm.y - node.pos.y) <= tol * 0.85) {
+          return {
+            anchor: {
+              entity_id: ent.id,
+              kind: "entity_vertex",
+              subpath_idx: si,
+              node_idx: ni,
+              fallback_pt: node.pos,
+            },
+            previewKind: "object_width",
+            entity: ent,
+            label: "Vértice",
+            highlightPts: [node.pos],
+          };
+        }
+      }
+    }
+  }
+
+  for (let i = entities.length - 1; i >= 0; i--) {
+    const ent = entities[i];
+    if (!ent.visible) continue;
+    if (ent.bezier_subpaths) {
+      for (let si = 0; si < ent.bezier_subpaths.length; si++) {
+        const sp = ent.bezier_subpaths[si];
+        const n = sp.nodes.length;
+        const sc = sp.closed ? n : Math.max(0, n - 1);
+        for (let ni = 0; ni < sc; ni++) {
+          const aPt = sp.nodes[ni].pos;
+          const bIdx = (ni + 1) % n;
+          const bPt = sp.nodes[bIdx].pos;
+          const { dist } = pointToSegmentDist(mm, aPt, bPt);
+          if (dist <= tol) {
+            const dx = Math.abs(bPt.x - aPt.x);
+            const dy = Math.abs(bPt.y - aPt.y);
+            const isClosed = sp.closed && n > 2;
+            const previewKind: CanvasDimKind =
+              dy <= dx * 0.15
+                ? isClosed
+                  ? "object_width"
+                  : "edge_length"
+                : dx <= dy * 0.15
+                  ? isClosed
+                    ? "object_height"
+                    : "edge_length"
+                  : "edge_length";
+            return {
+              anchor: {
+                entity_id: ent.id,
+                kind: "entity_vertex",
+                subpath_idx: si,
+                node_idx: ni,
+                fallback_pt: aPt,
+              },
+              secondAnchor: {
+                entity_id: ent.id,
+                kind: "entity_vertex",
+                subpath_idx: si,
+                node_idx: bIdx,
+                fallback_pt: bPt,
+              },
+              previewKind,
+              entity: ent,
+              label:
+                previewKind === "object_width"
+                  ? "Largura"
+                  : previewKind === "object_height"
+                    ? "Altura"
+                    : "Aresta",
+              highlightPts: [aPt, bPt],
+            };
+          }
+        }
+      }
+    }
+    for (let si = 0; si < ent.subpaths.length; si++) {
+      const sp = ent.subpaths[si];
+      const n = sp.points.length;
+      const sc = sp.closed ? n : Math.max(0, n - 1);
+      for (let ni = 0; ni < sc; ni++) {
+        const aPt = sp.points[ni];
+        const bPt = sp.points[(ni + 1) % n];
+        if (pointToSegmentDist(mm, aPt, bPt).dist <= tol) {
+          const dx = Math.abs(bPt.x - aPt.x);
+          const dy = Math.abs(bPt.y - aPt.y);
+          const isClosed = sp.closed && n > 2;
+          const previewKind: CanvasDimKind =
+            dy <= dx * 0.15
+              ? isClosed
+                ? "object_width"
+                : "edge_length"
+              : dx <= dy * 0.15
+                ? isClosed
+                  ? "object_height"
+                  : "edge_length"
+                : "edge_length";
+          return {
+            anchor: {
+              entity_id: ent.id,
+              kind: "bed_point",
+              subpath_idx: null,
+              node_idx: null,
+              fallback_pt: aPt,
+            },
+            secondAnchor: {
+              entity_id: ent.id,
+              kind: "bed_point",
+              subpath_idx: null,
+              node_idx: null,
+              fallback_pt: bPt,
+            },
+            previewKind,
+            entity: ent,
+            label:
+              previewKind === "object_width"
+                ? "Largura"
+                : previewKind === "object_height"
+                  ? "Altura"
+                  : "Aresta",
+            highlightPts: [aPt, bPt],
+          };
+        }
+      }
+    }
+  }
+
+  for (let i = entities.length - 1; i >= 0; i--) {
+    const ent = entities[i];
+    if (!ent.visible || !ent.bbox) continue;
+    if (
+      mm.x >= ent.bbox.min_x - 2 &&
+      mm.x <= ent.bbox.max_x + 2 &&
+      mm.y >= ent.bbox.min_y - 2 &&
+      mm.y <= ent.bbox.max_y + 2
+    ) {
+      const c = {
+        x: (ent.bbox.min_x + ent.bbox.max_x) * 0.5,
+        y: (ent.bbox.min_y + ent.bbox.max_y) * 0.5,
+      };
+      return {
+        anchor: {
+          entity_id: ent.id,
+          kind: "entity_center",
+          subpath_idx: null,
+          node_idx: null,
+          fallback_pt: c,
+        },
+        previewKind: "object_width",
+        entity: ent,
+        label: ent.name ?? "Objeto",
+        highlightPts: [c],
+      };
+    }
+  }
+  return null;
+}
+
+function inferDraftDim(
+  entities: RenderEntityDto[],
+  targetA: DimHitTarget,
+  targetB: DimHitTarget | null,
+  cursorMm: Point2,
+  shiftKey: boolean
+): {
+  kind: CanvasDimKind;
+  a: DimAnchor;
+  b: DimAnchor | null;
+  valueMm: number;
+  offsetPt: Point2;
+} {
+  if (!targetB) {
+    if (targetA.isCircle && targetA.circleRadius != null) {
+      const kind: CanvasDimKind = shiftKey ? "radius" : "diameter";
+      const val = kind === "radius" ? targetA.circleRadius : targetA.circleRadius * 2;
+      return { kind, a: targetA.anchor, b: null, valueMm: val, offsetPt: cursorMm };
+    }
+    if (targetA.previewKind === "edge_length" && targetA.secondAnchor) {
+      const pa = resolveDimAnchorFront(entities, targetA.anchor);
+      const pb = resolveDimAnchorFront(entities, targetA.secondAnchor);
+      const len = Math.hypot(pb.x - pa.x, pb.y - pa.y);
+      return {
+        kind: "edge_length",
+        a: { ...targetA.anchor, entity_id: targetA.entity.id },
+        b: { ...targetA.secondAnchor, entity_id: targetA.entity.id },
+        valueMm: len,
+        offsetPt: cursorMm,
+      };
+    }
+    const bb = targetA.entity.bbox;
+    const w = bb ? bb.max_x - bb.min_x : 10;
+    const h = bb ? bb.max_y - bb.min_y : 10;
+    const cx = bb ? (bb.min_x + bb.max_x) * 0.5 : cursorMm.x;
+    const cy = bb ? (bb.min_y + bb.max_y) * 0.5 : cursorMm.y;
+    let kind: CanvasDimKind = targetA.previewKind;
+    if (targetA.anchor.kind === "entity_center" && bb) {
+      const normX = Math.abs(cursorMm.x - cx) / Math.max(1, w * 0.5);
+      const normY = Math.abs(cursorMm.y - cy) / Math.max(1, h * 0.5);
+      kind = normX > normY ? "object_height" : "object_width";
+    }
+    const val = kind === "object_height" ? h : w;
+    return {
+      kind,
+      a: {
+        entity_id: targetA.entity.id,
+        kind: "entity_center",
+        subpath_idx: null,
+        node_idx: null,
+        fallback_pt: { x: cx, y: cy },
+      },
+      b: null,
+      valueMm: val,
+      offsetPt: cursorMm,
+    };
+  }
+
+  const pa = resolveDimAnchorFront(entities, targetA.anchor);
+  const pb = resolveDimAnchorFront(entities, targetB.anchor);
+  const minX = Math.min(pa.x, pb.x);
+  const maxX = Math.max(pa.x, pb.x);
+  const minY = Math.min(pa.y, pb.y);
+  const maxY = Math.max(pa.y, pb.y);
+  const dx = Math.abs(pb.x - pa.x);
+  const dy = Math.abs(pb.y - pa.y);
+
+  let kind: CanvasDimKind;
+  if (shiftKey) {
+    kind = "distance_aligned";
+  } else if ((cursorMm.y < minY || cursorMm.y > maxY) && cursorMm.x >= minX - 15 && cursorMm.x <= maxX + 15 && dx > 0.1) {
+    kind = "distance_x";
+  } else if ((cursorMm.x < minX || cursorMm.x > maxX) && cursorMm.y >= minY - 15 && cursorMm.y <= maxY + 15 && dy > 0.1) {
+    kind = "distance_y";
+  } else if (dx >= dy * 1.4 && dx > 0.1) {
+    kind = "distance_x";
+  } else if (dy >= dx * 1.4 && dy > 0.1) {
+    kind = "distance_y";
+  } else {
+    kind = "distance_aligned";
+  }
+
+  const valueMm = kind === "distance_x" ? dx : kind === "distance_y" ? dy : Math.hypot(dx, dy);
+  return {
+    kind,
+    a: targetA.anchor,
+    b: targetB.anchor,
+    valueMm,
+    offsetPt: cursorMm,
+  };
+}
+
+function drawArrowHead(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number, size = 6.5) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(-size, -size * 0.36);
+  ctx.lineTo(-size, size * 0.36);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
 }
 
 function evalCubic(p0: Point2, p1: Point2, p2: Point2, p3: Point2, t: number): Point2 {
@@ -837,21 +1215,47 @@ export function VectorCanvas(props: Props) {
         startMm: Point2;
         currMm: Point2;
         shift: boolean;
-      };
+      }
+    | { mode: "drag_dim"; dimId: number; offsetPt: Point2; didMove: boolean };
 
   const [drag, setDrag] = useState<DragState | null>(null);
   const [selectedNodeKeys, setSelectedNodeKeys] = useState<string[]>([]);
   const [showSimRapids, setShowSimRapids] = useState(true);
   const [showSimOrder, setShowSimOrder] = useState(true);
   const [dimFirstPt, setDimFirstPt] = useState<number | null>(null);
+  const [dimHoverTarget, setDimHoverTarget] = useState<DimHitTarget | null>(null);
+  const [dimDraft, setDimDraft] = useState<
+    | { stage: "picked_one"; targetA: DimHitTarget; cursorMm: Point2; shiftKey: boolean }
+    | { stage: "picked_two"; targetA: DimHitTarget; targetB: DimHitTarget; cursorMm: Point2; shiftKey: boolean }
+    | null
+  >(null);
+  const [selectedDimId, setSelectedDimId] = useState<number | null>(null);
   const [inlineDimEdit, setInlineDimEdit] = useState<{
-    dimId: number;
+    dimId: number | null;
+    kind: CanvasDimKind | null;
+    a: DimAnchor | null;
+    b: DimAnchor | null;
+    offsetPt: Point2 | null;
+    referenceOnly?: boolean;
     expr: string;
     xPx: number;
     yPx: number;
   } | null>(null);
   const dimHitBoxesRef = useRef<
-    Array<{ dimId: number; expr: string; x: number; y: number; w: number; h: number }>
+    Array<{
+      dimId: number;
+      expr: string;
+      kind: CanvasDimKind;
+      a: DimAnchor;
+      b: DimAnchor | null;
+      offsetPt: Point2;
+      referenceOnly: boolean;
+      isSketchDim?: boolean;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+    }>
   >([]);
 
   useEffect(() => {
@@ -859,7 +1263,11 @@ export function VectorCanvas(props: Props) {
   }, [props.entityNodes?.entity_id, props.activeTool]);
 
   useEffect(() => {
-    if (props.activeTool !== "dimension") setDimFirstPt(null);
+    if (props.activeTool !== "dimension") {
+      setDimFirstPt(null);
+      setDimDraft(null);
+      setDimHoverTarget(null);
+    }
   }, [props.activeTool]);
 
   useEffect(() => {
@@ -885,6 +1293,18 @@ export function VectorCanvas(props: Props) {
     }
   }, [props.activeTool]);
 
+  const inlineInputRef = useRef<HTMLInputElement | null>(null);
+  const inlineEditKey = inlineDimEdit
+    ? `${inlineDimEdit.dimId ?? "new"}:${inlineDimEdit.xPx}:${inlineDimEdit.yPx}`
+    : "";
+
+  useEffect(() => {
+    if (inlineDimEdit && inlineInputRef.current) {
+      inlineInputRef.current.focus();
+      inlineInputRef.current.select();
+    }
+  }, [inlineEditKey]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tgt = e.target as HTMLElement | null;
@@ -895,6 +1315,26 @@ export function VectorCanvas(props: Props) {
           tgt.tagName === "SELECT" ||
           tgt.isContentEditable);
       if (e.code === "Space" && !inInput) setSpaceDown(true);
+      if (!inInput && selectedDimId != null && (e.key === "Delete" || e.key === "Backspace")) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onDeleteCanvasDimension(selectedDimId);
+        setSelectedDimId(null);
+        return;
+      }
+      if (e.key === "Escape") {
+        if (dimDraft) {
+          setDimDraft(null);
+          return;
+        }
+        if (inlineDimEdit) {
+          setInlineDimEdit(null);
+          return;
+        }
+        if (selectedDimId != null) {
+          setSelectedDimId(null);
+        }
+      }
       if (props.activeTool === "bezier" && e.key === "Enter" && bezierDraft.length >= 2) {
         e.preventDefault();
         e.stopPropagation();
@@ -918,7 +1358,7 @@ export function VectorCanvas(props: Props) {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [bezierDraft, props]);
+  }, [bezierDraft, dimDraft, inlineDimEdit, props, selectedDimId]);
 
   const fitBox = useCallback(
     (bb: BBox2) => {
@@ -1779,8 +2219,307 @@ export function VectorCanvas(props: Props) {
       ctx.restore();
     }
 
-    // Parametric Sketch Smart Dimensions & Solver Status Overlay (Etapa 3)
+    // Fusion-Style Direct Smart Dimensions & Sketch Overlay
     dimHitBoxesRef.current = [];
+
+    const drawTechnicalDimension = (opts: {
+      dimId: number | null;
+      kind: CanvasDimKind;
+      a: DimAnchor;
+      b: DimAnchor | null;
+      offsetPt: Point2;
+      targetExpr: string;
+      valueMm: number;
+      referenceOnly: boolean;
+      isPreview?: boolean;
+      isSelected?: boolean;
+    }) => {
+      const entA = opts.a.entity_id != null ? props.entities.find((e) => e.id === opts.a.entity_id) : undefined;
+      const bbA = entA?.bbox;
+      const strokeCol = opts.isPreview
+        ? "#2DD4BF"
+        : opts.isSelected
+          ? "#FFD038"
+          : opts.referenceOnly
+            ? "#A3A8B3"
+            : "#38BDF8";
+
+      ctx.save();
+      ctx.strokeStyle = strokeCol;
+      ctx.fillStyle = strokeCol;
+      ctx.lineWidth = opts.isSelected ? 1.5 : 1.05;
+      ctx.font = "10.5px 'JetBrains Mono', monospace";
+
+      const offX = toX(opts.offsetPt.x);
+      const offY = toY(opts.offsetPt.y);
+      let pillX = offX;
+      let pillY = offY;
+
+      if (opts.kind === "object_width" && bbA) {
+        const x1 = toX(bbA.min_x);
+        const x2 = toX(bbA.max_x);
+        const refY = opts.offsetPt.y < (bbA.min_y + bbA.max_y) * 0.5 ? toY(bbA.min_y) : toY(bbA.max_y);
+        const dir = offY >= refY ? 1 : -1;
+        ctx.globalAlpha = 0.7;
+        ctx.beginPath();
+        ctx.moveTo(x1, refY);
+        ctx.lineTo(x1, offY + dir * 5);
+        ctx.moveTo(x2, refY);
+        ctx.lineTo(x2, offY + dir * 5);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.beginPath();
+        ctx.moveTo(x1, offY);
+        ctx.lineTo(x2, offY);
+        ctx.stroke();
+        drawArrowHead(ctx, x1, offY, Math.PI);
+        drawArrowHead(ctx, x2, offY, 0);
+        pillX = offX;
+        pillY = offY;
+      } else if (opts.kind === "object_height" && bbA) {
+        const y1 = toY(bbA.min_y);
+        const y2 = toY(bbA.max_y);
+        const refX = opts.offsetPt.x < (bbA.min_x + bbA.max_x) * 0.5 ? toX(bbA.min_x) : toX(bbA.max_x);
+        const dir = offX >= refX ? 1 : -1;
+        ctx.globalAlpha = 0.7;
+        ctx.beginPath();
+        ctx.moveTo(refX, y1);
+        ctx.lineTo(offX + dir * 5, y1);
+        ctx.moveTo(refX, y2);
+        ctx.lineTo(offX + dir * 5, y2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.beginPath();
+        ctx.moveTo(offX, y1);
+        ctx.lineTo(offX, y2);
+        ctx.stroke();
+        drawArrowHead(ctx, offX, y1, -Math.PI * 0.5);
+        drawArrowHead(ctx, offX, y2, Math.PI * 0.5);
+        pillX = offX;
+        pillY = offY;
+      } else if (opts.kind === "diameter" || opts.kind === "radius") {
+        const cPt = resolveDimAnchorFront(props.entities, opts.a);
+        const rMm = bbA ? Math.max(bbA.max_x - bbA.min_x, bbA.max_y - bbA.min_y) * 0.5 : opts.valueMm * 0.5;
+        const cx = toX(cPt.x);
+        const cy = toY(cPt.y);
+        const ang = Math.atan2(offY - cy, offX - cx);
+        const rPx = rMm * viewport.scale;
+        const edgeX = cx + Math.cos(ang) * rPx;
+        const edgeY = cy + Math.sin(ang) * rPx;
+        const oppX = cx - Math.cos(ang) * rPx;
+        const oppY = cy - Math.sin(ang) * rPx;
+
+        ctx.beginPath();
+        if (opts.kind === "diameter") {
+          ctx.moveTo(oppX, oppY);
+          ctx.lineTo(edgeX, edgeY);
+        } else {
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(edgeX, edgeY);
+        }
+        ctx.lineTo(offX, offY);
+        ctx.stroke();
+        drawArrowHead(ctx, edgeX, edgeY, ang);
+        if (opts.kind === "diameter") {
+          drawArrowHead(ctx, oppX, oppY, ang + Math.PI);
+        }
+        pillX = offX;
+        pillY = offY;
+      } else {
+        const pa = resolveDimAnchorFront(props.entities, opts.a);
+        const pb = opts.b ? resolveDimAnchorFront(props.entities, opts.b) : pa;
+        const ax = toX(pa.x);
+        const ay = toY(pa.y);
+        const bx = toX(pb.x);
+        const by = toY(pb.y);
+        if (opts.kind === "distance_x") {
+          ctx.globalAlpha = 0.7;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(ax, offY + (offY >= ay ? 5 : -5));
+          ctx.moveTo(bx, by);
+          ctx.lineTo(bx, offY + (offY >= by ? 5 : -5));
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          ctx.beginPath();
+          ctx.moveTo(ax, offY);
+          ctx.lineTo(bx, offY);
+          ctx.stroke();
+          drawArrowHead(ctx, ax, offY, bx >= ax ? Math.PI : 0);
+          drawArrowHead(ctx, bx, offY, bx >= ax ? 0 : Math.PI);
+        } else if (opts.kind === "distance_y") {
+          ctx.globalAlpha = 0.7;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(offX + (offX >= ax ? 5 : -5), ay);
+          ctx.moveTo(bx, by);
+          ctx.lineTo(offX + (offX >= bx ? 5 : -5), by);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          ctx.beginPath();
+          ctx.moveTo(offX, ay);
+          ctx.lineTo(offX, by);
+          ctx.stroke();
+          drawArrowHead(ctx, offX, ay, by >= ay ? -Math.PI * 0.5 : Math.PI * 0.5);
+          drawArrowHead(ctx, offX, by, by >= ay ? Math.PI * 0.5 : -Math.PI * 0.5);
+        } else {
+          const dx = bx - ax;
+          const dy = by - ay;
+          const len = Math.max(1e-4, Math.hypot(dx, dy));
+          const ux = dx / len;
+          const uy = dy / len;
+          const nx = -uy;
+          const ny = ux;
+          const signedOff = (offX - ax) * nx + (offY - ay) * ny;
+          const p1x = ax + nx * signedOff;
+          const p1y = ay + ny * signedOff;
+          const p2x = bx + nx * signedOff;
+          const p2y = by + ny * signedOff;
+          const extDir = signedOff >= 0 ? 1 : -1;
+          ctx.globalAlpha = 0.7;
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(p1x + nx * extDir * 5, p1y + ny * extDir * 5);
+          ctx.moveTo(bx, by);
+          ctx.lineTo(p2x + nx * extDir * 5, p2y + ny * extDir * 5);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          ctx.beginPath();
+          ctx.moveTo(p1x, p1y);
+          ctx.lineTo(p2x, p2y);
+          ctx.stroke();
+          const ang = Math.atan2(p2y - p1y, p2x - p1x);
+          drawArrowHead(ctx, p1x, p1y, ang + Math.PI);
+          drawArrowHead(ctx, p2x, p2y, ang);
+        }
+        pillX = offX;
+        pillY = offY;
+      }
+
+      const prefix = opts.kind === "diameter" ? "Ø " : opts.kind === "radius" ? "R " : "";
+      const isPureNum = !Number.isNaN(Number(opts.targetExpr.trim())) && opts.targetExpr.trim() !== "";
+      const numLabel = `${prefix}${opts.valueMm.toFixed(2)} mm`;
+      const text = opts.referenceOnly
+        ? `(${numLabel})`
+        : isPureNum
+          ? numLabel
+          : `${prefix}${opts.targetExpr} = ${opts.valueMm.toFixed(2)} mm`;
+
+      const tw = ctx.measureText(text).width + 14;
+      const rx = Math.max(RULER_SIZE + 4, pillX - tw * 0.5);
+      const ry = Math.max(RULER_SIZE + 4, pillY - 9);
+      ctx.fillStyle = opts.isSelected ? "rgba(46, 38, 12, 0.96)" : "rgba(13, 14, 16, 0.94)";
+      ctx.fillRect(rx, ry, tw, 18);
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = opts.isSelected ? 1.6 : 1;
+      ctx.strokeRect(rx, ry, tw, 18);
+      ctx.fillStyle = opts.isSelected ? "#FFD038" : strokeCol;
+      ctx.fillText(text, rx + 7, ry + 13);
+
+      if (opts.dimId != null) {
+        dimHitBoxesRef.current.push({
+          dimId: opts.dimId,
+          expr: opts.targetExpr,
+          kind: opts.kind,
+          a: opts.a,
+          b: opts.b,
+          offsetPt: opts.offsetPt,
+          referenceOnly: opts.referenceOnly,
+          x: rx,
+          y: ry,
+          w: tw,
+          h: 18,
+        });
+      }
+      ctx.restore();
+    };
+
+    if (props.activeTool === "dimension") {
+      if (dimHoverTarget && !dimDraft) {
+        ctx.save();
+        ctx.strokeStyle = "#38BDF8";
+        ctx.fillStyle = "#FFD038";
+        ctx.lineWidth = 2;
+        if (dimHoverTarget.isCircle && dimHoverTarget.circleRadius != null) {
+          const c = dimHoverTarget.highlightPts[0];
+          ctx.beginPath();
+          ctx.arc(toX(c.x), toY(c.y), dimHoverTarget.circleRadius * viewport.scale, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (dimHoverTarget.highlightPts.length >= 2) {
+          ctx.beginPath();
+          ctx.moveTo(toX(dimHoverTarget.highlightPts[0].x), toY(dimHoverTarget.highlightPts[0].y));
+          ctx.lineTo(toX(dimHoverTarget.highlightPts[1].x), toY(dimHoverTarget.highlightPts[1].y));
+          ctx.stroke();
+        } else if (dimHoverTarget.entity.bbox) {
+          const b = dimHoverTarget.entity.bbox;
+          ctx.strokeRect(
+            toX(b.min_x),
+            toY(b.min_y),
+            (b.max_x - b.min_x) * viewport.scale,
+            (b.max_y - b.min_y) * viewport.scale
+          );
+        }
+        for (const p of dimHoverTarget.highlightPts) {
+          ctx.beginPath();
+          ctx.arc(toX(p.x), toY(p.y), 4.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+      if (dimDraft) {
+        const targets =
+          dimDraft.stage === "picked_two"
+            ? [dimDraft.targetA, dimDraft.targetB]
+            : [dimDraft.targetA];
+        ctx.save();
+        for (const t of targets) {
+          ctx.fillStyle = "#2DD4BF";
+          for (const p of t.highlightPts) {
+            ctx.beginPath();
+            ctx.arc(toX(p.x), toY(p.y), 4.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+        const inferred = inferDraftDim(
+          props.entities,
+          dimDraft.targetA,
+          dimDraft.stage === "picked_two" ? dimDraft.targetB : null,
+          dimDraft.cursorMm,
+          dimDraft.shiftKey
+        );
+        drawTechnicalDimension({
+          dimId: null,
+          kind: inferred.kind,
+          a: inferred.a,
+          b: inferred.b,
+          offsetPt: inferred.offsetPt,
+          targetExpr: inferred.valueMm.toFixed(2),
+          valueMm: inferred.valueMm,
+          referenceOnly: false,
+          isPreview: true,
+        });
+      }
+    }
+
+    if (props.showDimensions) {
+      for (const dim of props.dimensions) {
+        const liveOffset =
+          drag?.mode === "drag_dim" && drag.dimId === dim.id ? drag.offsetPt : dim.offset_pt;
+        drawTechnicalDimension({
+          dimId: dim.id,
+          kind: dim.kind,
+          a: dim.a,
+          b: dim.b,
+          offsetPt: liveOffset,
+          targetExpr: dim.target_expr,
+          valueMm: dim.value_mm,
+          referenceOnly: dim.reference_only,
+          isSelected: selectedDimId === dim.id,
+        });
+      }
+    }
+
     if (props.sketch) {
       const sk = props.sketch;
       const statusCol =
@@ -1848,7 +2587,20 @@ export function VectorCanvas(props: Props) {
           ctx.strokeRect(rx, ry, tw, 17);
           ctx.fillStyle = statusCol;
           ctx.fillText(text, rx + 6, ry + 12);
-          dimHitBoxesRef.current.push({ dimId: c.id, expr: c.target_expr, x: rx, y: ry, w: tw, h: 17 });
+          dimHitBoxesRef.current.push({
+            dimId: c.id,
+            expr: c.target_expr,
+            kind: "distance_aligned",
+            a: { entity_id: null, kind: "bed_point", subpath_idx: null, node_idx: null, fallback_pt: a },
+            b: { entity_id: null, kind: "bed_point", subpath_idx: null, node_idx: null, fallback_pt: b },
+            offsetPt: a,
+            referenceOnly: c.reference_only,
+            isSketchDim: true,
+            x: rx,
+            y: ry,
+            w: tw,
+            h: 17,
+          });
         } else if (c.type === "radius_or_diameter") {
           const ce = sk.entities.find((e) => e.kind === "circle" && e.id === c.circle_id);
           if (!ce || ce.kind !== "circle") continue;
@@ -1870,7 +2622,20 @@ export function VectorCanvas(props: Props) {
           ctx.strokeRect(rx, ry, tw, 17);
           ctx.fillStyle = statusCol;
           ctx.fillText(text, rx + 6, ry + 12);
-          dimHitBoxesRef.current.push({ dimId: c.id, expr: c.target_expr, x: rx, y: ry, w: tw, h: 17 });
+          dimHitBoxesRef.current.push({
+            dimId: c.id,
+            expr: c.target_expr,
+            kind: c.is_diameter ? "diameter" : "radius",
+            a: { entity_id: null, kind: "bed_point", subpath_idx: null, node_idx: null, fallback_pt: cp },
+            b: null,
+            offsetPt: cp,
+            referenceOnly: c.reference_only,
+            isSketchDim: true,
+            x: rx,
+            y: ry,
+            w: tw,
+            h: 17,
+          });
         }
       }
       ctx.restore();
@@ -2179,6 +2944,11 @@ export function VectorCanvas(props: Props) {
     props.simProgress,
     props.sketch,
     props.sketchReport,
+    props.dimensions,
+    props.showDimensions,
+    dimDraft,
+    dimHoverTarget,
+    selectedDimId,
     dimFirstPt,
     rotateMode,
     selectedNodeKeys,
@@ -2374,68 +3144,83 @@ export function VectorCanvas(props: Props) {
       return;
     }
 
-    if (props.activeTool === "dimension") {
-      if (!props.sketch) {
-        props.onOpenSketchModal();
+    // 1.8. Grab/select existing Dimension pill anywhere on canvas (unless creating a new dimension)
+    if (!dimDraft && !inlineDimEdit) {
+      const hitDim = dimHitBoxesRef.current.find(
+        (d) => px.x >= d.x && px.x <= d.x + d.w && px.y >= d.y && px.y <= d.y + d.h
+      );
+      if (hitDim && !hitDim.isSketchDim) {
+        setSelectedDimId(hitDim.dimId);
+        setDrag({ mode: "drag_dim", dimId: hitDim.dimId, offsetPt: hitDim.offsetPt, didMove: false });
         return;
       }
-      const sk = props.sketch;
-      const ptTol = Math.max(4, 10 / viewport.scale);
-      const hitPt = sk.points.find((p) => Math.hypot(p.x - mm.x, p.y - mm.y) <= ptTol);
-      if (hitPt) {
-        if (dimFirstPt === null) {
-          setDimFirstPt(hitPt.id);
-          return;
+    }
+    setSelectedDimId(null);
+
+    if (props.activeTool === "dimension") {
+      const hit = hitTestDimTarget(mm, props.entities, viewport.scale);
+      if (!dimDraft) {
+        if (hit) {
+          setDimDraft({ stage: "picked_one", targetA: hit, cursorMm: mm, shiftKey: e.shiftKey });
         }
-        if (dimFirstPt !== hitPt.id) {
-          const pA = sk.points.find((p) => p.id === dimFirstPt)!;
-          const dx = Math.abs(hitPt.x - pA.x);
-          const dy = Math.abs(hitPt.y - pA.y);
-          const axis: DistanceAxis = dx >= dy * 2 ? "x" : dy >= dx * 2 ? "y" : "aligned";
-          const val = axis === "x" ? dx : axis === "y" ? dy : Math.hypot(dx, dy);
-          props.onAddSmartDimension({
-            axis,
-            p1: dimFirstPt,
-            p2: hitPt.id,
-            target_expr: val.toFixed(2),
-          });
-          setDimFirstPt(null);
-          return;
-        }
+        return;
       }
-      // Single click on circle or line
-      const pm = new Map(sk.points.map((p) => [p.id, p]));
-      for (const ent of sk.entities) {
-        if (ent.kind === "circle") {
-          const c = pm.get(ent.center);
-          if (c && Math.abs(Math.hypot(mm.x - c.x, mm.y - c.y) - ent.radius) <= ptTol) {
-            props.onAddSmartDimension({
-              axis: "aligned",
-              circle_id: ent.id,
-              is_diameter: true,
-              target_expr: (ent.radius * 2).toFixed(2),
-            });
-            setDimFirstPt(null);
-            return;
-          }
-        } else if (ent.kind === "line") {
-          const a = pm.get(ent.p1);
-          const b = pm.get(ent.p2);
-          if (a && b && pointToSegmentDist(mm, a, b).dist <= ptTol) {
-            const dx = Math.abs(b.x - a.x);
-            const dy = Math.abs(b.y - a.y);
-            const axis: DistanceAxis = dy < 0.2 ? "x" : dx < 0.2 ? "y" : "aligned";
-            const val = axis === "x" ? dx : axis === "y" ? dy : Math.hypot(dx, dy);
-            props.onAddSmartDimension({
-              axis,
-              p1: ent.p1,
-              p2: ent.p2,
-              target_expr: val.toFixed(2),
-            });
-            setDimFirstPt(null);
-            return;
-          }
+
+      if (dimDraft.stage === "picked_one") {
+        const ptA = resolveDimAnchorFront(props.entities, dimDraft.targetA.anchor);
+        const ptHit = hit ? resolveDimAnchorFront(props.entities, hit.anchor) : null;
+        const distinctTarget =
+          hit &&
+          ptHit &&
+          (hit.entity.id !== dimDraft.targetA.entity.id ||
+            Math.hypot(ptHit.x - ptA.x, ptHit.y - ptA.y) > Math.max(3, 8 / viewport.scale));
+        if (hit && distinctTarget) {
+          setDimDraft({
+            stage: "picked_two",
+            targetA: dimDraft.targetA,
+            targetB: hit,
+            cursorMm: mm,
+            shiftKey: e.shiftKey,
+          });
+          return;
         }
+        const inferred = inferDraftDim(props.entities, dimDraft.targetA, null, mm, e.shiftKey);
+        setDimDraft(null);
+        setInlineDimEdit({
+          dimId: null,
+          kind: inferred.kind,
+          a: inferred.a,
+          b: inferred.b,
+          offsetPt: inferred.offsetPt,
+          referenceOnly: false,
+          expr: inferred.valueMm.toFixed(2),
+          xPx: Math.max(32, px.x - 65),
+          yPx: Math.max(32, px.y - 12),
+        });
+        return;
+      }
+
+      if (dimDraft.stage === "picked_two") {
+        const inferred = inferDraftDim(
+          props.entities,
+          dimDraft.targetA,
+          dimDraft.targetB,
+          mm,
+          e.shiftKey
+        );
+        setDimDraft(null);
+        setInlineDimEdit({
+          dimId: null,
+          kind: inferred.kind,
+          a: inferred.a,
+          b: inferred.b,
+          offsetPt: inferred.offsetPt,
+          referenceOnly: false,
+          expr: inferred.valueMm.toFixed(2),
+          xPx: Math.max(32, px.x - 65),
+          yPx: Math.max(32, px.y - 12),
+        });
+        return;
       }
       return;
     }
@@ -2745,6 +3530,16 @@ export function VectorCanvas(props: Props) {
       }
       setHoverInfo({ kind: null });
 
+      if (props.activeTool === "dimension") {
+        const hit = hitTestDimTarget(mm, props.entities, viewport.scale);
+        setDimHoverTarget(hit);
+        if (dimDraft) {
+          setDimDraft({ ...dimDraft, cursorMm: mm, shiftKey: e.shiftKey });
+        }
+      } else {
+        setDimHoverTarget(null);
+      }
+
       if (
         props.activeTool === "rect" ||
         props.activeTool === "ellipse" ||
@@ -2772,6 +3567,11 @@ export function VectorCanvas(props: Props) {
         setLiveSnap(null);
         setBezierCursorMm(null);
       }
+      return;
+    }
+
+    if (drag.mode === "drag_dim") {
+      setDrag({ ...drag, offsetPt: mm, didMove: true });
       return;
     }
 
@@ -3072,6 +3872,14 @@ export function VectorCanvas(props: Props) {
     if (!drag) return;
     const px = localPoint(e.clientX, e.clientY);
 
+    if (drag.mode === "drag_dim") {
+      if (drag.didMove) {
+        props.onMoveCanvasDimension(drag.dimId, drag.offsetPt);
+      }
+      setDrag(null);
+      return;
+    }
+
     if (drag.mode === "new_guide") {
       if ((drag.axis === "y" && px.y > RULER_SIZE) || (drag.axis === "x" && px.x > RULER_SIZE)) {
         props.onAddGuide(drag.axis, drag.posMm);
@@ -3272,6 +4080,11 @@ export function VectorCanvas(props: Props) {
     if (hitDim) {
       setInlineDimEdit({
         dimId: hitDim.dimId,
+        kind: hitDim.kind,
+        a: hitDim.a,
+        b: hitDim.b,
+        offsetPt: hitDim.offsetPt,
+        referenceOnly: hitDim.referenceOnly,
         expr: hitDim.expr,
         xPx: hitDim.x,
         yPx: hitDim.y,
@@ -3439,26 +4252,45 @@ export function VectorCanvas(props: Props) {
 
       {inlineDimEdit && (
         <input
+          ref={inlineInputRef}
           type="text"
-          autoFocus
           className="prop-input"
+          placeholder="medida ou expressão (ex: espessura*2)"
           style={{
             position: "absolute",
             left: inlineDimEdit.xPx,
             top: inlineDimEdit.yPx,
-            width: 150,
+            width: 155,
             zIndex: 60,
             borderColor: "#2DD4BF",
             background: "#0D0E10",
             color: "#F4F5F7",
+            boxShadow: "0 4px 14px rgba(0,0,0,0.65)",
           }}
           value={inlineDimEdit.expr}
+          onMouseDown={(e) => e.stopPropagation()}
           onChange={(e) => setInlineDimEdit({ ...inlineDimEdit, expr: e.target.value })}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
-              props.onEditDimension(inlineDimEdit.dimId, inlineDimEdit.expr);
+              e.preventDefault();
+              e.stopPropagation();
+              if (inlineDimEdit.kind && inlineDimEdit.a && inlineDimEdit.offsetPt) {
+                props.onUpsertCanvasDimension({
+                  id: inlineDimEdit.dimId,
+                  kind: inlineDimEdit.kind,
+                  a: inlineDimEdit.a,
+                  b: inlineDimEdit.b,
+                  target_expr: inlineDimEdit.expr,
+                  offset_pt: inlineDimEdit.offsetPt,
+                  reference_only: inlineDimEdit.referenceOnly ?? false,
+                });
+              } else if (inlineDimEdit.dimId != null) {
+                props.onEditDimension(inlineDimEdit.dimId, inlineDimEdit.expr);
+              }
               setInlineDimEdit(null);
             } else if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
               setInlineDimEdit(null);
             }
           }}

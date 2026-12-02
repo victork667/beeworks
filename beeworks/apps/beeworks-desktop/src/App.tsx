@@ -28,6 +28,7 @@ import type {
   LayerParams,
   Point2,
   PulseCalibrationDto,
+  QuickConstraintOp,
   RotaryCalibrationDto,
   SelectedNodeRef,
   SerialPortDto,
@@ -125,9 +126,12 @@ export function App() {
   const [quickNudgeOpen, setQuickNudgeOpen] = useState(false);
   const [bezierDraftActive, setBezierDraftActive] = useState(false);
   const [focusCanvasTrigger, setFocusCanvasTrigger] = useState(0);
+  const [rightDockCollapsed, setRightDockCollapsed] = useState(false);
+  const [showDimensions, setShowDimensions] = useState(true);
 
   const [toast, setToast] = useState<{ msg: string; alert?: boolean } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const bwFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const notify = useCallback((msg: string, alert = false) => {
     setToast({ msg, alert });
@@ -297,6 +301,68 @@ export function App() {
   const handleExportSvg = useCallback(() => {
     setShowExportModal(true);
   }, []);
+
+  const handleSaveBw = useCallback(async () => {
+    try {
+      const exported = await beeworksApi.saveProjectBw({
+        guides,
+        unit_mode: unitMode,
+        grid_step_mm: gridStepMm,
+        nudge_mm: nudgeMm,
+        cam_config: camConfig as unknown as Record<string, unknown>,
+      });
+      const bin = atob(exported.content_base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: exported.mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = exported.filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      notify(`Projeto salvo: ${exported.filename}`);
+    } catch (e) {
+      notify(String(e), true);
+    }
+  }, [camConfig, gridStepMm, guides, notify, nudgeMm, unitMode]);
+
+  const handleLoadBwFile = useCallback(
+    (file: File) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const bytes = new Uint8Array(reader.result as ArrayBuffer);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        beeworksApi
+          .loadProjectBw(btoa(bin), file.name)
+          .then((loaded) => {
+            applySnap(loaded.snapshot);
+            setGuides(loaded.guides ?? []);
+            if (loaded.unit_mode === "mm" || loaded.unit_mode === "cm") {
+              setUnitMode(loaded.unit_mode);
+            }
+            if (Number.isFinite(loaded.grid_step_mm) && loaded.grid_step_mm > 0) {
+              setGridStepMm(loaded.grid_step_mm);
+            }
+            if (Number.isFinite(loaded.nudge_mm) && loaded.nudge_mm > 0) {
+              setNudgeMm(loaded.nudge_mm);
+            }
+            if (loaded.cam_config) {
+              setCamConfig((prev) => ({ ...prev, ...(loaded.cam_config as Partial<CamRunReq>) }));
+            }
+            setSelectedIds([]);
+            setFitTrigger((n) => n + 1);
+            notify(`Projeto aberto: ${loaded.snapshot.doc_name}`);
+          })
+          .catch((err) => notify(String(err), true));
+      };
+      reader.readAsArrayBuffer(file);
+    },
+    [applySnap, notify]
+  );
 
   const commitNodeMove = useCallback(
     (entityId: number, subpathIdx: number, nodeIdx: number, dx: number, dy: number) => {
@@ -489,6 +555,12 @@ export function App() {
           setFocusCanvasTrigger((n) => n + 1);
           return;
         }
+        if (keyOrCode("F9")) {
+          e.preventDefault();
+          e.stopPropagation();
+          setRightDockCollapsed((v) => !v);
+          return;
+        }
         if (e.shiftKey && keyOrCode("F2")) {
           e.preventDefault();
           e.stopPropagation();
@@ -574,6 +646,16 @@ export function App() {
       if (e.ctrlKey && lower === "n") {
         e.preventDefault();
         beeworksApi.createTab({}).then(applySnap);
+        return;
+      }
+      if (e.ctrlKey && lower === "o") {
+        e.preventDefault();
+        bwFileInputRef.current?.click();
+        return;
+      }
+      if (e.ctrlKey && lower === "s") {
+        e.preventDefault();
+        void handleSaveBw();
         return;
       }
       if (e.ctrlKey && lower === "i") {
@@ -715,6 +797,7 @@ export function App() {
     handlePaste,
     handleRedo,
     handleRunCam,
+    handleSaveBw,
     handleSelectTool,
     handleToggleConstruction,
     handleUndo,
@@ -731,6 +814,10 @@ export function App() {
   ]);
 
   const handleImportFile = (file: File) => {
+    if (file.name.toLowerCase().endsWith(".bw")) {
+      handleLoadBwFile(file);
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const bytes = new Uint8Array(reader.result as ArrayBuffer);
@@ -774,11 +861,22 @@ export function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".svg,.dxf,.plt,.hpgl,.pdf,.ai,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp"
+        accept=".bw,.svg,.dxf,.plt,.hpgl,.pdf,.ai,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp"
         style={{ display: "none" }}
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) handleImportFile(file);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={bwFileInputRef}
+        type="file"
+        accept=".bw,application/json"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) handleLoadBwFile(file);
           e.target.value = "";
         }}
       />
@@ -790,9 +888,15 @@ export function App() {
         hasClipboard={snap.has_clipboard}
         hasGuides={guides.length > 0}
         docName={snap.doc_name}
+        rightDockCollapsed={rightDockCollapsed}
+        showDimensions={showDimensions}
         onNewTab={() => beeworksApi.createTab({}).then(applySnap)}
+        onOpenBw={() => bwFileInputRef.current?.click()}
+        onSaveBw={() => void handleSaveBw()}
         onImportClick={() => fileInputRef.current?.click()}
         onExportSvg={handleExportSvg}
+        onToggleRightDock={() => setRightDockCollapsed((v) => !v)}
+        onToggleDimensions={() => setShowDimensions((v) => !v)}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onCopy={handleCopy}
@@ -842,11 +946,14 @@ export function App() {
         showRulers={showRulers}
         showGrid={showGrid}
         showGuides={showGuides}
+        showDimensions={showDimensions}
         snap={snapSettings}
         snapOpen={snapMenuOpen}
         onToggleSnapMenu={() => setSnapMenuOpen((o) => !o)}
         onCloseSnapMenu={() => setSnapMenuOpen(false)}
         onNewTab={() => beeworksApi.createTab({}).then(applySnap)}
+        onOpenBw={() => bwFileInputRef.current?.click()}
+        onSaveBw={() => void handleSaveBw()}
         onImportClick={() => fileInputRef.current?.click()}
         onExportSvg={handleExportSvg}
         onUndo={handleUndo}
@@ -860,6 +967,7 @@ export function App() {
         onToggleRulers={() => setShowRulers((v) => !v)}
         onToggleGrid={() => setShowGrid((v) => !v)}
         onToggleGuides={() => setShowGuides((v) => !v)}
+        onToggleDimensions={() => setShowDimensions((v) => !v)}
         onChangeSnap={setSnapSettings}
       />
 
@@ -978,9 +1086,18 @@ export function App() {
         }}
         onToggleConstruction={handleToggleConstruction}
         onOpenSketchModal={() => setShowSketchModal(true)}
+        onApplyQuickConstraint={(op: QuickConstraintOp) => {
+          beeworksApi
+            .applyQuickConstraint(op, selectedIds)
+            .then((ws) => {
+              applySnap(ws);
+              notify("Restrição geométrica aplicada.");
+            })
+            .catch((e) => notify(String(e), true));
+        }}
       />
 
-      <main className="workbench">
+      <main className={`workbench ${rightDockCollapsed ? "dock-collapsed" : ""}`}>
         <Toolbar activeTool={activeTool} onSelectTool={handleSelectTool} />
 
         <section className="center-workspace">
@@ -1245,6 +1362,29 @@ export function App() {
                 .catch((e) => notify(String(e), true));
             }}
             onOpenSketchModal={() => setShowSketchModal(true)}
+            dimensions={snap.dimensions ?? []}
+            showDimensions={showDimensions}
+            onUpsertCanvasDimension={(req) => {
+              beeworksApi
+                .upsertCanvasDimension(req)
+                .then((ws) => {
+                  applySnap(ws);
+                  notify(`Cota aplicada: ${req.target_expr}`);
+                })
+                .catch((e) => notify(String(e), true));
+            }}
+            onMoveCanvasDimension={(id, offsetPt) => {
+              beeworksApi.moveCanvasDimension(id, offsetPt).then(applySnap).catch((e) => notify(String(e), true));
+            }}
+            onDeleteCanvasDimension={(id) => {
+              beeworksApi
+                .deleteCanvasDimension(id)
+                .then((ws) => {
+                  applySnap(ws);
+                  notify("Cota removida.");
+                })
+                .catch((e) => notify(String(e), true));
+            }}
             onContextAction={(act) => {
               if (act === "copy") handleCopy();
               if (act === "paste") handlePaste();
@@ -1292,6 +1432,8 @@ export function App() {
             setActiveTool("select");
             notify("Parada de Segurança acionada.");
           }}
+          collapsed={rightDockCollapsed}
+          onToggleCollapse={() => setRightDockCollapsed((v) => !v)}
         />
 
         <VerticalPalette
@@ -1365,46 +1507,45 @@ export function App() {
 
       {showSketchModal && (
         <SketchVariablesModal
-          sketch={snap.sketch}
-          report={snap.sketch_report}
-          onCreateOrOpenSketch={(presetPlate) => {
-            beeworksApi
-              .createOrOpenSketch(presetPlate)
-              .then((ws) => {
-                applySnap(ws);
-                notify(presetPlate ? "Placa paramétrica gerada." : "Esboço ativo atualizado.");
-              })
-              .catch((e) => notify(String(e), true));
-          }}
-          onCloseSketch={() => {
-            beeworksApi.closeSketch().then(applySnap);
-          }}
+          variables={snap.global_vars ?? []}
+          dimensions={snap.dimensions ?? []}
           onUpsertVariable={(name, value_mm, description) => {
             beeworksApi
-              .upsertSketchVariable({ name, value_mm, description })
+              .upsertGlobalVar({ name, value_mm, description })
               .then((ws) => {
                 applySnap(ws);
-                notify(`Variável '${name}' atualizada e esboço resolvido.`);
+                notify(`Variável '${name}' salva e cotas atualizadas.`);
               })
               .catch((e) => notify(String(e), true));
           }}
           onDeleteVariable={(name) => {
-            beeworksApi.deleteSketchVariable(name).then(applySnap);
+            beeworksApi.deleteGlobalVar(name).then(applySnap);
           }}
-          onEditDimension={(dim_id, target_expr, reference_only) => {
+          onUpdateDimension={(dim, expr, referenceOnly) => {
             beeworksApi
-              .editDimensionExpression({ dim_id, target_expr, reference_only })
+              .upsertCanvasDimension({
+                id: dim.id,
+                kind: dim.kind,
+                a: dim.a,
+                b: dim.b,
+                target_expr: expr,
+                offset_pt: dim.offset_pt,
+                reference_only: referenceOnly,
+              })
               .then((ws) => {
                 applySnap(ws);
-                notify("Cota atualizada pelo Solver.");
+                notify(`Cota #${dim.id} atualizada.`);
               })
               .catch((e) => notify(String(e), true));
           }}
-          onAddConstraint={(c) => {
-            beeworksApi.addSketchConstraint(c).then(applySnap).catch((e) => notify(String(e), true));
-          }}
-          onSolve={() => {
-            beeworksApi.solveAndSyncSketch().then(applySnap);
+          onDeleteDimension={(id) => {
+            beeworksApi
+              .deleteCanvasDimension(id)
+              .then((ws) => {
+                applySnap(ws);
+                notify(`Cota #${id} removida.`);
+              })
+              .catch((e) => notify(String(e), true));
           }}
           onClose={() => setShowSketchModal(false)}
         />

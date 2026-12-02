@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   IconCopy,
+  IconDimToggle,
   IconDuplicate,
   IconExport,
   IconFitBed,
@@ -9,9 +10,11 @@ import {
   IconImport,
   IconMagnet,
   IconNewDoc,
+  IconOpenProject,
   IconPaste,
   IconRedo,
   IconRulers,
+  IconSaveProject,
   IconUndo,
 } from "./Icons";
 import type { SnapSettings } from "../types/beeworks";
@@ -25,11 +28,14 @@ interface Props {
   showRulers: boolean;
   showGrid: boolean;
   showGuides: boolean;
+  showDimensions: boolean;
   snap: SnapSettings;
   snapOpen?: boolean;
   onToggleSnapMenu?: () => void;
   onCloseSnapMenu?: () => void;
   onNewTab: () => void;
+  onOpenBw: () => void;
+  onSaveBw: () => void;
   onImportClick: () => void;
   onExportSvg: () => void;
   onUndo: () => void;
@@ -43,6 +49,7 @@ interface Props {
   onToggleRulers: () => void;
   onToggleGrid: () => void;
   onToggleGuides: () => void;
+  onToggleDimensions: () => void;
   onChangeSnap: (next: SnapSettings) => void;
 }
 
@@ -85,9 +92,15 @@ export function StandardBar(props: Props) {
 
   return (
     <div className="standard-bar">
-      <div className="bar-capsule" title="Documento & Arquivos">
+      <div className="bar-capsule" title="Documento & Projetos .bw">
         <button type="button" className="icon-btn" onClick={props.onNewTab} title="Novo Documento (Ctrl+N)">
           <IconNewDoc />
+        </button>
+        <button type="button" className="icon-btn" onClick={props.onOpenBw} title="Abrir Projeto BeeWorks (.bw) (Ctrl+O)">
+          <IconOpenProject />
+        </button>
+        <button type="button" className="icon-btn" onClick={props.onSaveBw} title="Salvar Projeto BeeWorks (.bw) (Ctrl+S)">
+          <IconSaveProject />
         </button>
         <button type="button" className="icon-btn" onClick={props.onImportClick} title="Importar Vetor/Imagem (Ctrl+I)">
           <IconImport />
@@ -178,6 +191,17 @@ export function StandardBar(props: Props) {
           <span className="toggle-dot" />
           <IconGuides />
           <span>Guias</span>
+        </button>
+
+        <button
+          type="button"
+          className={`bar-toggle-btn ${props.showDimensions ? "active" : ""}`}
+          onClick={props.onToggleDimensions}
+          title="Mostrar / Ocultar Cotas Técnicas"
+        >
+          <span className="toggle-dot" />
+          <IconDimToggle />
+          <span>Cotas</span>
         </button>
 
         <div className="menu-trigger-wrap" ref={snapRef}>

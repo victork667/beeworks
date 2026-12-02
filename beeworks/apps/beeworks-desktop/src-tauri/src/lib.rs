@@ -75,6 +75,14 @@ pub fn run() {
             commands::upsert_sketch_variable,
             commands::delete_sketch_variable,
             commands::solve_and_sync_sketch,
+            commands::upsert_canvas_dimension,
+            commands::move_canvas_dimension,
+            commands::delete_canvas_dimension,
+            commands::upsert_global_var,
+            commands::delete_global_var,
+            commands::apply_quick_constraint,
+            commands::save_project_bw,
+            commands::load_project_bw,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BeeWorks desktop application");

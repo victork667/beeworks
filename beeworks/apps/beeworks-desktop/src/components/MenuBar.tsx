@@ -10,9 +10,15 @@ interface Props {
   hasClipboard: boolean;
   hasGuides: boolean;
   docName: string;
+  rightDockCollapsed: boolean;
+  showDimensions: boolean;
   onNewTab: () => void;
+  onOpenBw: () => void;
+  onSaveBw: () => void;
   onImportClick: () => void;
   onExportSvg: () => void;
+  onToggleRightDock: () => void;
+  onToggleDimensions: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onCopy: () => void;
@@ -112,11 +118,19 @@ export function MenuBar(props: Props) {
                   <span>Nova Aba / Documento</span>
                   <span className="menu-kbd">Ctrl+N</span>
                 </button>
+                <button type="button" className="menu-item" onClick={() => act(props.onOpenBw)}>
+                  <span>Abrir Projeto (.bw)...</span>
+                  <span className="menu-kbd">Ctrl+O</span>
+                </button>
+                <button type="button" className="menu-item" onClick={() => act(props.onSaveBw)}>
+                  <span>Salvar Projeto (.bw)...</span>
+                  <span className="menu-kbd">Ctrl+S</span>
+                </button>
+                <div className="menu-divider" />
                 <button type="button" className="menu-item" onClick={() => act(props.onImportClick)}>
                   <span>Importar Vetor / Imagem...</span>
                   <span className="menu-kbd">Ctrl+I</span>
                 </button>
-                <div className="menu-divider" />
                 <button type="button" className="menu-item" onClick={() => act(props.onExportSvg)}>
                   <span>Exportar Multi-Formato (SVG/DXF/PLT/PDF/RD)...</span>
                   <span className="menu-kbd">Ctrl+E</span>
@@ -181,6 +195,14 @@ export function MenuBar(props: Props) {
                 <button type="button" className="menu-item" onClick={() => act(props.onToggleGuides)}>
                   <span>Alternar Linhas-Guia</span>
                   <span className="menu-kbd" />
+                </button>
+                <button type="button" className="menu-item" onClick={() => act(props.onToggleDimensions)}>
+                  <span>{props.showDimensions ? "✓ Mostrar Cotas Técnicas" : "Mostrar Cotas Técnicas"}</span>
+                  <span className="menu-kbd" />
+                </button>
+                <button type="button" className="menu-item" onClick={() => act(props.onToggleRightDock)}>
+                  <span>{props.rightDockCollapsed ? "Expandir Painel Laser / Camadas" : "✓ Recolher Painel Laser / Camadas"}</span>
+                  <span className="menu-kbd">F9</span>
                 </button>
                 <button type="button" className="menu-item" disabled={!props.hasGuides} onClick={() => act(props.onClearGuides)}>
                   <span>Limpar Linhas-Guia</span>
@@ -266,7 +288,7 @@ export function MenuBar(props: Props) {
                 </button>
                 {props.onOpenSketchModal && (
                   <button type="button" className="menu-item" onClick={() => act(props.onOpenSketchModal!)}>
-                    <span>Esboço Paramétrico & Variáveis...</span>
+                    <span>Parâmetros &amp; Variáveis Globais (fx)...</span>
                     <span className="menu-kbd" />
                   </button>
                 )}

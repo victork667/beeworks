@@ -23,6 +23,7 @@ import type {
   EllipseMode,
   NodeType,
   ParametricSketch,
+  QuickConstraintOp,
   RenderEntityDto,
   SketchSolveReport,
   ToolKind,
@@ -96,6 +97,7 @@ interface Props {
   onFilletCorners?: (radiusMm: number) => void;
   onToggleConstruction?: () => void;
   onOpenSketchModal?: () => void;
+  onApplyQuickConstraint?: (op: QuickConstraintOp) => void;
 }
 
 const ANCHOR_ORDER: Anchor9[] = [
@@ -548,6 +550,34 @@ export function PropertyBar(props: Props) {
     );
   }
 
+  if (props.activeTool === "dimension") {
+    return (
+      <div className="property-bar">
+        <span className="prop-badge-hex" style={{ color: "#38BDF8" }}>
+          <IconBeeHex size={13} />
+          Cota Inteligente (D)
+        </span>
+        <span className="prop-label" style={{ color: "var(--ink-secondary)" }}>
+          1 clique no objeto/borda + clique livre = medida · 2 cliques em objetos + clique livre = distância · Duplo clique edita · Del exclui
+        </span>
+        {props.onOpenSketchModal && (
+          <>
+            <div className="bar-sep" />
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ height: 22, padding: "0 8px", fontSize: 11 }}
+              onClick={props.onOpenSketchModal}
+              title="Abrir Variáveis Globais e Lista de Cotas (fx)"
+            >
+              Variáveis (fx)
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
+
   if (!selBb) {
     return (
       <div className="property-bar">
@@ -680,29 +710,13 @@ export function PropertyBar(props: Props) {
             <div className="prop-group">
               <button
                 type="button"
-                className={`btn-secondary ${props.sketch ? "active" : ""}`}
+                className="btn-secondary"
                 style={{ height: 22, padding: "0 8px", fontSize: 11 }}
                 onClick={props.onOpenSketchModal}
-                title="Abrir Esboço Paramétrico & Variáveis Globais (Etapa 3)"
+                title="Abrir Parâmetros & Variáveis Globais (fx)"
               >
-                Esboço / fx
+                Variáveis (fx)
               </button>
-              {props.sketchReport && (
-                <span
-                  className="mono"
-                  style={{
-                    fontSize: 10,
-                    color:
-                      props.sketchReport.status === "fully_constrained"
-                        ? "#2DD4BF"
-                        : props.sketchReport.status === "over_constrained"
-                          ? "#F59E0B"
-                          : "#38BDF8",
-                  }}
-                >
-                  DOF:{props.sketchReport.dof}
-                </span>
-              )}
             </div>
           </>
         )}
@@ -949,6 +963,26 @@ export function PropertyBar(props: Props) {
           </>
         )}
       </div>
+
+      {props.selectedIds.length >= 2 && props.onApplyQuickConstraint && (
+        <>
+          <div className="bar-sep" />
+          <div className="prop-group" title="Restrições Rápidas Estilo Fusion 360 (em relação ao 1º objeto)">
+            <button type="button" className="btn-secondary" style={{ height: 22, padding: "0 6px", fontSize: 10 }} onClick={() => props.onApplyQuickConstraint!("concentric")} title="Tornar Concêntricos (alinha centros)">
+              ◎ Concêntrico
+            </button>
+            <button type="button" className="btn-secondary" style={{ height: 22, padding: "0 6px", fontSize: 10 }} onClick={() => props.onApplyQuickConstraint!("equal_size")} title="Igualar Dimensão ao 1º objeto">
+              = Igual
+            </button>
+            <button type="button" className="btn-secondary" style={{ height: 22, padding: "0 6px", fontSize: 10 }} onClick={() => props.onApplyQuickConstraint!("horizontal")} title="Alinhar Centros Horizontalmente (H)">
+              H
+            </button>
+            <button type="button" className="btn-secondary" style={{ height: 22, padding: "0 6px", fontSize: 10 }} onClick={() => props.onApplyQuickConstraint!("vertical")} title="Alinhar Centros Verticalmente (V)">
+              V
+            </button>
+          </div>
+        </>
+      )}
 
       {props.selectedIds.length === 2 && (
         <>

@@ -1,33 +1,34 @@
 import { useState } from "react";
-import type {
-  ParametricSketch,
-  SketchConstraint,
-  SketchSolveReport,
-} from "../types/beeworks";
+import type { CanvasDimension, SketchVariable } from "../types/beeworks";
 
 interface Props {
-  sketch: ParametricSketch | null | undefined;
-  report: SketchSolveReport | null | undefined;
-  onCreateOrOpenSketch: (presetPlate: boolean) => void;
-  onCloseSketch: () => void;
+  variables: SketchVariable[];
+  dimensions: CanvasDimension[];
   onUpsertVariable: (name: string, valueMm: number, description?: string) => void;
   onDeleteVariable: (name: string) => void;
-  onEditDimension: (dimId: number, expr: string, referenceOnly?: boolean) => void;
-  onAddConstraint: (c: SketchConstraint) => void;
-  onSolve: () => void;
+  onUpdateDimension: (dim: CanvasDimension, expr: string, referenceOnly: boolean) => void;
+  onDeleteDimension: (id: number) => void;
   onClose: () => void;
 }
 
+const DIM_KIND_LABELS: Record<CanvasDimension["kind"], string> = {
+  object_width: "Largura (L)",
+  object_height: "Altura (A)",
+  diameter: "Diâmetro (Ø)",
+  radius: "Raio (R)",
+  edge_length: "Aresta",
+  distance_x: "Dist. X",
+  distance_y: "Dist. Y",
+  distance_aligned: "Distância",
+};
+
 export function SketchVariablesModal({
-  sketch,
-  report,
-  onCreateOrOpenSketch,
-  onCloseSketch,
+  variables,
+  dimensions,
   onUpsertVariable,
   onDeleteVariable,
-  onEditDimension,
-  onAddConstraint,
-  onSolve,
+  onUpdateDimension,
+  onDeleteDimension,
   onClose,
 }: Props) {
   const [varName, setVarName] = useState("");
@@ -35,80 +36,30 @@ export function SketchVariablesModal({
   const [varDesc, setVarDesc] = useState("");
   const [dimEdits, setDimEdits] = useState<Record<number, string>>({});
 
-  const statusColor =
-    report?.status === "fully_constrained"
-      ? "#2DD4BF"
-      : report?.status === "over_constrained"
-        ? "#F59E0B"
-        : "#38BDF8";
-
-  const statusLabel =
-    report?.status === "fully_constrained"
-      ? "Totalmente Definido"
-      : report?.status === "over_constrained"
-        ? "Conflito / Sobre-definido"
-        : "Sub-definido";
-
-  const dims =
-    sketch?.constraints.filter(
-      (c): c is Extract<SketchConstraint, { target_expr: string }> =>
-        c.type === "distance_x_y" || c.type === "radius_or_diameter" || c.type === "angle"
-    ) ?? [];
-
-  const circles = sketch?.entities.filter((e) => e.kind === "circle") ?? [];
-
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-dialog" style={{ maxWidth: 660 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <span>Esboço Paramétrico & Variáveis Globais (Etapa 3)</span>
+          <span>Parâmetros &amp; Variáveis Globais (fx)</span>
           <button type="button" className="btn-secondary" onClick={onClose}>
             Fechar
           </button>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12, alignItems: "center" }}>
-          <button type="button" className="btn-primary" onClick={() => onCreateOrOpenSketch(true)}>
-            Gerar Placa Paramétrica (Demo)
-          </button>
-          <button type="button" className="btn-secondary" onClick={() => onCreateOrOpenSketch(false)}>
-            {sketch ? "Recalcular Esboço" : "Novo Esboço Vazio"}
-          </button>
-          {sketch && (
-            <>
-              <button type="button" className="btn-secondary" onClick={onSolve}>
-                Resolver Solver
-              </button>
-              <button type="button" className="btn-secondary" onClick={onCloseSketch}>
-                Desvincular Esboço
-              </button>
-            </>
-          )}
-          {report && (
-            <span
-              className="mono"
-              style={{
-                marginLeft: "auto",
-                fontSize: 11,
-                padding: "4px 8px",
-                borderRadius: 4,
-                border: `1px solid ${statusColor}`,
-                color: statusColor,
-              }}
-            >
-              {statusLabel} · DOF: {report.dof} · res: {report.max_residual.toExponential(1)}
-            </span>
-          )}
+        <div style={{ fontSize: 11, color: "var(--ink-secondary)", marginBottom: 12 }}>
+          Defina variáveis reutilizáveis (ex.: <span className="mono" style={{ color: "var(--gold-hover)" }}>espessura</span>,{" "}
+          <span className="mono" style={{ color: "var(--gold-hover)" }}>kerf</span>) e use-as nas cotas diretas da ferramenta{" "}
+          <span className="mono" style={{ color: "#38BDF8" }}>D</span> (ex.: <span className="mono">espessura * 2</span>).
         </div>
 
-        <div style={{ marginBottom: 12 }}>
+        <div style={{ marginBottom: 14 }}>
           <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: "var(--gold-hover)" }}>
-            Variáveis Globais (ex: espessura = 3.0mm, kerf_encaixe = 0.15mm)
+            Variáveis Globais
           </div>
           <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
             <input
               type="text"
-              placeholder="nome (ex: espessura)"
+              placeholder="nome (ex: encaixe)"
               className="prop-input"
               style={{ flex: 1 }}
               value={varName}
@@ -146,9 +97,11 @@ export function SketchVariablesModal({
             </button>
           </div>
 
-          {sketch && sketch.variables.length > 0 && (
+          {variables.length === 0 ? (
+            <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>Nenhuma variável global cadastrada.</div>
+          ) : (
             <div style={{ display: "grid", gap: 4 }}>
-              {sketch.variables.map((v) => (
+              {variables.map((v) => (
                 <div
                   key={v.name}
                   style={{
@@ -194,96 +147,78 @@ export function SketchVariablesModal({
           )}
         </div>
 
-        {sketch && (
-          <div>
-            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: "var(--gold-hover)" }}>
-              Cotas Dirigidas & Restrições ({dims.length} cotas · {sketch.constraints.length} restrições)
-            </div>
-            {dims.length === 0 ? (
-              <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
-                Use a ferramenta Cota Inteligente (D) no canvas para adicionar dimensões dirigidas.
-              </div>
-            ) : (
-              <div style={{ display: "grid", gap: 4, maxHeight: 170, overflowY: "auto" }}>
-                {dims.map((d) => {
-                  const exprVal = dimEdits[d.id] ?? d.target_expr;
-                  const numVal = d.type === "angle" ? d.value_deg : d.value_mm;
-                  return (
-                    <div
-                      key={d.id}
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "110px 1fr 78px auto auto",
-                        gap: 6,
-                        alignItems: "center",
-                        padding: "4px 8px",
-                        borderRadius: 4,
-                        background: "var(--bg-graphite)",
-                        border: "1px solid var(--border-hair)",
-                      }}
-                    >
-                      <span className="mono" style={{ fontSize: 11 }}>
-                        {d.type === "radius_or_diameter"
-                          ? `${d.is_diameter ? "Ø" : "R"} C${d.circle_id}`
-                          : d.type === "angle"
-                            ? `∠ ${d.l1}/${d.l2}`
-                            : `Dist ${d.axis.toUpperCase()}`}
-                      </span>
-                      <input
-                        type="text"
-                        className="prop-input"
-                        value={exprVal}
-                        onChange={(e) => setDimEdits((prev) => ({ ...prev, [d.id]: e.target.value }))}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            onEditDimension(d.id, exprVal, d.reference_only);
-                          }
-                        }}
-                      />
-                      <span className="mono" style={{ fontSize: 11, color: statusColor }}>
-                        = {numVal.toFixed(2)} {d.type === "angle" ? "°" : "mm"}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={() => onEditDimension(d.id, exprVal, d.reference_only)}
-                      >
-                        Aplicar
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        title="Converter entre Cota Dirigida e Referência"
-                        onClick={() => onEditDimension(d.id, exprVal, !d.reference_only)}
-                      >
-                        {d.reference_only ? "Ref" : "Dir"}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {circles.length >= 2 && (
-              <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => onAddConstraint({ type: "concentric", c1: circles[0].id, c2: circles[1].id })}
-                >
-                  ◎ Tornar Furos Concêntricos
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => onAddConstraint({ type: "equal_radius", c1: circles[0].id, c2: circles[1].id })}
-                >
-                  = Igualar Raios
-                </button>
-              </div>
-            )}
+        <div>
+          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: "#38BDF8" }}>
+            Cotas Ativas no Desenho ({dimensions.length})
           </div>
-        )}
+          {dimensions.length === 0 ? (
+            <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+              Selecione a ferramenta Cota Inteligente (D), clique em qualquer objeto ou entre dois objetos e puxe para posicionar a medida.
+            </div>
+          ) : (
+            <div style={{ display: "grid", gap: 4, maxHeight: 200, overflowY: "auto" }}>
+              {dimensions.map((d) => {
+                const exprVal = dimEdits[d.id] ?? d.target_expr;
+                return (
+                  <div
+                    key={d.id}
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "110px 1fr 84px auto auto auto",
+                      gap: 6,
+                      alignItems: "center",
+                      padding: "4px 8px",
+                      borderRadius: 4,
+                      background: "var(--bg-graphite)",
+                      border: "1px solid var(--border-hair)",
+                    }}
+                  >
+                    <span className="mono" style={{ fontSize: 11 }}>
+                      #{d.id} {DIM_KIND_LABELS[d.kind]}
+                    </span>
+                    <input
+                      type="text"
+                      className="prop-input"
+                      value={exprVal}
+                      onChange={(e) => setDimEdits((prev) => ({ ...prev, [d.id]: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          onUpdateDimension(d, exprVal, d.reference_only);
+                        }
+                      }}
+                    />
+                    <span className="mono" style={{ fontSize: 11, color: d.reference_only ? "var(--ink-muted)" : "#2DD4BF" }}>
+                      = {d.value_mm.toFixed(2)} mm
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => onUpdateDimension(d, exprVal, d.reference_only)}
+                    >
+                      Aplicar
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      title="Alternar entre Cota Dirigida e Apenas Referência"
+                      onClick={() => onUpdateDimension(d, exprVal, !d.reference_only)}
+                    >
+                      {d.reference_only ? "Ref" : "Dir"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      title="Remover cota"
+                      onClick={() => onDeleteDimension(d.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

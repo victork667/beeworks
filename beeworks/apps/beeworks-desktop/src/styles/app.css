@@ -434,6 +434,62 @@ input[type="number"] {
   min-width: 0;
 }
 
+.workbench.dock-collapsed {
+  grid-template-columns: 46px 1fr 24px 26px;
+}
+
+.right-dock-collapsed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--bg-graphite);
+  border-left: 1px solid var(--border-hair);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  padding: 6px 0;
+  user-select: none;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.right-dock-collapsed:hover {
+  background: var(--bg-elevated);
+  color: var(--gold-hover);
+  border-left-color: var(--gold-primary);
+}
+
+.right-dock-collapsed-label {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dock-collapse-btn {
+  width: 22px;
+  height: 20px;
+  border: 1px solid var(--border-hair);
+  border-radius: 3px;
+  background: var(--bg-elevated);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.dock-collapse-btn:hover {
+  border-color: var(--gold-primary);
+  color: var(--gold-hover);
+}
+
 .left-toolbox {
   display: flex;
   flex-direction: column;

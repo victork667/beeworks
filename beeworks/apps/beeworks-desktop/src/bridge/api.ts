@@ -15,25 +15,32 @@ import type {
   BooleanOp,
   CamPlan,
   CamRunReq,
+  CanvasDimension,
+  CanvasDimKind,
   CompiledSummaryDto,
+  DimAnchor,
   DistanceAxis,
   EllipseMode,
   EntityNodesDto,
   ExportedFileDto,
   ExportFormat,
+  GuideLine,
   HardwareProbeDto,
   Layer,
   LayerParams,
+  LoadedProjectDto,
   NodeType,
   PaletteItemDto,
   Point2,
   PulseCalibrationDto,
+  QuickConstraintOp,
   RenderEntityDto,
   RenderSubpathDto,
   RotaryCalibrationDto,
   SerialPortDto,
   SketchConstraint,
   SketchSolveReport,
+  SketchVariable,
   SubPath,
   ToolpathSegment,
   WorkspaceSnapshot,
@@ -284,6 +291,32 @@ interface PreviewTab {
   undoStack: FallbackStateSnapshot[];
   redoStack: FallbackStateSnapshot[];
   nextEntityId: number;
+  nextDimId: number;
+}
+
+function defaultGlobalVarsWeb(): SketchVariable[] {
+  return [
+    { name: "espessura", value_mm: 3.0, description: "Espessura do material (mm)" },
+    { name: "kerf", value_mm: 0.15, description: "Compensação de feixe (mm)" },
+  ];
+}
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(bin);
+}
+
+function base64ToUtf8(b64: string): string {
+  const bin = atob(b64.trim());
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 class LocalFallbackStore {
@@ -304,6 +337,7 @@ class LocalFallbackStore {
     this.tabs.push({
       id: 1,
       nextEntityId: 4,
+      nextDimId: 1,
       undoStack: [],
       redoStack: [],
       bezierPaths: {
@@ -365,6 +399,8 @@ class LocalFallbackStore {
         can_redo: false,
         layer_errors: [],
         cam_plan: null,
+        dimensions: [],
+        global_vars: defaultGlobalVarsWeb(),
       },
     });
   }
@@ -394,6 +430,18 @@ class LocalFallbackStore {
     out.has_clipboard = this.clipboard.length > 0;
     out.can_undo = tab.undoStack.length > 0;
     out.can_redo = tab.redoStack.length > 0;
+    const entityIds = new Set(out.entities.map((e) => e.id));
+    out.dimensions = (out.dimensions ?? [])
+      .filter(
+        (d) =>
+          (d.a.entity_id == null || entityIds.has(d.a.entity_id)) &&
+          (d.b?.entity_id == null || entityIds.has(d.b.entity_id))
+      )
+      .map((d) => ({
+        ...d,
+        value_mm: this.measureDimWeb(out.entities, tab.bezierPaths, d) ?? d.value_mm,
+      }));
+    out.global_vars = out.global_vars ?? defaultGlobalVarsWeb();
     return out;
   }
 
@@ -446,6 +494,7 @@ class LocalFallbackStore {
     this.tabs.push({
       id,
       nextEntityId: 1,
+      nextDimId: 1,
       undoStack: [],
       redoStack: [],
       bezierPaths: {},
@@ -463,6 +512,8 @@ class LocalFallbackStore {
         can_redo: false,
         layer_errors: [],
         cam_plan: null,
+        dimensions: [],
+        global_vars: defaultGlobalVarsWeb(),
       },
     });
     this.activeTabId = id;
@@ -1398,6 +1449,505 @@ class LocalFallbackStore {
     tab.snap.cam_plan = plan;
     return this.buildSnapshot();
   }
+
+  private resolveAnchorWeb(
+    entities: RenderEntityDto[],
+    bezierPaths: Record<number, SubPath[]>,
+    anchor: DimAnchor
+  ): Point2 {
+    if (anchor.entity_id == null) return anchor.fallback_pt;
+    const ent = entities.find((e) => e.id === anchor.entity_id);
+    if (!ent) return anchor.fallback_pt;
+    const bb = ent.bbox;
+    const bbCenter = bb
+      ? { x: (bb.min_x + bb.max_x) * 0.5, y: (bb.min_y + bb.max_y) * 0.5 }
+      : anchor.fallback_pt;
+    if (anchor.kind === "entity_center" || anchor.kind === "entity_circle") {
+      return bbCenter;
+    }
+    const bps = bezierPaths[ent.id] ?? ent.bezier_subpaths;
+    if (anchor.kind === "entity_vertex" && anchor.subpath_idx != null && anchor.node_idx != null) {
+      const sp = bps?.[anchor.subpath_idx];
+      const node = sp?.nodes?.[anchor.node_idx];
+      if (node) return { ...node.pos };
+    }
+    if (anchor.kind === "entity_midpoint" && anchor.subpath_idx != null && anchor.node_idx != null) {
+      const sp = bps?.[anchor.subpath_idx];
+      if (sp && sp.nodes.length > 0) {
+        const a = sp.nodes[anchor.node_idx % sp.nodes.length].pos;
+        const ni2 = sp.closed
+          ? (anchor.node_idx + 1) % sp.nodes.length
+          : Math.min(sp.nodes.length - 1, anchor.node_idx + 1);
+        const b = sp.nodes[ni2].pos;
+        return { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+      }
+    }
+    if (anchor.kind === "bed_point") return anchor.fallback_pt;
+    return bbCenter;
+  }
+
+  private measureDimWeb(
+    entities: RenderEntityDto[],
+    bezierPaths: Record<number, SubPath[]>,
+    dim: CanvasDimension
+  ): number | null {
+    const entA = dim.a.entity_id != null ? entities.find((e) => e.id === dim.a.entity_id) : undefined;
+    if (dim.kind === "object_width") {
+      return entA?.bbox ? entA.bbox.max_x - entA.bbox.min_x : null;
+    }
+    if (dim.kind === "object_height") {
+      return entA?.bbox ? entA.bbox.max_y - entA.bbox.min_y : null;
+    }
+    if (dim.kind === "diameter") {
+      return entA?.bbox
+        ? Math.max(entA.bbox.max_x - entA.bbox.min_x, entA.bbox.max_y - entA.bbox.min_y)
+        : null;
+    }
+    if (dim.kind === "radius") {
+      return entA?.bbox
+        ? Math.max(entA.bbox.max_x - entA.bbox.min_x, entA.bbox.max_y - entA.bbox.min_y) * 0.5
+        : null;
+    }
+    const pa = this.resolveAnchorWeb(entities, bezierPaths, dim.a);
+    const pb = dim.b ? this.resolveAnchorWeb(entities, bezierPaths, dim.b) : pa;
+    if (dim.kind === "edge_length") {
+      if (dim.b) return Math.hypot(pb.x - pa.x, pb.y - pa.y);
+      return entA?.bbox
+        ? Math.max(entA.bbox.max_x - entA.bbox.min_x, entA.bbox.max_y - entA.bbox.min_y)
+        : null;
+    }
+    if (dim.kind === "distance_x") return Math.abs(pb.x - pa.x);
+    if (dim.kind === "distance_y") return Math.abs(pb.y - pa.y);
+    return Math.hypot(pb.x - pa.x, pb.y - pa.y);
+  }
+
+  private applyTransformToEntityNoCheckpoint(
+    ent: RenderEntityDto,
+    dx: number,
+    dy: number,
+    sx: number,
+    sy: number,
+    px: number,
+    py: number
+  ) {
+    const tab = this.active();
+    const mapPt = (pt: Point2): Point2 => ({
+      x: px + (pt.x - px) * sx + dx,
+      y: py + (pt.y - py) * sy + dy,
+    });
+    if (tab.bezierPaths[ent.id]) {
+      for (const sp of tab.bezierPaths[ent.id]) {
+        sp.nodes = sp.nodes.map((n) => ({
+          ...n,
+          pos: mapPt(n.pos),
+          handle_in: n.handle_in ? mapPt(n.handle_in) : null,
+          handle_out: n.handle_out ? mapPt(n.handle_out) : null,
+        }));
+      }
+      this.syncEntityFromBezier(ent, tab.bezierPaths[ent.id]);
+    } else {
+      for (const sp of ent.subpaths) {
+        sp.points = sp.points.map(mapPt);
+      }
+      ent.bbox = computeBBox(ent.subpaths.flatMap((s) => s.points));
+    }
+  }
+
+  private applyCanvasDimWeb(dim: CanvasDimension, vars: SketchVariable[]): number {
+    const tab = this.active();
+    const rawVal = evalSketchExprWeb(dim.target_expr, vars);
+    if (!Number.isFinite(rawVal)) {
+      throw new Error("Expressão inválida na cota");
+    }
+    if (dim.reference_only) {
+      return this.measureDimWeb(tab.snap.entities, tab.bezierPaths, dim) ?? Math.abs(rawVal);
+    }
+    const targetVal = Math.max(0.05, Math.abs(rawVal));
+    const entA = dim.a.entity_id != null ? tab.snap.entities.find((e) => e.id === dim.a.entity_id) : undefined;
+    if (dim.kind === "object_width" && entA?.bbox) {
+      const curW = Math.max(1e-6, entA.bbox.max_x - entA.bbox.min_x);
+      const px = (entA.bbox.min_x + entA.bbox.max_x) * 0.5;
+      const py = (entA.bbox.min_y + entA.bbox.max_y) * 0.5;
+      this.applyTransformToEntityNoCheckpoint(entA, 0, 0, targetVal / curW, 1, px, py);
+    } else if (dim.kind === "object_height" && entA?.bbox) {
+      const curH = Math.max(1e-6, entA.bbox.max_y - entA.bbox.min_y);
+      const px = (entA.bbox.min_x + entA.bbox.max_x) * 0.5;
+      const py = (entA.bbox.min_y + entA.bbox.max_y) * 0.5;
+      this.applyTransformToEntityNoCheckpoint(entA, 0, 0, 1, targetVal / curH, px, py);
+    } else if ((dim.kind === "diameter" || dim.kind === "radius") && entA?.bbox) {
+      const curD = Math.max(
+        1e-6,
+        entA.bbox.max_x - entA.bbox.min_x,
+        entA.bbox.max_y - entA.bbox.min_y
+      );
+      const desired = dim.kind === "radius" ? targetVal * 2 : targetVal;
+      const s = desired / curD;
+      const px = (entA.bbox.min_x + entA.bbox.max_x) * 0.5;
+      const py = (entA.bbox.min_y + entA.bbox.max_y) * 0.5;
+      this.applyTransformToEntityNoCheckpoint(entA, 0, 0, s, s, px, py);
+    } else if (dim.kind === "edge_length" && entA) {
+      const pa = this.resolveAnchorWeb(tab.snap.entities, tab.bezierPaths, dim.a);
+      const pb = dim.b
+        ? this.resolveAnchorWeb(tab.snap.entities, tab.bezierPaths, dim.b)
+        : pa;
+      const dx = pb.x - pa.x;
+      const dy = pb.y - pa.y;
+      const curLen = Math.max(1e-6, Math.hypot(dx, dy));
+      const bps = tab.bezierPaths[entA.id];
+      const isSingleOpenSeg =
+        bps &&
+        dim.a.subpath_idx != null &&
+        dim.b?.entity_id === entA.id &&
+        dim.b.subpath_idx === dim.a.subpath_idx &&
+        dim.a.node_idx != null &&
+        dim.b.node_idx != null &&
+        dim.a.node_idx !== dim.b.node_idx &&
+        !bps[dim.a.subpath_idx]?.closed &&
+        bps[dim.a.subpath_idx]?.nodes.length === 2;
+      if (isSingleOpenSeg && dim.a.subpath_idx != null && dim.b?.node_idx != null) {
+        const sp = bps[dim.a.subpath_idx];
+        const ux = dx / curLen;
+        const uy = dy / curLen;
+        sp.nodes[dim.b.node_idx].pos = { x: pa.x + ux * targetVal, y: pa.y + uy * targetVal };
+        this.syncEntityFromBezier(entA, bps);
+      } else if (entA.bbox) {
+        const s = targetVal / curLen;
+        const px = (entA.bbox.min_x + entA.bbox.max_x) * 0.5;
+        const py = (entA.bbox.min_y + entA.bbox.max_y) * 0.5;
+        this.applyTransformToEntityNoCheckpoint(entA, 0, 0, s, s, px, py);
+      }
+    } else if (
+      (dim.kind === "distance_x" ||
+        dim.kind === "distance_y" ||
+        dim.kind === "distance_aligned") &&
+      dim.b?.entity_id != null
+    ) {
+      const entB = tab.snap.entities.find((e) => e.id === dim.b?.entity_id);
+      if (entB) {
+        const pa = this.resolveAnchorWeb(tab.snap.entities, tab.bezierPaths, dim.a);
+        const pb = this.resolveAnchorWeb(tab.snap.entities, tab.bezierPaths, dim.b);
+        let dx = 0;
+        let dy = 0;
+        if (dim.kind === "distance_x") {
+          const sign = pb.x >= pa.x ? 1 : -1;
+          dx = pa.x + sign * targetVal - pb.x;
+        } else if (dim.kind === "distance_y") {
+          const sign = pb.y >= pa.y ? 1 : -1;
+          dy = pa.y + sign * targetVal - pb.y;
+        } else {
+          const vx = pb.x - pa.x;
+          const vy = pb.y - pa.y;
+          const len = Math.hypot(vx, vy);
+          if (len < 1e-6) {
+            dx = targetVal;
+          } else {
+            dx = pa.x + (vx / len) * targetVal - pb.x;
+            dy = pa.y + (vy / len) * targetVal - pb.y;
+          }
+        }
+        this.applyTransformToEntityNoCheckpoint(entB, dx, dy, 1, 1, 0, 0);
+      }
+    }
+    return this.measureDimWeb(tab.snap.entities, tab.bezierPaths, dim) ?? targetVal;
+  }
+
+  upsertCanvasDimension(req: {
+    id?: number | null;
+    kind: CanvasDimKind;
+    a: DimAnchor;
+    b?: DimAnchor | null;
+    target_expr: string;
+    offset_pt: Point2;
+    reference_only?: boolean | null;
+  }): WorkspaceSnapshot {
+    const expr = req.target_expr.trim();
+    if (!expr) throw new Error("Informe um valor ou expressão para a cota");
+    const tab = this.active();
+    const vars = tab.snap.global_vars ?? defaultGlobalVarsWeb();
+    evalSketchExprWeb(expr, vars);
+
+    this.checkpoint();
+    const dims = (tab.snap.dimensions = tab.snap.dimensions ?? []);
+    const existing = req.id != null ? dims.find((d) => d.id === req.id) : undefined;
+    const dim: CanvasDimension = existing
+      ? {
+          ...existing,
+          kind: req.kind,
+          a: req.a,
+          b: req.b ?? null,
+          target_expr: expr,
+          offset_pt: req.offset_pt,
+          reference_only: req.reference_only ?? existing.reference_only,
+        }
+      : {
+          id: tab.nextDimId++,
+          kind: req.kind,
+          a: req.a,
+          b: req.b ?? null,
+          target_expr: expr,
+          value_mm: 0,
+          offset_pt: req.offset_pt,
+          reference_only: req.reference_only ?? false,
+        };
+    dim.value_mm = this.applyCanvasDimWeb(dim, vars);
+    if (!existing) dims.push(dim);
+    else Object.assign(existing, dim);
+    return this.buildSnapshot();
+  }
+
+  moveCanvasDimension(id: number, offset_pt: Point2): WorkspaceSnapshot {
+    const dims = this.active().snap.dimensions ?? [];
+    const dim = dims.find((d) => d.id === id);
+    if (dim) dim.offset_pt = offset_pt;
+    return this.buildSnapshot();
+  }
+
+  deleteCanvasDimension(id: number): WorkspaceSnapshot {
+    const tab = this.active();
+    this.checkpoint();
+    tab.snap.dimensions = (tab.snap.dimensions ?? []).filter((d) => d.id !== id);
+    return this.buildSnapshot();
+  }
+
+  upsertGlobalVar(name: string, valueMm: number, description?: string | null): WorkspaceSnapshot {
+    const trimmed = name.trim();
+    if (!trimmed || !Number.isFinite(valueMm)) {
+      throw new Error("Nome e valor válidos são obrigatórios");
+    }
+    this.checkpoint();
+    const tab = this.active();
+    const vars = (tab.snap.global_vars = tab.snap.global_vars ?? defaultGlobalVarsWeb());
+    const found = vars.find((v) => v.name === trimmed);
+    if (found) {
+      found.value_mm = valueMm;
+      found.description = description ?? found.description ?? null;
+    } else {
+      vars.push({ name: trimmed, value_mm: valueMm, description: description ?? null });
+    }
+    if (tab.snap.sketch) {
+      const skVar = tab.snap.sketch.variables.find((v) => v.name === trimmed);
+      if (skVar) {
+        skVar.value_mm = valueMm;
+      } else {
+        tab.snap.sketch.variables.push({ name: trimmed, value_mm: valueMm, description: description ?? null });
+      }
+      this.syncSketchWeb();
+    }
+    for (const d of tab.snap.dimensions ?? []) {
+      if (!d.reference_only) {
+        d.value_mm = this.applyCanvasDimWeb(d, vars);
+      }
+    }
+    return this.buildSnapshot();
+  }
+
+  deleteGlobalVar(name: string): WorkspaceSnapshot {
+    this.checkpoint();
+    const tab = this.active();
+    tab.snap.global_vars = (tab.snap.global_vars ?? []).filter((v) => v.name !== name);
+    if (tab.snap.sketch) {
+      tab.snap.sketch.variables = tab.snap.sketch.variables.filter((v) => v.name !== name);
+      this.syncSketchWeb();
+    }
+    return this.buildSnapshot();
+  }
+
+  applyQuickConstraint(op: QuickConstraintOp, entityIds: number[]): WorkspaceSnapshot {
+    const unique = Array.from(new Set(entityIds));
+    if (unique.length < 2) {
+      throw new Error("Selecione pelo menos 2 objetos para aplicar a restrição");
+    }
+    const tab = this.active();
+    const base = tab.snap.entities.find((e) => e.id === unique[0]);
+    if (!base?.bbox) throw new Error("Objeto de referência sem geometria");
+    this.checkpoint();
+    const baseCx = (base.bbox.min_x + base.bbox.max_x) * 0.5;
+    const baseCy = (base.bbox.min_y + base.bbox.max_y) * 0.5;
+    const baseSpan = Math.max(1e-6, base.bbox.max_x - base.bbox.min_x, base.bbox.max_y - base.bbox.min_y);
+
+    for (const eid of unique.slice(1)) {
+      const ent = tab.snap.entities.find((e) => e.id === eid);
+      if (!ent?.bbox) continue;
+      const cx = (ent.bbox.min_x + ent.bbox.max_x) * 0.5;
+      const cy = (ent.bbox.min_y + ent.bbox.max_y) * 0.5;
+      const span = Math.max(1e-6, ent.bbox.max_x - ent.bbox.min_x, ent.bbox.max_y - ent.bbox.min_y);
+      if (op === "concentric") {
+        this.applyTransformToEntityNoCheckpoint(ent, baseCx - cx, baseCy - cy, 1, 1, 0, 0);
+      } else if (op === "equal_size") {
+        const s = baseSpan / span;
+        this.applyTransformToEntityNoCheckpoint(ent, 0, 0, s, s, cx, cy);
+      } else if (op === "horizontal") {
+        this.applyTransformToEntityNoCheckpoint(ent, 0, baseCy - cy, 1, 1, 0, 0);
+      } else if (op === "vertical") {
+        this.applyTransformToEntityNoCheckpoint(ent, baseCx - cx, 0, 1, 1, 0, 0);
+      }
+    }
+    return this.buildSnapshot();
+  }
+
+  saveProjectBw(req: {
+    guides: GuideLine[];
+    unit_mode: string;
+    grid_step_mm: number;
+    nudge_mm: number;
+    cam_config: Record<string, unknown> | null;
+  }): ExportedFileDto {
+    const tab = this.active();
+    const maxLayerId = Math.max(15, ...tab.snap.layers.map((l) => l.id));
+    const proj = {
+      format: "beeworks-project",
+      version: 1,
+      doc: {
+        name: tab.snap.doc_name,
+        bed_width_mm: tab.snap.bed_width_mm,
+        bed_height_mm: tab.snap.bed_height_mm,
+        layers: tab.snap.layers,
+        entities: tab.snap.entities.map((e) => ({
+          id: e.id,
+          layer_id: e.layer_id,
+          group_id: e.group_id,
+          name: e.name,
+          visible: e.visible,
+          locked: e.locked,
+          path: {
+            subpaths:
+              tab.bezierPaths[e.id] ??
+              e.bezier_subpaths ??
+              e.subpaths.map((sp) => ({
+                closed: sp.closed,
+                nodes: sp.points.map((p) => ({
+                  pos: { ...p },
+                  handle_in: null,
+                  handle_out: null,
+                  node_type: "Cusp" as NodeType,
+                })),
+              })),
+          },
+          corner_radii: e.corner_radii ?? null,
+          is_construction: Boolean(e.is_construction),
+        })),
+        next_layer_id: maxLayerId + 1,
+        next_entity_id: tab.nextEntityId,
+        next_group_id: 1,
+      },
+      dimensions: tab.snap.dimensions ?? [],
+      variables: tab.snap.global_vars ?? defaultGlobalVarsWeb(),
+      guides: req.guides,
+      unit_mode: req.unit_mode,
+      grid_step_mm: req.grid_step_mm,
+      nudge_mm: req.nudge_mm,
+      cam_config: req.cam_config,
+    };
+    const json = JSON.stringify(proj, null, 2);
+    const b64 = utf8ToBase64(json);
+    const stem = tab.snap.doc_name.trim().replace(/[^a-zA-Z0-9_-]/g, "_") || "projeto_beeworks";
+    const filename = stem.toLowerCase().endsWith(".bw") ? stem : `${stem}.bw`;
+    return {
+      filename,
+      mime: "application/vnd.beeworks+json",
+      content_base64: b64,
+      byte_len: json.length,
+    };
+  }
+
+  loadProjectBw(bytesBase64: string, filename?: string): LoadedProjectDto {
+    const json = base64ToUtf8(bytesBase64);
+    const parsed = JSON.parse(json) as {
+      format: string;
+      version: number;
+      doc: {
+        name: string;
+        bed_width_mm: number;
+        bed_height_mm: number;
+        layers: Layer[];
+        entities: Array<{
+          id: number;
+          layer_id: number;
+          group_id: number | null;
+          name: string | null;
+          visible: boolean;
+          locked: boolean;
+          path: { subpaths: SubPath[] };
+          corner_radii?: [number, number, number, number] | null;
+          is_construction?: boolean;
+        }>;
+        next_entity_id?: number;
+      };
+      dimensions?: CanvasDimension[];
+      variables?: SketchVariable[];
+      guides?: GuideLine[];
+      unit_mode?: string;
+      grid_step_mm?: number;
+      nudge_mm?: number;
+      cam_config?: Record<string, unknown> | null;
+    };
+    if (parsed.format !== "beeworks-project" || parsed.version !== 1) {
+      throw new Error("Formato/versão .bw não suportado");
+    }
+    const id = this.nextTabId++;
+    const bezierPaths: Record<number, SubPath[]> = {};
+    const entities: RenderEntityDto[] = parsed.doc.entities.map((e) => {
+      const sps = e.path?.subpaths ?? [];
+      bezierPaths[e.id] = this.clone(sps);
+      const renderSps = sps.map(sampleSubPath);
+      const layer = parsed.doc.layers.find((l) => l.id === e.layer_id) ?? makeDefaultLayer(0);
+      return {
+        id: e.id,
+        layer_id: e.layer_id,
+        group_id: e.group_id,
+        name: e.name,
+        visible: e.visible,
+        locked: e.locked,
+        color_hex: layer.color_hex,
+        bbox: computeBBox(renderSps.flatMap((s) => s.points)),
+        subpaths: renderSps,
+        bezier_subpaths: this.clone(sps),
+        corner_radii: e.corner_radii ?? null,
+        is_construction: Boolean(e.is_construction),
+      };
+    });
+    const maxEntId = entities.reduce((m, e) => Math.max(m, e.id), 0);
+    const dims = parsed.dimensions ?? [];
+    const maxDimId = dims.reduce((m, d) => Math.max(m, d.id), 0);
+    const fallbackName = filename?.replace(/\.bw$/i, "") || `Projeto ${id}`;
+    this.tabs.push({
+      id,
+      nextEntityId: Math.max(parsed.doc.next_entity_id ?? 1, maxEntId + 1),
+      nextDimId: maxDimId + 1,
+      undoStack: [],
+      redoStack: [],
+      bezierPaths,
+      snap: {
+        tabs: [],
+        active_tab_id: id,
+        has_clipboard: false,
+        doc_name: parsed.doc.name?.trim() ? parsed.doc.name : fallbackName,
+        bed_width_mm: parsed.doc.bed_width_mm || 1300,
+        bed_height_mm: parsed.doc.bed_height_mm || 900,
+        layers: parsed.doc.layers.length > 0 ? parsed.doc.layers : [makeDefaultLayer(0)],
+        entities,
+        palette: WEB_PALETTE,
+        can_undo: false,
+        can_redo: false,
+        layer_errors: [],
+        cam_plan: null,
+        dimensions: dims,
+        global_vars:
+          parsed.variables && parsed.variables.length > 0
+            ? parsed.variables
+            : defaultGlobalVarsWeb(),
+      },
+    });
+    this.activeTabId = id;
+    return {
+      snapshot: this.buildSnapshot(),
+      guides: parsed.guides ?? [],
+      unit_mode: parsed.unit_mode ?? "mm",
+      grid_step_mm: parsed.grid_step_mm ?? 10,
+      nudge_mm: parsed.nudge_mm ?? 0.5,
+      cam_config: parsed.cam_config ?? null,
+    };
+  }
 }
 
 const fallback = new LocalFallbackStore();
@@ -1957,4 +2507,65 @@ export const beeworksApi = {
     isTauriRuntime()
       ? invoke("solve_and_sync_sketch")
       : Promise.resolve(fallback.solveAndSyncSketch()),
+
+  upsertCanvasDimension: (req: {
+    id?: number | null;
+    kind: CanvasDimKind;
+    a: DimAnchor;
+    b?: DimAnchor | null;
+    target_expr: string;
+    offset_pt: Point2;
+    reference_only?: boolean | null;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("upsert_canvas_dimension", { req })
+      : Promise.resolve(fallback.upsertCanvasDimension(req)),
+
+  moveCanvasDimension: (id: number, offset_pt: Point2): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("move_canvas_dimension", { req: { id, offset_pt } })
+      : Promise.resolve(fallback.moveCanvasDimension(id, offset_pt)),
+
+  deleteCanvasDimension: (id: number): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("delete_canvas_dimension", { id })
+      : Promise.resolve(fallback.deleteCanvasDimension(id)),
+
+  upsertGlobalVar: (req: {
+    name: string;
+    value_mm: number;
+    description?: string | null;
+  }): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("upsert_global_var", { req })
+      : Promise.resolve(fallback.upsertGlobalVar(req.name, req.value_mm, req.description)),
+
+  deleteGlobalVar: (name: string): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("delete_global_var", { name })
+      : Promise.resolve(fallback.deleteGlobalVar(name)),
+
+  applyQuickConstraint: (
+    op: QuickConstraintOp,
+    entity_ids: number[]
+  ): Promise<WorkspaceSnapshot> =>
+    isTauriRuntime()
+      ? invoke("apply_quick_constraint", { req: { op, entity_ids } })
+      : Promise.resolve(fallback.applyQuickConstraint(op, entity_ids)),
+
+  saveProjectBw: (req: {
+    guides: GuideLine[];
+    unit_mode: string;
+    grid_step_mm: number;
+    nudge_mm: number;
+    cam_config: Record<string, unknown> | null;
+  }): Promise<ExportedFileDto> =>
+    isTauriRuntime()
+      ? invoke("save_project_bw", { req })
+      : Promise.resolve(fallback.saveProjectBw(req)),
+
+  loadProjectBw: (bytes_base64: string, filename?: string): Promise<LoadedProjectDto> =>
+    isTauriRuntime()
+      ? invoke("load_project_bw", { req: { bytes_base64, filename: filename ?? null } })
+      : Promise.resolve(fallback.loadProjectBw(bytes_base64, filename)),
 };

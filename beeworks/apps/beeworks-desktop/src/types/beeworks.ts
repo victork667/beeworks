@@ -248,6 +248,8 @@ export interface WorkspaceSnapshot {
   cam_plan: CamPlan | null;
   sketch?: ParametricSketch | null;
   sketch_report?: SketchSolveReport | null;
+  dimensions?: CanvasDimension[];
+  global_vars?: SketchVariable[];
 }
 
 export interface CamRunReq {
@@ -393,4 +395,51 @@ export interface ParametricSketch {
   variables: SketchVariable[];
   constraints: SketchConstraint[];
   next_id: number;
+}
+
+export type DimAnchorKind =
+  | "entity_center"
+  | "entity_vertex"
+  | "entity_midpoint"
+  | "entity_circle"
+  | "bed_point";
+
+export interface DimAnchor {
+  entity_id: number | null;
+  kind: DimAnchorKind;
+  subpath_idx: number | null;
+  node_idx: number | null;
+  fallback_pt: Point2;
+}
+
+export type CanvasDimKind =
+  | "object_width"
+  | "object_height"
+  | "diameter"
+  | "radius"
+  | "edge_length"
+  | "distance_x"
+  | "distance_y"
+  | "distance_aligned";
+
+export interface CanvasDimension {
+  id: number;
+  kind: CanvasDimKind;
+  a: DimAnchor;
+  b: DimAnchor | null;
+  target_expr: string;
+  value_mm: number;
+  offset_pt: Point2;
+  reference_only: boolean;
+}
+
+export type QuickConstraintOp = "concentric" | "equal_size" | "horizontal" | "vertical";
+
+export interface LoadedProjectDto {
+  snapshot: WorkspaceSnapshot;
+  guides: GuideLine[];
+  unit_mode: string;
+  grid_step_mm: number;
+  nudge_mm: number;
+  cam_config: Record<string, unknown> | null;
 }

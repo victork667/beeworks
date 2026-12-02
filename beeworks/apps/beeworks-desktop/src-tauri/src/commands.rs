@@ -4,10 +4,12 @@ use crate::state::{
     BooleanReq, CalPulseReq, CalRotaryReq, CamRunReq, CommitNodeEditReq, CompiledSummaryDto,
     CornerRadii4Req, CornerRadiusReq, CreateTabReq, DuplicateReq, EntityFlagsReq, EntityNodesDto,
     ExportDocReq, ExportedFileDto, FilletCornersReq, HardwareProbeDto, HardwareProbeReq,
-    ImportBytesReq, ImportPathReq, MirrorReq, MoveLayerReq, MoveNodesBatchReq, NodeTopologyReq,
-    OffsetReq, PasteReq, PulseCalibrationDto, RotaryCalibrationDto, SerialPortDto, SetBedSizeReq,
-    SetBoundsReq, SketchCircleReq, SketchDimEditReq, SketchLineReq, SketchVariableReq, SmartDimReq,
-    ToggleLayerOutputReq, TransformReq, UpdateLayerReq, WorkspaceSnapshot,
+    ImportBytesReq, ImportPathReq, LoadProjectBwReq, LoadedProjectDto, MirrorReq,
+    MoveCanvasDimReq, MoveLayerReq, MoveNodesBatchReq, NodeTopologyReq, OffsetReq, PasteReq,
+    PulseCalibrationDto, QuickConstraintReq, RotaryCalibrationDto, SaveProjectBwReq, SerialPortDto,
+    SetBedSizeReq, SetBoundsReq, SketchCircleReq, SketchDimEditReq, SketchLineReq,
+    SketchVariableReq, SmartDimReq, ToggleLayerOutputReq, TransformReq, UpdateLayerReq,
+    UpsertCanvasDimReq, WorkspaceSnapshot,
 };
 use std::sync::Mutex;
 use tauri::State;
@@ -570,4 +572,76 @@ pub fn delete_sketch_variable(
 pub fn solve_and_sync_sketch(state: State<'_, Mutex<AppState>>) -> Result<WorkspaceSnapshot, String> {
     let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
     Ok(guard.solve_and_sync_sketch())
+}
+
+#[tauri::command]
+pub fn upsert_canvas_dimension(
+    state: State<'_, Mutex<AppState>>,
+    req: UpsertCanvasDimReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.upsert_canvas_dimension(req)
+}
+
+#[tauri::command]
+pub fn move_canvas_dimension(
+    state: State<'_, Mutex<AppState>>,
+    req: MoveCanvasDimReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.move_canvas_dimension(req))
+}
+
+#[tauri::command]
+pub fn delete_canvas_dimension(
+    state: State<'_, Mutex<AppState>>,
+    id: u64,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.delete_canvas_dimension(id))
+}
+
+#[tauri::command]
+pub fn upsert_global_var(
+    state: State<'_, Mutex<AppState>>,
+    req: SketchVariableReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.upsert_global_var(req)
+}
+
+#[tauri::command]
+pub fn delete_global_var(
+    state: State<'_, Mutex<AppState>>,
+    name: String,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    Ok(guard.delete_global_var(&name))
+}
+
+#[tauri::command]
+pub fn apply_quick_constraint(
+    state: State<'_, Mutex<AppState>>,
+    req: QuickConstraintReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.apply_quick_constraint(req)
+}
+
+#[tauri::command]
+pub fn save_project_bw(
+    state: State<'_, Mutex<AppState>>,
+    req: SaveProjectBwReq,
+) -> Result<ExportedFileDto, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.save_project_bw(req)
+}
+
+#[tauri::command]
+pub fn load_project_bw(
+    state: State<'_, Mutex<AppState>>,
+    req: LoadProjectBwReq,
+) -> Result<LoadedProjectDto, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.load_project_bw(req)
 }

@@ -327,3 +327,34 @@ export function IconMagnet({ size = 15 }: IconProps) {
     </svg>
   );
 }
+
+export function IconOpenProject({ size = 16 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none">
+      <path d="M2.5 5H8L9.5 7H17.5V16H2.5V5Z" stroke="currentColor" strokeWidth="1.45" />
+      <text x="5.2" y="13.8" fill="#F5B800" fontSize="6.4" fontWeight="700" fontFamily="monospace">.bw</text>
+    </svg>
+  );
+}
+
+export function IconSaveProject({ size = 16 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none">
+      <path d="M3.5 3.5H14L16.5 6V16.5H3.5V3.5Z" stroke="currentColor" strokeWidth="1.45" />
+      <rect x="6" y="3.5" width="6" height="4" stroke="#F5B800" strokeWidth="1.2" />
+      <rect x="6" y="11" width="8" height="5.5" stroke="#2DD4BF" strokeWidth="1.2" />
+    </svg>
+  );
+}
+
+export function IconDimToggle({ size = 15 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none">
+      <line x1="3" y1="5" x2="3" y2="15" stroke="currentColor" strokeWidth="1.3" />
+      <line x1="17" y1="5" x2="17" y2="15" stroke="currentColor" strokeWidth="1.3" />
+      <line x1="4.5" y1="10" x2="15.5" y2="10" stroke="#38BDF8" strokeWidth="1.4" />
+      <polygon points="3.5,10 6.5,8.2 6.5,11.8" fill="#38BDF8" />
+      <polygon points="16.5,10 13.5,8.2 13.5,11.8" fill="#38BDF8" />
+    </svg>
+  );
+}

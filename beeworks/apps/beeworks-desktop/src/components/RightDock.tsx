@@ -27,6 +27,8 @@ interface Props {
   onCompilePhSoft: () => void;
   onFitBed: () => void;
   onSafeStop: () => void;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
 }
 
 export function RightDock({
@@ -48,10 +50,34 @@ export function RightDock({
   onCompilePhSoft,
   onFitBed,
   onSafeStop,
+  collapsed,
+  onToggleCollapse,
 }: Props) {
   const [connTarget, setConnTarget] = useState("COM5");
   const activeLayer = layers.find((l) => l.id === selectedLayerId) ?? layers[0];
   const issueCount = camPlan?.issues.length ?? 0;
+
+  if (collapsed) {
+    return (
+      <aside
+        className="right-dock-collapsed"
+        onClick={onToggleCollapse}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onToggleCollapse();
+          }
+        }}
+        title="Expandir painel Laser & Camadas (F9)"
+        aria-label="Expandir painel Laser e Camadas"
+      >
+        <IconBeeHex size={13} />
+        <span className="right-dock-collapsed-label">◀ Laser &amp; Camadas</span>
+      </aside>
+    );
+  }
 
   return (
     <aside className="right-dock" aria-label="Camadas e Controle da Máquina">
@@ -62,8 +88,19 @@ export function RightDock({
             <IconBeeHex size={13} />
             Camadas (Ordem de Corte)
           </span>
-          <span className="mono" style={{ color: "var(--ink-muted)", fontSize: 10 }}>
-            Duplo clique: editar
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <span className="mono" style={{ color: "var(--ink-muted)", fontSize: 10 }}>
+              Duplo clique: editar
+            </span>
+            <button
+              type="button"
+              className="dock-collapse-btn"
+              onClick={onToggleCollapse}
+              title="Recolher painel Laser & Camadas (F9)"
+              aria-label="Recolher painel direito"
+            >
+              »
+            </button>
           </span>
         </div>
 
