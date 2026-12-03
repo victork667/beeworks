@@ -1,9 +1,15 @@
 use crate::machine_worker::MachineWorkerHandle;
-use crate::theme::{apply_beeworks_theme, BG_GRAPHITE, BG_OBSIDIAN, BORDER_HAIR};
+use crate::theme::{
+    apply_beeworks_theme, BG_ELEVATED, BG_GRAPHITE, BG_OBSIDIAN, BORDER_HAIR, GOLD_PRIMARY,
+    INK_SECONDARY,
+};
 use crate::ui::{bars, canvas, modals, palette, right_dock, toolbar, welcome};
-use crate::ui_state::{ActiveModal, ToastLevel, ToolKind, UiState};
-use bw_app::{AlignOpDto, AlignReq, AppState, DuplicateReq, PasteReq};
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, Stroke};
+use crate::ui_state::{ActiveModal, CanvasInteraction, ToastLevel, ToolKind, UiState};
+use bw_app::{
+    AlignOpDto, AlignReq, AppState, CommitNodeEditReq, CreateTabReq, DuplicateReq, NodeEditOp,
+    PasteReq, TransformReq,
+};
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText, Stroke};
 
 pub struct BeeWorksNativeApp {
     pub app: AppState,
@@ -44,33 +50,53 @@ impl BeeWorksNativeApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        // Esc always handles closing modals/popovers or cancelling tool
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if self.ui_state.modal.is_some() {
+                self.ui_state.modal = None;
+                return;
+            }
+            if self.ui_state.snap.popup_open {
+                self.ui_state.snap.popup_open = false;
+                return;
+            }
+            if !matches!(self.ui_state.interaction, CanvasInteraction::Idle) {
+                self.ui_state.interaction = CanvasInteraction::Idle;
+                return;
+            }
+            self.ui_state.active_tool = ToolKind::Select;
+            self.ui_state.selected_ids.clear();
             return;
         }
+
+        if ctx.egui_wants_keyboard_input() || self.ui_state.modal.is_some() {
+            return;
+        }
+
         ctx.input_mut(|i| {
-            if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)) {
+            let cmd = Modifiers::COMMAND;
+            let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+
+            if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Z)) {
                 let _ = self.app.undo();
-            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Y))
-                || i.consume_shortcut(&KeyboardShortcut::new(
-                    Modifiers::COMMAND | Modifiers::SHIFT,
-                    Key::Z,
-                ))
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Y))
+                || i.consume_shortcut(&KeyboardShortcut::new(cmd_shift, Key::Z))
             {
                 let _ = self.app.redo();
-            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::C)) {
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::C)) {
                 let _ = self.app.copy_selection(&self.ui_state.selected_ids);
-            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::V)) {
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::V)) {
                 let _ = self.app.paste_clipboard(PasteReq {
                     dx: self.ui_state.tool_cfg.dup_dx_mm,
                     dy: self.ui_state.tool_cfg.dup_dy_mm,
                 });
-            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D)) {
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::D)) {
                 let _ = self.app.duplicate_selection(DuplicateReq {
                     ids: self.ui_state.selected_ids.clone(),
                     dx: self.ui_state.tool_cfg.dup_dx_mm,
                     dy: self.ui_state.tool_cfg.dup_dy_mm,
                 });
-            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::A)) {
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::A)) {
                 self.ui_state.selected_ids = self
                     .app
                     .active_tab()
@@ -80,35 +106,191 @@ impl BeeWorksNativeApp {
                     .filter(|e| e.visible && !e.locked)
                     .map(|e| e.id)
                     .collect();
-            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::N)) {
-                self.ui_state.modal = Some(ActiveModal::NewDoc {
-                    name: format!("Projeto {}", self.app.tabs.len() + 1),
-                    bed_w: 1300.0,
-                    bed_h: 900.0,
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::N)) {
+                self.app.create_tab(CreateTabReq {
+                    name: None,
+                    bed_width_mm: Some(1300.0),
+                    bed_height_mm: Some(900.0),
                 });
-            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O)) {
+                self.ui_state.selected_ids.clear();
+                self.ui_state.show_welcome = false;
+                self.ui_state.camera.needs_initial_fit = true;
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::O)) {
                 bars::open_bw_dialog(&mut self.app, &mut self.ui_state);
-            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)) {
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd_shift, Key::S)) {
+                bars::save_bw_dialog(&mut self.app, &mut self.ui_state, true);
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::S)) {
                 bars::save_bw_dialog(&mut self.app, &mut self.ui_state, false);
-            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::I)) {
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::I)) {
                 bars::import_file_dialog(&mut self.app, &mut self.ui_state);
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::E)) {
+                bars::open_export_modal(&mut self.ui_state, "dxf");
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::G))
+                && self.ui_state.selected_ids.len() >= 2
+            {
+                let _ = self.app.group_selection(&self.ui_state.selected_ids);
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::U))
+                && !self.ui_state.selected_ids.is_empty()
+            {
+                self.app.ungroup_selection(&self.ui_state.selected_ids);
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::L))
+                && self.ui_state.selected_ids.len() >= 2
+            {
+                let _ = self.app.combine_selection(&self.ui_state.selected_ids);
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::K))
+                && self.ui_state.selected_ids.len() == 1
+            {
+                let _ = self.app.break_apart_selection(self.ui_state.selected_ids[0]);
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Q))
+                && !self.ui_state.selected_ids.is_empty()
+            {
+                self.app.convert_to_curves(&self.ui_state.selected_ids);
+            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::SHIFT, Key::F2))
+                && !self.ui_state.selected_ids.is_empty()
+            {
+                self.ui_state.zoom_selection_pending = true;
+            } else if i.key_pressed(Key::Enter) {
+                if !matches!(self.ui_state.interaction, CanvasInteraction::DrawingBezier { .. })
+                    && !self.ui_state.show_welcome
+                {
+                    bars::open_quick_nudge_modal(&mut self.ui_state);
+                }
             } else if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
+                if self.ui_state.active_tool == ToolKind::NodeEdit {
+                    if let Some((entity_id, subpath_idx, node_idx)) = self.ui_state.selected_node {
+                        let _ = self.app.commit_node_edit(CommitNodeEditReq {
+                            entity_id,
+                            edit: NodeEditOp::DeleteNode {
+                                subpath_idx,
+                                node_idx,
+                            },
+                        });
+                        self.ui_state.selected_node = None;
+                        return;
+                    }
+                }
                 if !self.ui_state.selected_ids.is_empty() {
                     self.app.delete_entities(&self.ui_state.selected_ids);
                     self.ui_state.selected_ids.clear();
                 }
-            } else if i.key_pressed(Key::P) {
-                if !self.ui_state.selected_ids.is_empty() {
+            } else if i.key_pressed(Key::F1) {
+                self.ui_state.modal = Some(ActiveModal::Shortcuts);
+            } else if i.key_pressed(Key::F4) {
+                self.ui_state.camera.needs_initial_fit = true;
+            } else if i.key_pressed(Key::F5) {
+                self.ui_state.active_tool = ToolKind::Freehand;
+            } else if i.key_pressed(Key::F6) {
+                self.ui_state.active_tool = ToolKind::Rect;
+            } else if i.key_pressed(Key::F7) {
+                self.ui_state.active_tool = ToolKind::Ellipse;
+            } else if i.key_pressed(Key::F8) {
+                self.ui_state.active_tool = ToolKind::Text;
+            } else if i.key_pressed(Key::F9) {
+                self.ui_state.right_dock_collapsed = !self.ui_state.right_dock_collapsed;
+            } else if i.key_pressed(Key::F10) {
+                self.ui_state.active_tool = ToolKind::NodeEdit;
+            } else if !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command {
+                // Arrow keys nudge selection or node
+                let mult = if i.modifiers.shift {
+                    5.0
+                } else if i.modifiers.ctrl {
+                    0.1
+                } else {
+                    1.0
+                };
+                let step = self.ui_state.tool_cfg.nudge_mm * mult;
+                let delta = if i.key_pressed(Key::ArrowLeft) {
+                    Some((-step, 0.0))
+                } else if i.key_pressed(Key::ArrowRight) {
+                    Some((step, 0.0))
+                } else if i.key_pressed(Key::ArrowUp) {
+                    Some((0.0, -step))
+                } else if i.key_pressed(Key::ArrowDown) {
+                    Some((0.0, step))
+                } else {
+                    None
+                };
+                if let Some((dx, dy)) = delta {
+                    if !self.ui_state.selected_ids.is_empty() {
+                        let _ = self.app.transform_selection(TransformReq {
+                            ids: self.ui_state.selected_ids.clone(),
+                            dx,
+                            dy,
+                            scale_x: None,
+                            scale_y: None,
+                            rotate_deg: None,
+                            pivot_x: None,
+                            pivot_y: None,
+                            skew_x_deg: None,
+                            skew_y_deg: None,
+                        });
+                    }
+                    return;
+                }
+
+                // Alignment keys (CorelDRAW-style)
+                if !self.ui_state.selected_ids.is_empty() && i.key_pressed(Key::P) {
                     let _ = self.app.align_selection(AlignReq {
                         ids: self.ui_state.selected_ids.clone(),
                         op: AlignOpDto::CenterOnBed,
                     });
+                    return;
                 }
-            } else if i.key_pressed(Key::F9) {
-                self.ui_state.camera.needs_initial_fit = true;
-            } else if i.key_pressed(Key::Escape) {
-                self.ui_state.active_tool = ToolKind::Select;
-                self.ui_state.modal = None;
+                if self.ui_state.selected_ids.len() >= 2 {
+                    for (k, op) in [
+                        (Key::L, AlignOpDto::Left),
+                        (Key::R, AlignOpDto::Right),
+                        (Key::T, AlignOpDto::Top),
+                        (Key::B, AlignOpDto::Bottom),
+                        (Key::C, AlignOpDto::CenterHorizontal),
+                        (Key::E, AlignOpDto::CenterVertical),
+                    ] {
+                        if i.key_pressed(k) {
+                            let _ = self.app.align_selection(AlignReq {
+                                ids: self.ui_state.selected_ids.clone(),
+                                op,
+                            });
+                            return;
+                        }
+                    }
+                }
+
+                // Single-letter tool shortcuts
+                if i.key_pressed(Key::U) {
+                    self.ui_state.snap.popup_open = !self.ui_state.snap.popup_open;
+                } else if i.key_pressed(Key::X) && !self.ui_state.selected_ids.is_empty() {
+                    self.app.toggle_construction(&self.ui_state.selected_ids);
+                } else if i.key_pressed(Key::S) {
+                    bars::run_cam_now(&mut self.app, &mut self.ui_state);
+                    self.ui_state.active_tool = ToolKind::Simulate;
+                    self.ui_state.camera.show_cam_overlay = true;
+                    self.ui_state.sim_playing = true;
+                } else {
+                    for (k, t) in [
+                        (Key::V, ToolKind::Select),
+                        (Key::N, ToolKind::NodeEdit),
+                        (Key::Z, ToolKind::Zoom),
+                        (Key::H, ToolKind::Pan),
+                        (Key::B, ToolKind::Bezier),
+                        (Key::F, ToolKind::Freehand),
+                        (Key::L, ToolKind::Line),
+                        (Key::R, ToolKind::Rect),
+                        (Key::O, ToolKind::Ellipse),
+                        (Key::E, ToolKind::Ellipse),
+                        (Key::Y, ToolKind::Polygon),
+                        (Key::A, ToolKind::Spiral),
+                        (Key::G, ToolKind::GraphPaper),
+                        (Key::T, ToolKind::Text),
+                        (Key::D, ToolKind::SmartDim),
+                        (Key::M, ToolKind::Measure),
+                    ] {
+                        if i.key_pressed(k) {
+                            self.ui_state.active_tool = t;
+                            self.ui_state.show_welcome = false;
+                            break;
+                        }
+                    }
+                }
             }
         });
     }
@@ -154,38 +336,68 @@ impl eframe::App for BeeWorksNativeApp {
                 bars::show_status_bar(ui, &self.app, &mut self.ui_state);
             });
 
-        if self.ui_state.show_welcome {
-            welcome::show_welcome(ui, &mut self.app, &mut self.ui_state);
-        } else {
-            egui::Panel::left("toolbar")
-                .exact_size(38.0)
-                .frame(
-                    egui::Frame::new()
-                        .fill(BG_GRAPHITE)
-                        .stroke(Stroke::new(1.0, BORDER_HAIR))
-                        .inner_margin(egui::Margin::symmetric(4, 6)),
-                )
-                .show(ui, |ui| {
-                    toolbar::show_toolbar(ui, &mut self.ui_state);
-                });
+        // Keep Toolbar, Palette, and RightDock always visible (matching Image 2 Desktop layout!)
+        egui::Panel::left("toolbar")
+            .exact_size(38.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_GRAPHITE)
+                    .stroke(Stroke::new(1.0, BORDER_HAIR))
+                    .inner_margin(egui::Margin::symmetric(4, 6)),
+            )
+            .show(ui, |ui| {
+                toolbar::show_toolbar(ui, &mut self.ui_state);
+            });
 
-            // Vertical palette on the far right edge, matching BeeWorks Desktop
-            egui::Panel::right("vertical_palette")
+        egui::Panel::right("vertical_palette")
+            .exact_size(26.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_GRAPHITE)
+                    .stroke(Stroke::new(1.0, BORDER_HAIR))
+                    .inner_margin(egui::Margin::symmetric(3, 4)),
+            )
+            .show(ui, |ui| {
+                palette::show_vertical_palette(ui, &mut self.app, &mut self.ui_state);
+            });
+
+        if self.ui_state.right_dock_collapsed {
+            egui::Panel::right("right_dock_collapsed")
                 .exact_size(26.0)
                 .frame(
                     egui::Frame::new()
                         .fill(BG_GRAPHITE)
                         .stroke(Stroke::new(1.0, BORDER_HAIR))
-                        .inner_margin(egui::Margin::symmetric(3, 4)),
+                        .inner_margin(egui::Margin::symmetric(2, 6)),
                 )
                 .show(ui, |ui| {
-                    palette::show_vertical_palette(ui, &mut self.app, &mut self.ui_state);
+                    ui.vertical_centered(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("◀").color(GOLD_PRIMARY).size(12.0))
+                                    .fill(BG_ELEVATED)
+                                    .small(),
+                            )
+                            .on_hover_text("Expandir painel Laser & Camadas (F9)")
+                            .clicked()
+                        {
+                            self.ui_state.right_dock_collapsed = false;
+                        }
+                        ui.add_space(6.0);
+                        for ch in "LASER".chars() {
+                            ui.label(
+                                RichText::new(ch.to_string())
+                                    .color(INK_SECONDARY)
+                                    .size(9.5),
+                            );
+                        }
+                    });
                 });
-
+        } else {
             egui::Panel::right("right_dock")
                 .default_size(self.ui_state.dock_width)
-                .min_size(296.0)
-                .max_size(440.0)
+                .min_size(304.0)
+                .max_size(450.0)
                 .resizable(true)
                 .frame(
                     egui::Frame::new()
@@ -201,24 +413,29 @@ impl eframe::App for BeeWorksNativeApp {
                         &mut self.worker,
                     );
                 });
-
-            egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(BG_OBSIDIAN).inner_margin(0))
-                .show(ui, |ui| {
-                    egui::Panel::top("doc_tabs")
-                        .frame(
-                            egui::Frame::new()
-                                .fill(BG_GRAPHITE)
-                                .stroke(Stroke::new(1.0, BORDER_HAIR))
-                                .inner_margin(egui::Margin::symmetric(6, 3)),
-                        )
-                        .show(ui, |ui| {
-                            bars::show_doc_tabs(ui, &mut self.app, &mut self.ui_state);
-                        });
-                    canvas::show_canvas(ui, &mut self.app, &mut self.ui_state);
-                });
         }
 
-        modals::show_modals(&ctx, &mut self.app, &mut self.ui_state);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG_OBSIDIAN).inner_margin(0))
+            .show(ui, |ui| {
+                egui::Panel::top("doc_tabs")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(BG_GRAPHITE)
+                            .stroke(Stroke::new(1.0, BORDER_HAIR))
+                            .inner_margin(egui::Margin::symmetric(6, 3)),
+                    )
+                    .show(ui, |ui| {
+                        bars::show_doc_tabs(ui, &mut self.app, &mut self.ui_state);
+                    });
+                if self.ui_state.show_welcome {
+                    welcome::show_welcome(ui, &mut self.app, &mut self.ui_state);
+                } else {
+                    canvas::show_canvas(ui, &mut self.app, &mut self.ui_state);
+                }
+            });
+
+        bars::show_snap_popover(&ctx, &mut self.ui_state);
+        modals::show_modals(&ctx, &mut self.app, &mut self.ui_state, &mut self.worker);
     }
 }

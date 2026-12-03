@@ -3,14 +3,14 @@ use crate::theme::{
     INK_MUTED, INK_PRIMARY, INK_SECONDARY, STATE_ALERT, STATE_PREVIEW, STATE_READY,
 };
 use crate::ui::icons::draw_origin_reticle;
-use crate::ui_state::{CanvasInteraction, DockTab, ToastLevel, ToolKind, UiState};
+use crate::ui_state::{CanvasInteraction, ToastLevel, ToolKind, UiState};
 use bw_app::{
-    Add3PointsReq, AddBezierPathReq, AddCommonShapeReq, AddEllipseReq, AddFreehandReq,
-    AddGridReq, AddImpactReq, AddLineReq, AddPolygonReq, AddRectReq, AddSpiralReq,
+    Add3PointsReq, AddBezierPathReq, AddCommonShapeReq, AddEllipseModeReq, AddEllipseReq,
+    AddFreehandReq, AddGridReq, AddImpactReq, AddLineReq, AddPolygonReq, AddRectReq, AddSpiralReq,
     AddStarPolygonReq, AddVectorTextReq, Anchor9Dto, AppState, CommitNodeEditReq, NodeEditOp,
     NodeTopologyOp, NodeTopologyReq, SetBoundsReq, TransformReq, UpsertCanvasDimReq,
 };
-use bw_cad::{BBox2, BezierNode, NodeType, Point2, SnapConfig, SnapKind, SubPath};
+use bw_cad::{BBox2, BezierNode, EllipseMode, NodeType, Point2, SnapConfig, SnapKind, SubPath};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
 pub fn show_canvas(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
@@ -20,6 +20,7 @@ pub fn show_canvas(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
         Pos2::new(available.min.x + ruler_size, available.min.y + ruler_size),
         available.max,
     );
+    ui_state.last_viewport = Some(viewport);
 
     let (bed_w, bed_h) = {
         let doc = &app.active_tab().doc;
@@ -27,6 +28,12 @@ pub fn show_canvas(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
     };
     if ui_state.camera.needs_initial_fit && viewport.width() > 40.0 && viewport.height() > 40.0 {
         ui_state.camera.fit_bed(bed_w, bed_h, viewport);
+    }
+    if ui_state.zoom_selection_pending {
+        ui_state.zoom_selection_pending = false;
+        if let Some(bb) = ui_state.selection_bbox(&app.active_tab().doc.entities) {
+            ui_state.camera.zoom_to_bbox(bb, viewport);
+        }
     }
 
     let response = ui.allocate_rect(viewport, egui::Sense::click_and_drag());
@@ -40,6 +47,9 @@ pub fn show_canvas(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
 
     if ui_state.camera.show_grid {
         draw_metric_grid(&painter, viewport, bed_rect, bed_w, bed_h, ui_state);
+    }
+    if ui_state.camera.show_guides {
+        draw_guides(&painter, viewport, ui_state);
     }
     painter.rect_stroke(
         bed_rect,
@@ -63,13 +73,14 @@ pub fn show_canvas(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
 
     if ui_state.sim_playing && app.active_tab().cam_plan.is_some() {
         let dt = ui.input(|i| i.stable_dt);
-        ui_state.sim_progress = (ui_state.sim_progress + dt * 0.14) % 1.0;
+        ui_state.sim_progress = (ui_state.sim_progress + dt * 0.14 * ui_state.sim_speed) % 1.0;
         ui.ctx().request_repaint();
     }
     draw_cam_overlay(&painter, viewport, app, ui_state);
 
     handle_canvas_input(ui, &response, viewport, app, ui_state);
     draw_interaction_overlay(&painter, viewport, ui_state);
+    draw_measure_overlay(&painter, viewport, ui_state);
     draw_snap_indicator(&painter, viewport, ui_state);
 
     if ui_state.camera.show_rulers {
@@ -390,12 +401,18 @@ fn draw_cam_overlay(painter: &egui::Painter, viewport: Rect, app: &AppState, ui_
         return;
     }
 
-    if ui_state.dock_tab == DockTab::Laser && (ui_state.sim_playing || ui_state.sim_progress > 0.0) {
+    if ui_state.camera.show_cam_overlay
+        || ui_state.active_tool == ToolKind::Simulate
+        || ui_state.sim_playing
+        || ui_state.sim_progress > 0.0
+    {
         for seg in segs {
             let p1 = ui_state.camera.world_to_screen(seg.start, viewport);
             let p2 = ui_state.camera.world_to_screen(seg.end, viewport);
             if matches!(seg.kind, bw_cam::MoveKind::Rapid) {
-                painter.line_segment([p1, p2], Stroke::new(0.8, STATE_ALERT.gamma_multiply(0.45)));
+                painter.line_segment([p1, p2], Stroke::new(0.9, STATE_ALERT.gamma_multiply(0.5)));
+            } else {
+                painter.line_segment([p1, p2], Stroke::new(1.1, STATE_PREVIEW.gamma_multiply(0.45)));
             }
         }
     }
@@ -416,23 +433,149 @@ fn draw_cam_overlay(painter: &egui::Painter, viewport: Rect, app: &AppState, ui_
     }
 }
 
+fn draw_guides(painter: &egui::Painter, viewport: Rect, ui_state: &UiState) {
+    let col = STATE_PREVIEW.gamma_multiply(0.65);
+    for g in &ui_state.camera.guides {
+        if g.axis == "h" {
+            let sy = ui_state.camera.world_to_screen(Point2::new(0.0, g.position_mm), viewport).y;
+            if sy >= viewport.min.y && sy <= viewport.max.y {
+                painter.add(egui::Shape::dashed_line(
+                    &[Pos2::new(viewport.min.x, sy), Pos2::new(viewport.max.x, sy)],
+                    Stroke::new(1.0, col),
+                    5.0,
+                    4.0,
+                ));
+            }
+        } else {
+            let sx = ui_state.camera.world_to_screen(Point2::new(g.position_mm, 0.0), viewport).x;
+            if sx >= viewport.min.x && sx <= viewport.max.x {
+                painter.add(egui::Shape::dashed_line(
+                    &[Pos2::new(sx, viewport.min.y), Pos2::new(sx, viewport.max.y)],
+                    Stroke::new(1.0, col),
+                    5.0,
+                    4.0,
+                ));
+            }
+        }
+    }
+}
+
+fn draw_measure_overlay(painter: &egui::Painter, viewport: Rect, ui_state: &UiState) {
+    if ui_state.active_tool != ToolKind::Measure {
+        return;
+    }
+    let (Some(p1), Some(p2)) = (ui_state.measure.p1, ui_state.measure.p2) else {
+        return;
+    };
+    let s1 = ui_state.camera.world_to_screen(p1, viewport);
+    let s2 = ui_state.camera.world_to_screen(p2, viewport);
+    let corner = Pos2::new(s2.x, s1.y);
+    painter.add(egui::Shape::dashed_line(
+        &[s1, corner, s2],
+        Stroke::new(1.0, STATE_READY.gamma_multiply(0.45)),
+        3.0,
+        3.0,
+    ));
+    painter.line_segment([s1, s2], Stroke::new(1.8, STATE_READY));
+    painter.circle_filled(s1, 3.5, GOLD_PRIMARY);
+    painter.circle_filled(s2, 3.5, STATE_READY);
+
+    let f = ui_state.unit_mode.factor();
+    let u = ui_state.unit_mode.label();
+    let dist = p1.distance_to(p2) * f;
+    let dx = (p2.x - p1.x).abs() * f;
+    let dy = (p2.y - p1.y).abs() * f;
+    let ang = (p2.y - p1.y).atan2(p2.x - p1.x).to_degrees();
+    let txt = format!("{dist:.2} {u}  (ΔX:{dx:.2} ΔY:{dy:.2} · {ang:.1}°)");
+    let mid = Pos2::new((s1.x + s2.x) * 0.5, (s1.y + s2.y) * 0.5 - 14.0);
+    let badge = Rect::from_center_size(mid, Vec2::new((txt.len() as f32) * 6.3 + 12.0, 20.0));
+    painter.rect_filled(badge, 3.0, BG_OBSIDIAN);
+    painter.rect_stroke(badge, 3.0, Stroke::new(1.0, STATE_READY), egui::StrokeKind::Inside);
+    painter.text(
+        mid,
+        egui::Align2::CENTER_CENTER,
+        txt,
+        egui::FontId::monospace(10.5),
+        STATE_READY,
+    );
+}
+
 fn apply_magnetic_snap(world: Point2, app: &AppState, ui_state: &mut UiState) -> Point2 {
-    if !ui_state.camera.snap_enabled {
+    ui_state.snap_guide_x = None;
+    ui_state.snap_guide_y = None;
+    if !ui_state.snap.enabled {
         ui_state.hovered_snap = None;
         return world;
     }
+    let radius = (8.0 / ui_state.camera.px_per_mm as f64).clamp(0.8, 8.0);
     let cfg = SnapConfig {
-        radius_mm: (8.0 / ui_state.camera.px_per_mm as f64).clamp(0.8, 8.0),
-        grid_step_mm: 10.0,
-        enable_nodes: true,
-        enable_midpoints: true,
-        enable_centers: true,
-        enable_grid: true,
-        enable_origin: true,
+        radius_mm: radius,
+        grid_step_mm: ui_state.camera.grid_step_mm.max(1.0),
+        enable_nodes: ui_state.snap.nodes,
+        enable_midpoints: ui_state.snap.midpoints,
+        enable_centers: ui_state.snap.centers,
+        enable_grid: ui_state.snap.grid,
+        enable_origin: ui_state.snap.origin,
     };
     let hit = bw_cad::find_snap(world, &app.active_tab().doc, &ui_state.selected_ids, &cfg);
     ui_state.hovered_snap = hit;
-    hit.map(|h| h.point).unwrap_or(world)
+    let mut out = hit.map(|h| h.point).unwrap_or(world);
+
+    // Additional Snap: Edge-to-Edge alignment (Linha <-> Linha) and User Guides
+    let mut best_x: Option<(f64, f64)> = None;
+    let mut best_y: Option<(f64, f64)> = None;
+    let consider_x = |cand: f64, cur: Point2, best: &mut Option<(f64, f64)>| {
+        let d = (cur.x - cand).abs();
+        if d <= radius && best.map(|(_, bd)| d < bd).unwrap_or(true) {
+            *best = Some((cand, d));
+        }
+    };
+    let consider_y = |cand: f64, cur: Point2, best: &mut Option<(f64, f64)>| {
+        let d = (cur.y - cand).abs();
+        if d <= radius && best.map(|(_, bd)| d < bd).unwrap_or(true) {
+            *best = Some((cand, d));
+        }
+    };
+
+    if ui_state.snap.edges {
+        for ent in &app.active_tab().doc.entities {
+            if !ent.visible || ui_state.selected_ids.contains(&ent.id) {
+                continue;
+            }
+            if let Some(bb) = ent.path.bbox(0.2) {
+                consider_x(bb.min_x, out, &mut best_x);
+                consider_x(bb.max_x, out, &mut best_x);
+                consider_x((bb.min_x + bb.max_x) * 0.5, out, &mut best_x);
+                consider_y(bb.min_y, out, &mut best_y);
+                consider_y(bb.max_y, out, &mut best_y);
+                consider_y((bb.min_y + bb.max_y) * 0.5, out, &mut best_y);
+            }
+        }
+    }
+    if ui_state.snap.guides {
+        for g in &ui_state.camera.guides {
+            if g.axis == "v" {
+                consider_x(g.position_mm, out, &mut best_x);
+            } else {
+                consider_y(g.position_mm, out, &mut best_y);
+            }
+        }
+    }
+
+    if let Some((x, _)) = best_x {
+        if hit.is_none() || ui_state.snap.edges || ui_state.snap.guides {
+            out.x = x;
+            ui_state.snap_guide_x = Some(x);
+        }
+    }
+    if let Some((y, _)) = best_y {
+        if hit.is_none() || ui_state.snap.edges || ui_state.snap.guides {
+            out.y = y;
+            ui_state.snap_guide_y = Some(y);
+        }
+    }
+
+    out
 }
 
 fn handle_canvas_input(
@@ -443,6 +586,8 @@ fn handle_canvas_input(
     ui_state: &mut UiState,
 ) {
     let shift_down = ui.input(|i| i.modifiers.shift);
+    let alt_down = ui.input(|i| i.modifiers.alt);
+    let space_down = ui.input(|i| i.key_down(egui::Key::Space));
     let middle_down = ui.input(|i| i.pointer.middle_down());
 
     if let Some(hover_pos) = response.hover_pos() {
@@ -451,10 +596,18 @@ fn handle_canvas_input(
             apply_magnetic_snap(raw_world, app, ui_state)
         } else {
             ui_state.hovered_snap = None;
+            ui_state.snap_guide_x = None;
+            ui_state.snap_guide_y = None;
             raw_world
         };
         ui_state.pointer_world_mm = Some(snapped);
 
+        if ui_state.active_tool == ToolKind::Measure
+            && ui_state.measure.p1.is_some()
+            && !ui_state.measure.locked
+        {
+            ui_state.measure.p2 = Some(snapped);
+        }
         if let CanvasInteraction::DrawingBezier { cur_world, .. } = &mut ui_state.interaction {
             *cur_world = snapped;
         }
@@ -483,8 +636,13 @@ fn handle_canvas_input(
             let raw_world = ui_state.camera.screen_to_world(pos, viewport);
             let world = apply_magnetic_snap(raw_world, app, ui_state);
 
-            if middle_down || ui_state.active_tool == ToolKind::ZoomPan {
+            if middle_down || space_down || alt_down || ui_state.active_tool == ToolKind::Pan {
                 ui_state.interaction = CanvasInteraction::Panning { last_pos: pos };
+            } else if ui_state.active_tool == ToolKind::Zoom {
+                ui_state.interaction = CanvasInteraction::ZoomBox {
+                    start_screen: pos,
+                    cur_screen: pos,
+                };
             } else if ui_state.active_tool == ToolKind::NodeEdit {
                 start_node_edit_drag(pos, world, viewport, app, ui_state);
             } else if ui_state.active_tool == ToolKind::Freehand {
@@ -534,7 +692,12 @@ fn handle_canvas_input(
                 }
             } else if !matches!(
                 ui_state.active_tool,
-                ToolKind::Bezier | ToolKind::Rect3Pt | ToolKind::Ellipse3Pt | ToolKind::Text
+                ToolKind::Bezier
+                    | ToolKind::Rect3Pt
+                    | ToolKind::Ellipse3Pt
+                    | ToolKind::Text
+                    | ToolKind::Measure
+                    | ToolKind::Simulate
             ) {
                 ui_state.interaction = CanvasInteraction::DrawingShape {
                     tool: ui_state.active_tool,
@@ -555,6 +718,12 @@ fn handle_canvas_input(
                     ui_state.camera.center_mm.x -= (delta.x / ui_state.camera.px_per_mm) as f64;
                     ui_state.camera.center_mm.y -= (delta.y / ui_state.camera.px_per_mm) as f64;
                     *last_pos = pos;
+                }
+                CanvasInteraction::ZoomBox { cur_screen, .. } => {
+                    *cur_screen = pos;
+                }
+                CanvasInteraction::DraggingGuide { axis, pos_mm } => {
+                    *pos_mm = if axis == "h" { raw_world.y } else { raw_world.x };
                 }
                 CanvasInteraction::DraggingSelection { last_world } => {
                     let dx = world.x - last_world.x;
@@ -641,6 +810,22 @@ fn handle_canvas_input(
     if response.drag_stopped() {
         let finished = std::mem::replace(&mut ui_state.interaction, CanvasInteraction::Idle);
         match finished {
+            CanvasInteraction::ZoomBox { start_screen, cur_screen } => {
+                let w1 = ui_state.camera.screen_to_world(start_screen, viewport);
+                let w2 = ui_state.camera.screen_to_world(cur_screen, viewport);
+                let bb = BBox2 {
+                    min_x: w1.x.min(w2.x),
+                    min_y: w1.y.min(w2.y),
+                    max_x: w1.x.max(w2.x),
+                    max_y: w1.y.max(w2.y),
+                };
+                if bb.width() > 2.0 && bb.height() > 2.0 {
+                    ui_state.camera.zoom_to_bbox(bb, viewport);
+                } else {
+                    let factor = if shift_down { 1.0 / 1.35 } else { 1.35 };
+                    ui_state.camera.zoom_at(cur_screen, viewport, factor);
+                }
+            }
             CanvasInteraction::MarqueeSelect { start_screen, cur_screen } => {
                 let w1 = ui_state.camera.screen_to_world(start_screen, viewport);
                 let w2 = ui_state.camera.screen_to_world(cur_screen, viewport);
@@ -697,12 +882,32 @@ fn handle_canvas_input(
         }
     }
 
+    if ui_state.active_tool == ToolKind::Zoom && response.secondary_clicked() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            ui_state.camera.zoom_at(pos, viewport, 1.0 / 1.35);
+        }
+    }
+
     if response.clicked() {
         if let Some(pos) = response.interact_pointer_pos() {
             let raw_world = ui_state.camera.screen_to_world(pos, viewport);
             let world = apply_magnetic_snap(raw_world, app, ui_state);
 
             match ui_state.active_tool {
+                ToolKind::Zoom => {
+                    let factor = if shift_down { 1.0 / 1.35 } else { 1.35 };
+                    ui_state.camera.zoom_at(pos, viewport, factor);
+                }
+                ToolKind::Measure => {
+                    if ui_state.measure.p1.is_none() || ui_state.measure.locked {
+                        ui_state.measure.p1 = Some(world);
+                        ui_state.measure.p2 = Some(world);
+                        ui_state.measure.locked = false;
+                    } else {
+                        ui_state.measure.p2 = Some(world);
+                        ui_state.measure.locked = true;
+                    }
+                }
                 ToolKind::Bezier => handle_bezier_click(world, app, ui_state),
                 ToolKind::Rect3Pt | ToolKind::Ellipse3Pt => {
                     handle_3pt_click(ui_state.active_tool, world, app, ui_state);
@@ -714,7 +919,7 @@ fn handle_canvas_input(
                         height_mm: ui_state.tool_cfg.text_height_mm,
                         x: world.x,
                         y: world.y,
-                        tracking_pct: 0.0,
+                        tracking_pct: ui_state.tool_cfg.text_tracking_pct,
                         pen_index: ui_state.active_pen_index,
                     });
                     match res {
@@ -1099,14 +1304,29 @@ fn commit_quick_shape(
             pen_index: pen,
             name: None,
         }),
-        ToolKind::Ellipse => app.add_ellipse(AddEllipseReq {
-            cx,
-            cy,
-            rx: (w * 0.5).max(0.5),
-            ry: (h * 0.5).max(0.5),
-            pen_index: pen,
-            name: None,
-        }),
+        ToolKind::Ellipse => {
+            if ui_state.tool_cfg.ellipse_mode == EllipseMode::Full {
+                app.add_ellipse(AddEllipseReq {
+                    cx,
+                    cy,
+                    rx: (w * 0.5).max(0.5),
+                    ry: (h * 0.5).max(0.5),
+                    pen_index: pen,
+                    name: None,
+                })
+            } else {
+                app.add_ellipse_mode(AddEllipseModeReq {
+                    cx,
+                    cy,
+                    rx: (w * 0.5).max(0.5),
+                    ry: (h * 0.5).max(0.5),
+                    start_deg: ui_state.tool_cfg.ellipse_start_deg,
+                    end_deg: ui_state.tool_cfg.ellipse_end_deg,
+                    mode: ui_state.tool_cfg.ellipse_mode,
+                    pen_index: pen,
+                })
+            }
+        }
         ToolKind::Line => app.add_line(AddLineReq {
             x1: start.x,
             y1: start.y,
@@ -1115,20 +1335,35 @@ fn commit_quick_shape(
             pen_index: pen,
             name: None,
         }),
-        ToolKind::Polygon => app.add_polygon(AddPolygonReq {
-            cx,
-            cy,
-            radius: r,
-            sides: ui_state.tool_cfg.polygon_sides as usize,
-            pen_index: pen,
-            name: None,
-        }),
+        ToolKind::Polygon => {
+            if ui_state.tool_cfg.poly_is_star {
+                app.add_star_polygon(AddStarPolygonReq {
+                    cx,
+                    cy,
+                    outer_r: r,
+                    inner_ratio: ui_state.tool_cfg.star_inner_ratio,
+                    sides: ui_state.tool_cfg.polygon_sides as usize,
+                    is_star: true,
+                    pen_index: pen,
+                    name: None,
+                })
+            } else {
+                app.add_polygon(AddPolygonReq {
+                    cx,
+                    cy,
+                    radius: r,
+                    sides: ui_state.tool_cfg.polygon_sides as usize,
+                    pen_index: pen,
+                    name: None,
+                })
+            }
+        }
         ToolKind::Star => app.add_star_polygon(AddStarPolygonReq {
             cx,
             cy,
             outer_r: r,
             inner_ratio: ui_state.tool_cfg.star_inner_ratio,
-            sides: ui_state.tool_cfg.star_points as usize,
+            sides: ui_state.tool_cfg.polygon_sides as usize,
             is_star: true,
             pen_index: pen,
             name: None,
@@ -1171,8 +1406,8 @@ fn commit_quick_shape(
             cx,
             cy,
             outer_r: r,
-            inner_r: (r * 0.28).max(1.0),
-            rays: ui_state.tool_cfg.impact_rays.max(6),
+            inner_r: (r * (ui_state.tool_cfg.impact_inner_pct / 100.0)).max(1.0),
+            rays: ui_state.tool_cfg.impact_rays.max(4),
             pen_index: pen,
         }),
         ToolKind::SmartDim => {
@@ -1216,6 +1451,26 @@ fn commit_quick_shape(
 
 fn draw_interaction_overlay(painter: &egui::Painter, viewport: Rect, ui_state: &UiState) {
     match &ui_state.interaction {
+        CanvasInteraction::DraggingGuide { axis, pos_mm } => {
+            if axis == "h" {
+                let sy = ui_state.camera.world_to_screen(Point2::new(0.0, *pos_mm), viewport).y;
+                painter.line_segment(
+                    [Pos2::new(viewport.min.x, sy), Pos2::new(viewport.max.x, sy)],
+                    Stroke::new(1.2, STATE_PREVIEW),
+                );
+            } else {
+                let sx = ui_state.camera.world_to_screen(Point2::new(*pos_mm, 0.0), viewport).x;
+                painter.line_segment(
+                    [Pos2::new(sx, viewport.min.y), Pos2::new(sx, viewport.max.y)],
+                    Stroke::new(1.2, STATE_PREVIEW),
+                );
+            }
+        }
+        CanvasInteraction::ZoomBox { start_screen, cur_screen } => {
+            let r = Rect::from_two_pos(*start_screen, *cur_screen);
+            painter.rect_filled(r, 0.0, GOLD_PRIMARY.gamma_multiply(0.10));
+            painter.rect_stroke(r, 0.0, Stroke::new(1.2, GOLD_PRIMARY), egui::StrokeKind::Outside);
+        }
         CanvasInteraction::MarqueeSelect { start_screen, cur_screen } => {
             let r = Rect::from_two_pos(*start_screen, *cur_screen);
             painter.rect_filled(r, 0.0, STATE_PREVIEW.gamma_multiply(0.12));
@@ -1280,6 +1535,24 @@ fn draw_interaction_overlay(painter: &egui::Painter, viewport: Rect, ui_state: &
 }
 
 fn draw_snap_indicator(painter: &egui::Painter, viewport: Rect, ui_state: &UiState) {
+    if let Some(gx) = ui_state.snap_guide_x {
+        let sx = ui_state.camera.world_to_screen(Point2::new(gx, 0.0), viewport).x;
+        painter.add(egui::Shape::dashed_line(
+            &[Pos2::new(sx, viewport.min.y), Pos2::new(sx, viewport.max.y)],
+            Stroke::new(1.0, STATE_READY.gamma_multiply(0.75)),
+            4.0,
+            4.0,
+        ));
+    }
+    if let Some(gy) = ui_state.snap_guide_y {
+        let sy = ui_state.camera.world_to_screen(Point2::new(0.0, gy), viewport).y;
+        painter.add(egui::Shape::dashed_line(
+            &[Pos2::new(viewport.min.x, sy), Pos2::new(viewport.max.x, sy)],
+            Stroke::new(1.0, STATE_READY.gamma_multiply(0.75)),
+            4.0,
+            4.0,
+        ));
+    }
     let Some(hit) = ui_state.hovered_snap else {
         return;
     };
@@ -1308,7 +1581,7 @@ fn draw_snap_indicator(painter: &egui::Painter, viewport: Rect, ui_state: &UiSta
     );
 }
 
-fn draw_rulers(ui: &egui::Ui, outer: Rect, viewport: Rect, ui_state: &UiState) {
+fn draw_rulers(ui: &mut egui::Ui, outer: Rect, viewport: Rect, ui_state: &mut UiState) {
     let painter = ui.painter_at(outer);
     let top_bar = Rect::from_min_max(
         Pos2::new(viewport.min.x, outer.min.y),
@@ -1319,6 +1592,53 @@ fn draw_rulers(ui: &egui::Ui, outer: Rect, viewport: Rect, ui_state: &UiState) {
         Pos2::new(viewport.min.x, outer.max.y),
     );
     let corner = Rect::from_min_max(outer.min, viewport.min);
+
+    let top_resp = ui.interact(top_bar, ui.scope_id().with("top_ruler_drag"), egui::Sense::drag());
+    let left_resp = ui.interact(left_bar, ui.scope_id().with("left_ruler_drag"), egui::Sense::drag());
+    if top_resp.drag_started() || top_resp.dragged() {
+        if let Some(p) = top_resp.interact_pointer_pos() {
+            let w = ui_state.camera.screen_to_world(p, viewport);
+            ui_state.interaction = CanvasInteraction::DraggingGuide {
+                axis: "h".to_string(),
+                pos_mm: w.y,
+            };
+        }
+    } else if top_resp.drag_stopped() {
+        if let CanvasInteraction::DraggingGuide { axis, pos_mm } =
+            std::mem::replace(&mut ui_state.interaction, CanvasInteraction::Idle)
+        {
+            if axis == "h" && pos_mm >= 0.0 {
+                ui_state.camera.guides.push(bw_app::GuideLineDto {
+                    id: format!("g_{}", ui_state.camera.guides.len() + 1),
+                    axis,
+                    position_mm: pos_mm,
+                });
+                ui_state.camera.show_guides = true;
+            }
+        }
+    }
+    if left_resp.drag_started() || left_resp.dragged() {
+        if let Some(p) = left_resp.interact_pointer_pos() {
+            let w = ui_state.camera.screen_to_world(p, viewport);
+            ui_state.interaction = CanvasInteraction::DraggingGuide {
+                axis: "v".to_string(),
+                pos_mm: w.x,
+            };
+        }
+    } else if left_resp.drag_stopped() {
+        if let CanvasInteraction::DraggingGuide { axis, pos_mm } =
+            std::mem::replace(&mut ui_state.interaction, CanvasInteraction::Idle)
+        {
+            if axis == "v" && pos_mm >= 0.0 {
+                ui_state.camera.guides.push(bw_app::GuideLineDto {
+                    id: format!("g_{}", ui_state.camera.guides.len() + 1),
+                    axis,
+                    position_mm: pos_mm,
+                });
+                ui_state.camera.show_guides = true;
+            }
+        }
+    }
 
     painter.rect_filled(top_bar, 0.0, BG_GRAPHITE);
     painter.rect_filled(left_bar, 0.0, BG_GRAPHITE);
