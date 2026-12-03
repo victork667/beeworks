@@ -306,29 +306,80 @@ pub fn show_modals(
                 });
         }
 
-        ActiveModal::QuickNudge { mut text_buf } => {
-            egui::Window::new("Deslocamento Rápido (Nudge)")
+        ActiveModal::QuickNudge {
+            mut step_buf,
+            mut dx_buf,
+            mut dy_buf,
+            mut focused_once,
+        } => {
+            egui::Window::new("Deslocamento Rápido (Enter)")
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -40.0])
                 .show(ctx, |ui| {
                     let u = ui_state.unit_mode.label();
+                    let factor = ui_state.unit_mode.factor();
+                    let mut enter_commit = false;
+
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Passo:").color(INK_MUTED));
-                        let te = ui.add(
-                            egui::TextEdit::singleline(&mut text_buf)
-                                .desired_width(90.0)
+                        ui.label(RichText::new("ΔX:").color(INK_MUTED));
+                        let te_dx = ui.add(
+                            egui::TextEdit::singleline(&mut dx_buf)
+                                .desired_width(64.0)
                                 .font(egui::FontId::monospace(12.0)),
                         );
-                        te.request_focus();
+                        if !focused_once {
+                            te_dx.request_focus();
+                            focused_once = true;
+                        }
+                        ui.label(RichText::new("ΔY:").color(INK_MUTED));
+                        let te_dy = ui.add(
+                            egui::TextEdit::singleline(&mut dy_buf)
+                                .desired_width(64.0)
+                                .font(egui::FontId::monospace(12.0)),
+                        );
                         ui.label(RichText::new(u).color(GOLD_HOVER));
-                        ui.label(RichText::new("←↑↓→ mover · Enter OK").color(INK_MUTED).size(10.5));
+                        if ui.input(|i| i.key_pressed(Key::Enter))
+                            && (te_dx.has_focus()
+                                || te_dy.has_focus()
+                                || te_dx.lost_focus()
+                                || te_dy.lost_focus())
+                        {
+                            enter_commit = true;
+                        }
                     });
 
-                    let parsed_mm = parse_distance_to_mm(&text_buf, ui_state.unit_mode);
-                    let active_mm = parsed_mm.unwrap_or(ui_state.tool_cfg.nudge_mm);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Passo (setas):").color(INK_MUTED));
+                        let te_step = ui.add(
+                            egui::TextEdit::singleline(&mut step_buf)
+                                .desired_width(64.0)
+                                .font(egui::FontId::monospace(11.5)),
+                        );
+                        ui.label(RichText::new(u).color(INK_MUTED));
+                        if ui.input(|i| i.key_pressed(Key::Enter))
+                            && (te_step.has_focus() || te_step.lost_focus())
+                        {
+                            enter_commit = true;
+                        }
+                    });
 
-                    let move_dir = ctx.input(|i| {
+                    let parsed_step = parse_distance_to_mm(&step_buf, ui_state.unit_mode);
+                    let active_step = parsed_step.unwrap_or(ui_state.tool_cfg.nudge_mm).max(0.01);
+                    let dx_mm = dx_buf
+                        .replace(',', ".")
+                        .trim()
+                        .parse::<f64>()
+                        .map(|v| v / factor)
+                        .unwrap_or(0.0);
+                    let dy_mm = dy_buf
+                        .replace(',', ".")
+                        .trim()
+                        .parse::<f64>()
+                        .map(|v| v / factor)
+                        .unwrap_or(0.0);
+
+                    let mut arrow_dir = ctx.input(|i| {
                         if i.key_pressed(Key::ArrowLeft) {
                             Some((-1.0, 0.0))
                         } else if i.key_pressed(Key::ArrowRight) {
@@ -341,13 +392,38 @@ pub fn show_modals(
                             None
                         }
                     });
-                    if let Some((sx, sy)) = move_dir {
-                        ui_state.tool_cfg.nudge_mm = active_mm;
+
+                    ui.horizontal(|ui| {
+                        if ui.small_button("←").clicked() {
+                            arrow_dir = Some((-1.0, 0.0));
+                        }
+                        if ui.small_button("↑").clicked() {
+                            arrow_dir = Some((0.0, -1.0));
+                        }
+                        if ui.small_button("↓").clicked() {
+                            arrow_dir = Some((0.0, 1.0));
+                        }
+                        if ui.small_button("→").clicked() {
+                            arrow_dir = Some((1.0, 0.0));
+                        }
+                        if ui
+                            .add(egui::Button::new(RichText::new("Deslocar (Enter)").color(BG_OBSIDIAN).strong()).fill(GOLD_PRIMARY))
+                            .clicked()
+                        {
+                            enter_commit = true;
+                        }
+                        if ui.small_button("Esc").clicked() {
+                            close_modal = true;
+                        }
+                    });
+
+                    if let Some((sx, sy)) = arrow_dir {
+                        ui_state.tool_cfg.nudge_mm = active_step;
                         if !ui_state.selected_ids.is_empty() {
                             let _ = app.transform_selection(TransformReq {
                                 ids: ui_state.selected_ids.clone(),
-                                dx: sx * active_mm,
-                                dy: sy * active_mm,
+                                dx: sx * active_step,
+                                dy: sy * active_step,
                                 scale_x: None,
                                 scale_y: None,
                                 rotate_deg: None,
@@ -356,11 +432,27 @@ pub fn show_modals(
                                 skew_x_deg: None,
                                 skew_y_deg: None,
                             });
+                            ui_state.prop_buf.synced_hash = u64::MAX;
                         }
                         close_modal = true;
-                    } else if ctx.input(|i| i.key_pressed(Key::Enter)) {
-                        if let Some(v) = parsed_mm {
-                            ui_state.tool_cfg.nudge_mm = v;
+                    } else if enter_commit || ctx.input(|i| i.key_pressed(Key::Enter)) {
+                        ui_state.tool_cfg.nudge_mm = active_step;
+                        if !ui_state.selected_ids.is_empty()
+                            && (dx_mm.abs() > 1e-6 || dy_mm.abs() > 1e-6)
+                        {
+                            let _ = app.transform_selection(TransformReq {
+                                ids: ui_state.selected_ids.clone(),
+                                dx: dx_mm,
+                                dy: dy_mm,
+                                scale_x: None,
+                                scale_y: None,
+                                rotate_deg: None,
+                                pivot_x: None,
+                                pivot_y: None,
+                                skew_x_deg: None,
+                                skew_y_deg: None,
+                            });
+                            ui_state.prop_buf.synced_hash = u64::MAX;
                         }
                         close_modal = true;
                     } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -368,7 +460,12 @@ pub fn show_modals(
                     }
 
                     if !close_modal {
-                        ui_state.modal = Some(ActiveModal::QuickNudge { text_buf });
+                        ui_state.modal = Some(ActiveModal::QuickNudge {
+                            step_buf,
+                            dx_buf,
+                            dy_buf,
+                            focused_once,
+                        });
                     }
                 });
         }

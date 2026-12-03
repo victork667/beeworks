@@ -875,7 +875,8 @@ fn show_objects_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
                                     egui::TextEdit::singleline(&mut ui_state.rename_buf)
                                         .desired_width(110.0),
                                 );
-                                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                if (resp.has_focus() || resp.lost_focus())
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
                                 {
                                     let _ = app.rename_entity(RenameEntityReq {
                                         id: ent.id,

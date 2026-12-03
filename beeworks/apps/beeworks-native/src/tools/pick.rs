@@ -8,7 +8,7 @@
 use super::{
     apply_magnetic_snap, compute_preview_transform, compute_resize_params, draw_live_hud,
     expand_group_selection, hit_test_edge_entities_stack, hit_test_entities_stack,
-    hit_test_entity, marquee_matches_bbox, ToolInputCtx, START_DRAG_DISTANCE_PX,
+    hit_test_entity, marquee_matches_entity, ToolInputCtx, START_DRAG_DISTANCE_PX,
 };
 use crate::theme::{BG_OBSIDIAN, GOLD_HOVER, GOLD_PRIMARY, STATE_PREVIEW, STATE_READY};
 use crate::ui::icons::draw_origin_reticle;
@@ -46,7 +46,7 @@ pub fn cursor_for_handle(anchor: Anchor9Dto) -> CursorIcon {
     }
 }
 
-const CENTER_HANDLE_RADIUS_PX: f32 = 10.0;
+const CENTER_HANDLE_RADIUS_PX: f32 = 13.0;
 
 pub fn hover_cursor(
     pos: Pos2,
@@ -65,13 +65,13 @@ pub fn hover_cursor(
         if ui_state.transform_mode == SelectionTransformMode::RotateSkew {
             let pivot_mm = ui_state.rotate_pivot_mm.unwrap_or_else(|| bb.center());
             let pivot_s = ui_state.camera.world_to_screen(pivot_mm, viewport);
-            if pivot_s.distance(pos) <= 9.0 {
+            if pivot_s.distance(pos) <= 12.0 {
                 return CursorIcon::Move;
             }
         }
         if let Some((anchor, _)) = handle_positions(r)
             .into_iter()
-            .find(|(_, hp)| hp.distance(pos) <= 8.0)
+            .find(|(_, hp)| hp.distance(pos) <= 11.0)
         {
             return match ui_state.transform_mode {
                 SelectionTransformMode::Scale => cursor_for_handle(anchor),
@@ -127,7 +127,7 @@ pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
         if ctx.ui_state.transform_mode == SelectionTransformMode::RotateSkew {
             let pivot_mm = ctx.ui_state.rotate_pivot_mm.unwrap_or_else(|| bb.center());
             let pivot_s = ctx.ui_state.camera.world_to_screen(pivot_mm, ctx.viewport);
-            if pivot_s.distance(pos) <= 9.0 {
+            if pivot_s.distance(pos) <= 12.0 {
                 ctx.ui_state.interaction = CanvasInteraction::DraggingPivot { pivot_mm };
                 return;
             }
@@ -135,7 +135,7 @@ pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
 
         if let Some((anchor, _)) = handle_positions(r)
             .into_iter()
-            .find(|(_, hp)| hp.distance(pos) <= 8.0)
+            .find(|(_, hp)| hp.distance(pos) <= 11.0)
         {
             match ctx.ui_state.transform_mode {
                 SelectionTransformMode::Scale => {
@@ -510,7 +510,7 @@ pub fn finish_interaction(
                     continue;
                 }
                 if let Some(eb) = ent.path.bbox(0.1) {
-                    if marquee_matches_bbox(eb, sel_bb, is_crossing) {
+                    if marquee_matches_entity(ent, eb, sel_bb, is_crossing) {
                         hit_ids.extend(expand_group_selection(&ctx.app.active_tab().doc, ent.id, false));
                     }
                 }

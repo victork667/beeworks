@@ -142,9 +142,39 @@ pub fn open_array_modal(ui_state: &mut UiState, tab: ArrayTab) {
 
 pub fn open_quick_nudge_modal(ui_state: &mut UiState) {
     let f = ui_state.unit_mode.factor();
+    let step = ui_state.tool_cfg.nudge_mm * f;
     ui_state.modal = Some(ActiveModal::QuickNudge {
-        text_buf: format!("{:.2}", ui_state.tool_cfg.nudge_mm * f),
+        step_buf: format!("{step:.2}"),
+        dx_buf: format!("{step:.2}"),
+        dy_buf: "0.00".to_string(),
+        focused_once: false,
     });
+}
+
+fn text_field_committed(
+    ui: &egui::Ui,
+    resps: &[&egui::Response],
+    dirty_flag: &mut bool,
+) -> bool {
+    if resps.iter().any(|r| r.changed()) {
+        *dirty_flag = true;
+    }
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let enter_hit = enter && resps.iter().any(|r| r.has_focus() || r.lost_focus());
+    let blur_dirty = *dirty_flag && resps.iter().any(|r| r.lost_focus());
+    if enter_hit {
+        for r in resps {
+            if r.has_focus() {
+                r.surrender_focus();
+            }
+        }
+    }
+    if enter_hit || blur_dirty {
+        *dirty_flag = false;
+        true
+    } else {
+        false
+    }
 }
 
 pub fn show_menu_bar(
@@ -1206,7 +1236,7 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                     .font(egui::FontId::monospace(11.0)),
             );
             ui.label(RichText::new(unit_lbl).color(INK_MUTED).size(11.0));
-            if (rw.lost_focus() || rh.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if text_field_committed(ui, &[&rw, &rh], &mut ui_state.prop_buf.dirty_bed) {
                 if let (Ok(bw), Ok(bh)) = (
                     ui_state.bed_w_buf.replace(',', ".").parse::<f64>(),
                     ui_state.bed_h_buf.replace(',', ".").parse::<f64>(),
@@ -1290,9 +1320,11 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
         ui.label(RichText::new("A").color(INK_MUTED).size(11.0));
         let rh = ui.add(egui::TextEdit::singleline(&mut ui_state.prop_buf.h_str).desired_width(48.0).font(egui::FontId::monospace(11.0)));
 
-        let committed = [rx, ry, rw, rh]
-            .iter()
-            .any(|r| r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+        let committed = text_field_committed(
+            ui,
+            &[&rx, &ry, &rw, &rh],
+            &mut ui_state.prop_buf.dirty_bounds,
+        );
         if committed {
             let x = ui_state.prop_buf.x_str.replace(',', ".").parse::<f64>().ok().map(|v| v / factor);
             let y = ui_state.prop_buf.y_str.replace(',', ".").parse::<f64>().ok().map(|v| v / factor);
@@ -1316,7 +1348,7 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
         ui.separator();
         ui.label(RichText::new("Âng").color(INK_MUTED).size(11.0));
         let ra = ui.add(egui::TextEdit::singleline(&mut ui_state.prop_buf.angle_str).desired_width(36.0).font(egui::FontId::monospace(11.0)));
-        if (ra.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.small_button("°").on_hover_text("Girar").clicked() {
+        if text_field_committed(ui, &[&ra], &mut ui_state.prop_buf.dirty_angle) || ui.small_button("°").on_hover_text("Girar").clicked() {
             if let Ok(deg) = ui_state.prop_buf.angle_str.replace(',', ".").parse::<f64>() {
                 if deg.abs() > 1e-4 {
                     let _ = app.transform_selection(bw_app::TransformReq {

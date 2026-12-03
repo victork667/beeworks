@@ -1,14 +1,18 @@
 //! Ferramentas de criação rápida (Formas, Bézier, Mão Livre, Texto e Cotas).
 
-use super::{apply_magnetic_snap, draw_live_hud, ToolInputCtx};
+use super::{apply_magnetic_snap, draw_flat_polylines, draw_live_hud, ToolInputCtx};
 use crate::theme::{GOLD_PRIMARY, STATE_PREVIEW, STATE_READY};
-use crate::ui_state::{CanvasInteraction, ToastLevel, ToolKind, UiState};
+use crate::ui_state::{CanvasInteraction, ToastLevel, ToolCreationSettings, ToolKind, UiState};
 use bw_app::{
     Add3PointsReq, AddBezierPathReq, AddCommonShapeReq, AddEllipseModeReq, AddEllipseReq,
     AddFreehandReq, AddGridReq, AddImpactReq, AddLineReq, AddPolygonReq, AddRectReq, AddSpiralReq,
     AddStarPolygonReq, AddVectorTextReq, AppState,
 };
-use bw_cad::{BezierNode, EllipseMode, Point2, SubPath};
+use bw_cad::{
+    create_common_shape, create_ellipse_3_points, create_ellipse_mode,
+    create_grid_lines_no_duplicates, create_impact_lines, create_rect_3_points, create_spiral,
+    create_star_or_polygon, BezierNode, EllipseMode, Path2D, Point2, SubPath,
+};
 use eframe::egui::{self, Pos2, Rect, Stroke};
 
 pub fn apply_creation_modifiers(
@@ -386,6 +390,82 @@ fn commit_quick_shape(
     }
 }
 
+fn build_preview_path(
+    tool: ToolKind,
+    m1: Point2,
+    m2: Point2,
+    cfg: &ToolCreationSettings,
+) -> Option<Path2D> {
+    let min_x = m1.x.min(m2.x);
+    let min_y = m1.y.min(m2.y);
+    let w = (m2.x - m1.x).abs();
+    let h = (m2.y - m1.y).abs();
+    if w < 0.5 && h < 0.5 {
+        return None;
+    }
+    let cx = min_x + w * 0.5;
+    let cy = min_y + h * 0.5;
+    let r = (w.max(h) * 0.5).max(1.5);
+
+    match tool {
+        ToolKind::Ellipse => {
+            let rx = (w * 0.5).max(0.5);
+            let ry = (h * 0.5).max(0.5);
+            if cfg.ellipse_mode == EllipseMode::Full {
+                Path2D::ellipse(cx, cy, rx, ry).ok()
+            } else {
+                create_ellipse_mode(
+                    cx,
+                    cy,
+                    rx,
+                    ry,
+                    cfg.ellipse_start_deg,
+                    cfg.ellipse_end_deg,
+                    cfg.ellipse_mode,
+                )
+                .ok()
+            }
+        }
+        ToolKind::Polygon => create_star_or_polygon(
+            cx,
+            cy,
+            r,
+            cfg.star_inner_ratio,
+            (cfg.polygon_sides as usize).max(3),
+            cfg.poly_is_star,
+        )
+        .ok(),
+        ToolKind::Star => create_star_or_polygon(
+            cx,
+            cy,
+            r,
+            cfg.star_inner_ratio,
+            (cfg.polygon_sides as usize).max(3),
+            true,
+        )
+        .ok(),
+        ToolKind::Spiral => create_spiral(cx, cy, r, cfg.spiral_turns.max(1), cfg.spiral_log).ok(),
+        ToolKind::CommonShape => {
+            create_common_shape(min_x, min_y, w.max(1.0), h.max(1.0), cfg.common_shape).ok()
+        }
+        ToolKind::GraphPaper | ToolKind::TableGrid => create_grid_lines_no_duplicates(
+            min_x,
+            min_y,
+            w.max(2.0),
+            h.max(2.0),
+            cfg.grid_cols.max(1),
+            cfg.grid_rows.max(1),
+        )
+        .ok(),
+        ToolKind::Impact => {
+            let outer_r = r.max(2.0);
+            let inner_r = (outer_r * (cfg.impact_inner_pct / 100.0)).max(0.8);
+            create_impact_lines(cx, cy, outer_r, inner_r, cfg.impact_rays.max(4)).ok()
+        }
+        _ => None,
+    }
+}
+
 pub fn draw_interaction_overlay(
     ui: &egui::Ui,
     painter: &egui::Painter,
@@ -416,10 +496,13 @@ pub fn draw_interaction_overlay(
                     let ang = (m2.y - m1.y).atan2(m2.x - m1.x).to_degrees();
                     draw_live_hud(ui, painter, &format!("{dist:.1} {u} · {ang:.1}°"));
                 }
-                ToolKind::Ellipse => {
-                    let rx = r.width() * 0.5;
-                    let ry = r.height() * 0.5;
-                    painter.circle_stroke(r.center(), rx.max(ry), Stroke::new(1.2, STATE_READY));
+                ToolKind::Rect => {
+                    painter.rect_stroke(
+                        r,
+                        0.0,
+                        Stroke::new(1.5, GOLD_PRIMARY),
+                        egui::StrokeKind::Outside,
+                    );
                     draw_live_hud(
                         ui,
                         painter,
@@ -431,12 +514,31 @@ pub fn draw_interaction_overlay(
                     );
                 }
                 _ => {
-                    painter.rect_stroke(
-                        r,
-                        0.0,
-                        Stroke::new(1.4, GOLD_PRIMARY),
-                        egui::StrokeKind::Outside,
-                    );
+                    if let Some(preview_path) = build_preview_path(*tool, m1, m2, &ui_state.tool_cfg)
+                    {
+                        painter.rect_stroke(
+                            r,
+                            0.0,
+                            Stroke::new(0.8, STATE_PREVIEW.gamma_multiply(0.35)),
+                            egui::StrokeKind::Outside,
+                        );
+                        let flat = preview_path.flatten(0.35);
+                        draw_flat_polylines(
+                            painter,
+                            viewport,
+                            &ui_state.camera,
+                            &flat,
+                            None,
+                            Stroke::new(1.6, GOLD_PRIMARY),
+                        );
+                    } else {
+                        painter.rect_stroke(
+                            r,
+                            0.0,
+                            Stroke::new(1.4, GOLD_PRIMARY),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
                     draw_live_hud(
                         ui,
                         painter,
@@ -473,13 +575,30 @@ pub fn draw_interaction_overlay(
             }
         }
         CanvasInteraction::Picking3Points { pts, cur_world } => {
+            if pts.len() == 2 {
+                let path = match ui_state.active_tool {
+                    ToolKind::Ellipse3Pt => create_ellipse_3_points(pts[0], pts[1], *cur_world).ok(),
+                    _ => create_rect_3_points(pts[0], pts[1], *cur_world).ok(),
+                };
+                if let Some(p) = path {
+                    let flat = p.flatten(0.35);
+                    draw_flat_polylines(
+                        painter,
+                        viewport,
+                        &ui_state.camera,
+                        &flat,
+                        None,
+                        Stroke::new(1.6, GOLD_PRIMARY),
+                    );
+                }
+            }
             let mut spts: Vec<Pos2> = pts
                 .iter()
                 .map(|p| ui_state.camera.world_to_screen(*p, viewport))
                 .collect();
             spts.push(ui_state.camera.world_to_screen(*cur_world, viewport));
             if spts.len() >= 2 {
-                painter.add(egui::Shape::line(spts.clone(), Stroke::new(1.3, STATE_PREVIEW)));
+                painter.add(egui::Shape::line(spts.clone(), Stroke::new(1.1, STATE_PREVIEW)));
             }
             for pt in spts {
                 painter.circle_filled(pt, 3.5, GOLD_PRIMARY);

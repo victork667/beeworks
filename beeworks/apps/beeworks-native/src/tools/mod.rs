@@ -72,7 +72,7 @@ pub fn hit_test_edge_entities_stack(
     world: Point2,
     px_per_mm: f32,
 ) -> Vec<u64> {
-    let tol = (6.5 / px_per_mm).max(0.8) as f64;
+    let tol = (11.5 / px_per_mm).max(1.2) as f64;
     let mut edge_hits: Vec<(u64, f64)> = Vec::new();
 
     for ent in entities.iter().rev() {
@@ -101,7 +101,7 @@ pub fn hit_test_edge_entities_stack(
 /// Retorna a pilha ordenada (topo primeiro) de entidades atingidas sob `world` para `Alt+Clique`
 /// (*dig-through*), priorizando contornos exatos sobre o interior fechado de formas maiores.
 pub fn hit_test_entities_stack(entities: &[Entity], world: Point2, px_per_mm: f32) -> Vec<u64> {
-    let tol = (6.5 / px_per_mm).max(0.8) as f64;
+    let tol = (11.5 / px_per_mm).max(1.2) as f64;
     let mut edge_hits: Vec<(u64, f64)> = Vec::new();
     let mut inside_hits: Vec<(u64, f64)> = Vec::new();
 
@@ -147,7 +147,85 @@ pub fn hit_test_entity(entities: &[Entity], world: Point2, px_per_mm: f32) -> Op
         .next()
 }
 
-/// Regra direcional de Marquee: Esq→Dir exige contenção 100%; Dir→Esq (ou `crossing`) inclui qualquer toque.
+/// Testa interseção exata entre segmento `[a, b]` e o retângulo `bb` (algoritmo Liang-Barsky).
+fn segment_intersects_bbox(a: Point2, b: Point2, bb: BBox2) -> bool {
+    if bb.contains_point(a) || bb.contains_point(b) {
+        return true;
+    }
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let mut t0 = 0.0_f64;
+    let mut t1 = 1.0_f64;
+    for (p, q) in [
+        (-dx, a.x - bb.min_x),
+        (dx, bb.max_x - a.x),
+        (-dy, a.y - bb.min_y),
+        (dy, bb.max_y - a.y),
+    ] {
+        if p.abs() <= 1e-12 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return false;
+                }
+                if r > t0 {
+                    t0 = r;
+                }
+            } else {
+                if r < t0 {
+                    return false;
+                }
+                if r < t1 {
+                    t1 = r;
+                }
+            }
+        }
+    }
+    t0 <= t1
+}
+
+/// Regra direcional de Marquee em modo aramado:
+/// - Esq→Dir (`crossing == false`): exige contenção 100% dentro de `sel_bb`.
+/// - Dir→Esq (`crossing == true`): exige que o contorno realmente toque/entre em `sel_bb`,
+///   evitando selecionar um objeto grande externo quando o arrasto ocorre só no seu vão livre interno.
+pub fn marquee_matches_entity(ent: &Entity, eb: BBox2, sel_bb: BBox2, crossing: bool) -> bool {
+    let fully_inside = sel_bb.contains_point(Point2::new(eb.min_x, eb.min_y))
+        && sel_bb.contains_point(Point2::new(eb.max_x, eb.max_y));
+    if !crossing {
+        return fully_inside;
+    }
+    if fully_inside {
+        return true;
+    }
+    if !eb.intersects(sel_bb) {
+        return false;
+    }
+    for (points, closed) in ent.path.flatten(0.25) {
+        let n = points.len();
+        if n == 0 {
+            continue;
+        }
+        if points.iter().any(|&p| sel_bb.contains_point(p)) {
+            return true;
+        }
+        let segs = if closed { n } else { n.saturating_sub(1) };
+        for i in 0..segs {
+            let p1 = points[i];
+            let p2 = points[(i + 1) % n];
+            if segment_intersects_bbox(p1, p2, sel_bb) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Regra direcional pura por BBox (mantida para testes de caixa simples).
+#[cfg(test)]
 pub fn marquee_matches_bbox(eb: BBox2, sel_bb: BBox2, crossing: bool) -> bool {
     if crossing {
         eb.intersects(sel_bb)
@@ -786,11 +864,11 @@ mod tests {
         let stack = hit_test_entities_stack(&doc.entities, Point2::new(40.0, 40.0), 1.0);
         assert_eq!(stack, vec![inner, outer]);
 
-        // Wireframe normal hit-test inside empty interior of `outer` must NOT hijack `outer`
-        assert_eq!(hit_test_entity(&doc.entities, Point2::new(10.0, 10.0), 1.0), None);
-        // Clicking the border of `inner` selects `inner` directly
+        // Wireframe normal hit-test inside empty interior of `outer` (>11.5 px from all edges) must NOT hijack `outer`
+        assert_eq!(hit_test_entity(&doc.entities, Point2::new(80.0, 80.0), 1.0), None);
+        // Clicking near (~8 px from) the border of `inner` selects `inner` with comfortable tolerance
         assert_eq!(
-            hit_test_entity(&doc.entities, Point2::new(20.0, 35.0), 1.0),
+            hit_test_entity(&doc.entities, Point2::new(12.0, 35.0), 1.0),
             Some(inner)
         );
     }
@@ -821,5 +899,43 @@ mod tests {
         // Crossing (Dir -> Esq, crossing = true): touching shapes also match
         assert!(marquee_matches_bbox(inside, sel, true));
         assert!(marquee_matches_bbox(touching, sel, true));
+    }
+
+    #[test]
+    fn crossing_marquee_inside_hollow_outer_rect_does_not_select_outer() {
+        let mut doc = Document::new("Hollow", 1000.0, 600.0);
+        let outer_id = doc.add_entity(
+            0,
+            Path2D::rectangle(0.0, 0.0, 200.0, 150.0, 0.0).expect("outer"),
+            None,
+        );
+        let inner_id = doc.add_entity(
+            0,
+            Path2D::rectangle(70.0, 50.0, 40.0, 40.0, 0.0).expect("inner"),
+            None,
+        );
+        let outer = doc.entity(outer_id).expect("outer");
+        let inner = doc.entity(inner_id).expect("inner");
+        let outer_bb = outer.path.bbox(0.1).expect("outer bb");
+        let inner_bb = inner.path.bbox(0.1).expect("inner bb");
+
+        // Caixa R->L inteiramente dentro do vão livre de `outer`, tocando `inner`
+        let sel_inside_hollow = BBox2 {
+            min_x: 60.0,
+            min_y: 40.0,
+            max_x: 120.0,
+            max_y: 100.0,
+        };
+        assert!(!marquee_matches_entity(outer, outer_bb, sel_inside_hollow, true));
+        assert!(marquee_matches_entity(inner, inner_bb, sel_inside_hollow, true));
+
+        // Caixa R->L cruzando a borda esquerda de `outer`
+        let sel_touching_outer = BBox2 {
+            min_x: -10.0,
+            min_y: 40.0,
+            max_x: 20.0,
+            max_y: 80.0,
+        };
+        assert!(marquee_matches_entity(outer, outer_bb, sel_touching_outer, true));
     }
 }

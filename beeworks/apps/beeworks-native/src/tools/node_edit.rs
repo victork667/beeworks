@@ -41,7 +41,7 @@ pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, world: Point2) {
                     .camera
                     .world_to_screen(hp, ctx.viewport)
                     .distance(pos)
-                    <= 8.0
+                    <= 11.5
                 {
                     ctx.ui_state.interaction = CanvasInteraction::DraggingCornerHandle {
                         entity_id: ent_id,
@@ -63,7 +63,7 @@ pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, world: Point2) {
                     .camera
                     .world_to_screen(h_out, ctx.viewport)
                     .distance(pos)
-                    <= 7.0
+                    <= 11.0
                 {
                     ctx.ui_state.selected_node = Some((ent_id, sp_idx, n_idx));
                     ctx.ui_state.interaction = CanvasInteraction::DraggingBezierHandle {
@@ -82,7 +82,7 @@ pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, world: Point2) {
                     .camera
                     .world_to_screen(h_in, ctx.viewport)
                     .distance(pos)
-                    <= 7.0
+                    <= 11.0
                 {
                     ctx.ui_state.selected_node = Some((ent_id, sp_idx, n_idx));
                     ctx.ui_state.interaction = CanvasInteraction::DraggingBezierHandle {
@@ -100,7 +100,7 @@ pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, world: Point2) {
                 .camera
                 .world_to_screen(node.pos, ctx.viewport)
                 .distance(pos)
-                <= 8.0
+                <= 12.0
             {
                 let key = (ent_id, sp_idx, n_idx);
                 if !ctx.ui_state.selected_nodes.contains(&key) {
@@ -314,7 +314,7 @@ pub fn clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
                 .camera
                 .world_to_screen(node.pos, ctx.viewport)
                 .distance(pos)
-                <= 8.0
+                <= 12.0
             {
                 let key = (ent_id, sp_idx, n_idx);
                 if ctx.shift_down {
@@ -332,7 +332,7 @@ pub fn clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
             }
         }
     }
-    let tol_mm = (7.0 / ctx.ui_state.camera.px_per_mm).max(0.8) as f64;
+    let tol_mm = (11.5 / ctx.ui_state.camera.px_per_mm).max(1.2) as f64;
     if let Some((sp_idx, seg_idx, dist, _, _)) = ent.path.nearest_segment(raw_world) {
         if dist <= tol_mm {
             ctx.ui_state.selected_seg = Some((ent_id, sp_idx, seg_idx));
@@ -381,7 +381,7 @@ pub fn double_clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) 
             }
         }
     }
-    let tol_mm = (7.0 / ctx.ui_state.camera.px_per_mm).max(0.8) as f64;
+    let tol_mm = (11.5 / ctx.ui_state.camera.px_per_mm).max(1.2) as f64;
     if let Some((sp_idx, seg_idx, dist, _, t)) = ent.path.nearest_segment(raw_world) {
         if dist <= tol_mm {
             let _ = ctx.app.commit_node_edit(CommitNodeEditReq {

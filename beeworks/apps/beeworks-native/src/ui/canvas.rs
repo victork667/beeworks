@@ -648,6 +648,13 @@ fn handle_canvas_input(
     }
 
     if response.drag_started() {
+        if ui_state.inline_dim_edit.is_none() {
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
         if let Some(pos) = response.interact_pointer_pos() {
             let raw_world = ui_state.camera.screen_to_world(pos, viewport);
             let snapped = apply_magnetic_snap(raw_world, app, ui_state, None);
@@ -779,6 +786,7 @@ fn handle_canvas_input(
             if let Some((dim_id, expr, _)) = find_dim_at(pos, viewport, app, ui_state) {
                 ui_state.selected_dim_id = Some(dim_id);
                 ui_state.inline_dim_edit = Some((dim_id, expr, pos));
+                ui_state.inline_dim_focused = false;
                 return;
             }
             if let Some(g_idx) = find_hovered_guide(pos, viewport, ui_state) {
@@ -810,6 +818,13 @@ fn handle_canvas_input(
     }
 
     if response.clicked() {
+        if ui_state.inline_dim_edit.is_none() {
+            ui.ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
         if let Some(pos) = response.interact_pointer_pos() {
             let in_dim_pick = matches!(
                 ui_state.interaction,
@@ -950,8 +965,13 @@ fn show_inline_dim_editor(ctx: &egui::Context, app: &mut AppState, ui_state: &mu
                                 .desired_width(110.0)
                                 .font(egui::FontId::monospace(11.5)),
                         );
-                        te.request_focus();
-                        if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        if !ui_state.inline_dim_focused {
+                            te.request_focus();
+                            ui_state.inline_dim_focused = true;
+                        }
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && (te.has_focus() || te.lost_focus())
+                        {
                             commit = true;
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {

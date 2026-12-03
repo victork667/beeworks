@@ -232,7 +232,10 @@ pub enum ActiveModal {
         dim_edits: HashMap<u64, String>,
     },
     QuickNudge {
-        text_buf: String,
+        step_buf: String,
+        dx_buf: String,
+        dy_buf: String,
+        focused_once: bool,
     },
     ConfirmPhysical {
         title: String,
@@ -484,6 +487,9 @@ pub struct PropertyBarBuffers {
     pub corners_ambiguous: bool,
     pub layer_state: PropValue<u32>,
     pub construction_state: PropValue<bool>,
+    pub dirty_bounds: bool,
+    pub dirty_angle: bool,
+    pub dirty_bed: bool,
     pub synced_hash: u64,
 }
 
@@ -501,6 +507,9 @@ impl Default for PropertyBarBuffers {
             corners_ambiguous: false,
             layer_state: PropValue::Ambiguous,
             construction_state: PropValue::Uniform(false),
+            dirty_bounds: false,
+            dirty_angle: false,
+            dirty_bed: false,
             synced_hash: u64::MAX,
         }
     }
@@ -650,6 +659,7 @@ pub struct UiState {
     pub selected_dim_id: Option<u64>,
     pub hovered_dim_id: Option<u64>,
     pub inline_dim_edit: Option<(u64, String, Pos2)>,
+    pub inline_dim_focused: bool,
     pub view_bookmarks: Vec<ViewBookmark>,
     pub new_bookmark_name: String,
     pub entity_flatten_cache: HashMap<u64, FlattenCacheEntry>,
@@ -721,6 +731,7 @@ impl Default for UiState {
             selected_dim_id: None,
             hovered_dim_id: None,
             inline_dim_edit: None,
+            inline_dim_focused: false,
             view_bookmarks: Vec::new(),
             new_bookmark_name: "Vista 1".to_string(),
             entity_flatten_cache: HashMap::new(),
@@ -981,7 +992,10 @@ impl UiState {
             }
             None => (self.unit_mode as u64).rotate_left(27) ^ meta_hash,
         };
-        if self.prop_buf.synced_hash != hash {
+        if self.prop_buf.synced_hash != hash
+            && !self.prop_buf.dirty_bounds
+            && !self.prop_buf.dirty_angle
+        {
             self.prop_buf.corners_ambiguous = corners_ambiguous;
             self.prop_buf.layer_state = layer_state;
             self.prop_buf.construction_state = construction_state;
