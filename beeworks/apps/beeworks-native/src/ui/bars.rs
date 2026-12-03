@@ -1334,7 +1334,12 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
         ui.label(RichText::new("Y").color(INK_MUTED).size(11.0));
         let ry = ui.add(egui::TextEdit::singleline(&mut ui_state.prop_buf.y_str).desired_width(48.0).font(egui::FontId::monospace(11.0)));
         ui.label(RichText::new("L").color(INK_MUTED).size(11.0));
-        let rw = ui.add(egui::TextEdit::singleline(&mut ui_state.prop_buf.w_str).desired_width(48.0).font(egui::FontId::monospace(11.0)));
+        let rw = ui.add(
+            egui::TextEdit::singleline(&mut ui_state.prop_buf.w_str)
+                .id(egui::Id::unique("prop_bar_w"))
+                .desired_width(48.0)
+                .font(egui::FontId::monospace(11.0)),
+        );
         ui.label(RichText::new("A").color(INK_MUTED).size(11.0));
         let rh = ui.add(egui::TextEdit::singleline(&mut ui_state.prop_buf.h_str).desired_width(48.0).font(egui::FontId::monospace(11.0)));
 

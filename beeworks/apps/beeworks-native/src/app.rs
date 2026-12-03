@@ -115,6 +115,8 @@ impl BeeWorksNativeApp {
             }
         }
 
+        let mut clear_non_text_focus = false;
+
         ctx.input_mut(|i| {
             let cmd = Modifiers::COMMAND;
             let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -210,11 +212,7 @@ impl BeeWorksNativeApp {
                     && self.ui_state.inline_dim_edit.is_none()
                     && !self.ui_state.show_welcome
                 {
-                    ctx.memory_mut(|m| {
-                        if let Some(id) = m.focused() {
-                            m.surrender_focus(id);
-                        }
-                    });
+                    clear_non_text_focus = true;
                     bars::open_quick_nudge_modal(&mut self.ui_state);
                 }
             } else if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
@@ -419,6 +417,14 @@ impl BeeWorksNativeApp {
                 }
             }
         });
+
+        if clear_non_text_focus {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
     }
 
     fn cycle_selection(&mut self, reverse: bool) {
@@ -639,5 +645,163 @@ impl eframe::App for BeeWorksNativeApp {
 
         bars::show_snap_popover(&ctx, &mut self.ui_state);
         modals::show_modals(&ctx, &mut self.app, &mut self.ui_state, &mut self.worker);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_frame(ctx: &egui::Context, raw: egui::RawInput, f: impl FnMut(&mut egui::Ui)) {
+        let mut out = ctx.run_ui(raw, f);
+        out.textures_delta.clear();
+    }
+
+    fn press_enter_input() -> egui::RawInput {
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: Some(Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn enter_on_canvas_opens_quick_nudge_without_deadlock_and_second_enter_moves_entity() {
+        let ctx = egui::Context::default();
+        let mut native = BeeWorksNativeApp {
+            app: AppState::new_demo(),
+            ui_state: UiState::default(),
+            worker: MachineWorkerHandle::spawn(),
+            theme_applied: true,
+        };
+        let ent_id = native.app.active_tab().doc.entities[0].id;
+        let orig_bb = native
+            .app
+            .active_tab()
+            .doc
+            .entity(ent_id)
+            .expect("ent")
+            .path
+            .bbox(0.05)
+            .expect("bb");
+        native.ui_state.selected_ids = vec![ent_id];
+        native.ui_state.tool_cfg.nudge_mm = 10.0;
+
+        // Frame 0: simular um botão focado antes de o usuário pressionar Enter
+        let btn_id = egui::Id::unique("dummy_toolbar_btn");
+        ctx.memory_mut(|m| m.request_focus(btn_id));
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let _ = ui.interact(
+                egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(20.0, 20.0)),
+                btn_id,
+                egui::Sense::click(),
+            );
+        });
+
+        // Frame 1: pressiona Enter no canvas -> NÃO trava (deadlock), abre QuickNudge e NÃO fecha no mesmo frame
+        run_frame(&ctx, press_enter_input(), |ui| {
+            native.handle_shortcuts(ui.ctx());
+            modals::show_modals(
+                ui.ctx(),
+                &mut native.app,
+                &mut native.ui_state,
+                &mut native.worker,
+            );
+        });
+        assert!(
+            matches!(native.ui_state.modal, Some(ActiveModal::QuickNudge { .. })),
+            "Enter deve abrir QuickNudge e mantê-lo aberto após o 1º frame"
+        );
+
+        // Frame 2: janela QuickNudge foca em ΔX
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            modals::show_modals(
+                ui.ctx(),
+                &mut native.app,
+                &mut native.ui_state,
+                &mut native.worker,
+            );
+        });
+
+        // Frame 3: pressiona Enter dentro do QuickNudge -> desloca a peça por +10mm em X e fecha modal
+        run_frame(&ctx, press_enter_input(), |ui| {
+            native.handle_shortcuts(ui.ctx());
+            modals::show_modals(
+                ui.ctx(),
+                &mut native.app,
+                &mut native.ui_state,
+                &mut native.worker,
+            );
+        });
+        assert!(native.ui_state.modal.is_none());
+        let moved_bb = native
+            .app
+            .active_tab()
+            .doc
+            .entity(ent_id)
+            .expect("ent")
+            .path
+            .bbox(0.05)
+            .expect("bb");
+        assert!(
+            ((moved_bb.min_x - orig_bb.min_x) - 10.0).abs() < 1e-3,
+            "Enter dentro do QuickNudge deve deslocar ΔX=10mm (obtido {})",
+            moved_bb.min_x - orig_bb.min_x
+        );
+    }
+
+    #[test]
+    fn property_bar_width_commits_when_pressing_enter() {
+        let ctx = egui::Context::default();
+        let mut native = BeeWorksNativeApp {
+            app: AppState::new_demo(),
+            ui_state: UiState::default(),
+            worker: MachineWorkerHandle::spawn(),
+            theme_applied: true,
+        };
+        let ent_id = native.app.active_tab().doc.entities[0].id;
+        native.ui_state.selected_ids = vec![ent_id];
+        native.ui_state.prop_buf.lock_aspect = false;
+
+        // Frame 1: renderiza barra e registra o widget `prop_bar_w`
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            bars::show_property_bar(ui, &mut native.app, &mut native.ui_state);
+        });
+
+        // Frame 2: foca `prop_bar_w`, edita `w_str` e estabiliza estado de foco
+        let w_id = egui::Id::unique("prop_bar_w");
+        ctx.memory_mut(|m| m.request_focus(w_id));
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            bars::show_property_bar(ui, &mut native.app, &mut native.ui_state);
+        });
+        native.ui_state.prop_buf.w_str = "222.00".to_string();
+        native.ui_state.prop_buf.dirty_bounds = true;
+        native.ui_state.prop_buf.dirty_bounds_mask = 4;
+
+        // Frame 3: usuário pressiona Enter com foco no campo `L`
+        run_frame(&ctx, press_enter_input(), |ui| {
+            native.handle_shortcuts(ui.ctx());
+            bars::show_property_bar(ui, &mut native.app, &mut native.ui_state);
+        });
+
+        let bb = native
+            .app
+            .active_tab()
+            .doc
+            .entity(ent_id)
+            .expect("ent")
+            .path
+            .bbox(0.05)
+            .expect("bb");
+        assert!(
+            (bb.width() - 222.0).abs() < 0.2,
+            "Enter no campo L da Barra de Propriedades deve aplicar largura 222.0 mm (obtido {})",
+            bb.width()
+        );
     }
 }
