@@ -2,7 +2,8 @@ use crate::theme::{
     color_from_hex, BG_ELEVATED, BG_GRAPHITE, BG_OBSIDIAN, BORDER_HAIR, GOLD_HOVER, GOLD_PRIMARY,
     INK_MUTED, INK_PRIMARY, INK_SECONDARY, STATE_ALERT, STATE_PREVIEW, STATE_READY,
 };
-use crate::ui_state::{CanvasInteraction, ToastLevel, ToolKind, UiState};
+use crate::ui::icons::draw_origin_reticle;
+use crate::ui_state::{CanvasInteraction, DockTab, ToastLevel, ToolKind, UiState};
 use bw_app::{
     Add3PointsReq, AddBezierPathReq, AddCommonShapeReq, AddEllipseReq, AddFreehandReq,
     AddGridReq, AddImpactReq, AddLineReq, AddPolygonReq, AddRectReq, AddSpiralReq,
@@ -43,13 +44,16 @@ pub fn show_canvas(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
     painter.rect_stroke(
         bed_rect,
         0.0,
-        Stroke::new(1.2, GOLD_PRIMARY.gamma_multiply(0.55)),
+        Stroke::new(1.0, BORDER_HAIR),
         egui::StrokeKind::Outside,
     );
+    draw_origin_reticle(&painter, bed_tl);
 
     draw_rasters(ui.ctx(), &painter, viewport, app, ui_state);
     draw_entities(&painter, viewport, app, ui_state);
-    draw_canvas_dimensions(&painter, viewport, app, ui_state);
+    if ui_state.camera.show_dimensions {
+        draw_canvas_dimensions(&painter, viewport, app, ui_state);
+    }
 
     if ui_state.active_tool == ToolKind::NodeEdit {
         draw_node_edit_overlay(&painter, viewport, app, ui_state);
@@ -81,15 +85,12 @@ fn draw_metric_grid(
     bed_h: f64,
     ui_state: &UiState,
 ) {
+    let base = ui_state.camera.grid_step_mm.max(5.0);
     let px_per_mm = ui_state.camera.px_per_mm;
-    let step_mm = if px_per_mm >= 6.0 {
-        5.0
-    } else if px_per_mm >= 2.0 {
-        10.0
-    } else if px_per_mm >= 0.7 {
-        50.0
+    let step_mm = if px_per_mm * (base as f32) < 18.0 {
+        base * 2.0
     } else {
-        100.0
+        base
     };
     let clipped_bed = bed_rect.intersect(viewport);
     if !clipped_bed.is_positive() {
@@ -389,7 +390,7 @@ fn draw_cam_overlay(painter: &egui::Painter, viewport: Rect, app: &AppState, ui_
         return;
     }
 
-    if ui_state.dock_tab == crate::ui_state::DockTab::Cam || ui_state.sim_playing {
+    if ui_state.dock_tab == DockTab::Laser && (ui_state.sim_playing || ui_state.sim_progress > 0.0) {
         for seg in segs {
             let p1 = ui_state.camera.world_to_screen(seg.start, viewport);
             let p2 = ui_state.camera.world_to_screen(seg.end, viewport);

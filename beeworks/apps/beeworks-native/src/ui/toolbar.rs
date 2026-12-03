@@ -1,4 +1,5 @@
-use crate::theme::{BG_ELEVATED, BG_HOVER, BORDER_HAIR, GOLD_PRIMARY, GOLD_TINT, INK_MUTED, INK_PRIMARY};
+use crate::theme::{BG_ELEVATED, BG_GRAPHITE, BORDER_HAIR, GOLD_PRIMARY, GOLD_TINT, INK_MUTED, INK_PRIMARY};
+use crate::ui::icons::draw_tool_icon;
 use crate::ui_state::{ToolKind, UiState};
 use eframe::egui::{self, RichText, Stroke, Vec2};
 
@@ -21,8 +22,12 @@ const TOOL_GROUPS: &[ToolGroup] = &[
         sub: &[ToolKind::ZoomPan],
     },
     ToolGroup {
+        main: ToolKind::Bezier,
+        sub: &[ToolKind::Bezier, ToolKind::Freehand],
+    },
+    ToolGroup {
         main: ToolKind::Line,
-        sub: &[ToolKind::Line, ToolKind::Bezier, ToolKind::Freehand],
+        sub: &[ToolKind::Line],
     },
     ToolGroup {
         main: ToolKind::Rect,
@@ -50,14 +55,31 @@ const TOOL_GROUPS: &[ToolGroup] = &[
     },
     ToolGroup {
         main: ToolKind::SmartDim,
-        sub: &[ToolKind::SmartDim, ToolKind::Sketch],
+        sub: &[ToolKind::SmartDim],
+    },
+    ToolGroup {
+        main: ToolKind::Sketch,
+        sub: &[ToolKind::Sketch],
     },
 ];
 
 pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
-        for group in TOOL_GROUPS {
+        for (idx, group) in TOOL_GROUPS.iter().enumerate() {
+            if idx == 3 || idx == 8 {
+                ui.add_space(2.0);
+                let line_rect = ui.available_rect_before_wrap();
+                ui.painter().line_segment(
+                    [
+                        egui::Pos2::new(line_rect.min.x + 5.0, line_rect.min.y),
+                        egui::Pos2::new(line_rect.max.x - 5.0, line_rect.min.y),
+                    ],
+                    Stroke::new(1.0, BORDER_HAIR),
+                );
+                ui.add_space(4.0);
+            }
+
             let active_in_group = group
                 .sub
                 .iter()
@@ -66,20 +88,32 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
                 .unwrap_or(group.main);
 
             let is_selected = group.sub.contains(&ui_state.active_tool);
-            let fill = if is_selected { GOLD_TINT } else { BG_ELEVATED };
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+            let fill = if is_selected {
+                GOLD_TINT
+            } else if resp.hovered() {
+                BG_ELEVATED
+            } else {
+                BG_GRAPHITE
+            };
             let stroke = if is_selected {
                 Stroke::new(1.0, GOLD_PRIMARY)
-            } else {
+            } else if resp.hovered() {
                 Stroke::new(1.0, BORDER_HAIR)
+            } else {
+                Stroke::NONE
             };
-            let txt_col = if is_selected { GOLD_PRIMARY } else { INK_PRIMARY };
+            let icon_col = if is_selected { GOLD_PRIMARY } else { INK_PRIMARY };
 
-            let btn = egui::Button::new(RichText::new(active_in_group.short_badge()).color(txt_col).size(10.5).strong())
-                .min_size(Vec2::new(34.0, 30.0))
-                .fill(fill)
-                .stroke(stroke);
+            ui.painter().rect(rect, 3.0, fill, stroke, egui::StrokeKind::Inside);
+            draw_tool_icon(ui.painter(), rect, active_in_group, icon_col, group.sub.len() > 1);
 
-            let resp = ui.add(btn).on_hover_text(active_in_group.label());
+            let tip = if group.sub.len() > 1 {
+                format!("{} (Botão direito: mais ferramentas)", active_in_group.label())
+            } else {
+                active_in_group.label().to_string()
+            };
+            let resp = resp.on_hover_text(tip);
             if resp.clicked() {
                 ui_state.active_tool = active_in_group;
             }
@@ -90,11 +124,10 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
                     ui.separator();
                     for sub in group.sub {
                         let sub_active = ui_state.active_tool == *sub;
-                        let bg = if sub_active { GOLD_TINT } else { BG_HOVER };
                         if ui
                             .selectable_label(
                                 sub_active,
-                                RichText::new(format!("[{}] {}", sub.short_badge(), sub.label()))
+                                RichText::new(sub.label())
                                     .color(if sub_active { GOLD_PRIMARY } else { INK_PRIMARY }),
                             )
                             .clicked()
@@ -102,7 +135,6 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
                             ui_state.active_tool = *sub;
                             ui.close();
                         }
-                        let _ = bg;
                     }
                 });
             }

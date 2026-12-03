@@ -60,12 +60,15 @@ impl BeeWorksNativeApp {
             } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::C)) {
                 let _ = self.app.copy_selection(&self.ui_state.selected_ids);
             } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::V)) {
-                let _ = self.app.paste_clipboard(PasteReq { dx: 10.0, dy: 10.0 });
+                let _ = self.app.paste_clipboard(PasteReq {
+                    dx: self.ui_state.tool_cfg.dup_dx_mm,
+                    dy: self.ui_state.tool_cfg.dup_dy_mm,
+                });
             } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::D)) {
                 let _ = self.app.duplicate_selection(DuplicateReq {
                     ids: self.ui_state.selected_ids.clone(),
-                    dx: 10.0,
-                    dy: 10.0,
+                    dx: self.ui_state.tool_cfg.dup_dx_mm,
+                    dy: self.ui_state.tool_cfg.dup_dy_mm,
                 });
             } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::A)) {
                 self.ui_state.selected_ids = self
@@ -139,17 +142,6 @@ impl eframe::App for BeeWorksNativeApp {
                 bars::show_standard_bar(ui, &mut self.app, &mut self.ui_state);
             });
 
-        egui::Panel::top("doc_tabs")
-            .frame(
-                egui::Frame::new()
-                    .fill(BG_OBSIDIAN)
-                    .stroke(Stroke::new(1.0, BORDER_HAIR))
-                    .inner_margin(egui::Margin::symmetric(8, 3)),
-            )
-            .show(ui, |ui| {
-                bars::show_doc_tabs(ui, &mut self.app, &mut self.ui_state);
-            });
-
         egui::Panel::top("property_bar")
             .frame(bar_frame)
             .show(ui, |ui| {
@@ -162,17 +154,11 @@ impl eframe::App for BeeWorksNativeApp {
                 bars::show_status_bar(ui, &self.app, &mut self.ui_state);
             });
 
-        egui::Panel::bottom("palette_bar")
-            .frame(bar_frame)
-            .show(ui, |ui| {
-                palette::show_palette_bar(ui, &mut self.app, &mut self.ui_state);
-            });
-
         if self.ui_state.show_welcome {
             welcome::show_welcome(ui, &mut self.app, &mut self.ui_state);
         } else {
             egui::Panel::left("toolbar")
-                .exact_size(46.0)
+                .exact_size(38.0)
                 .frame(
                     egui::Frame::new()
                         .fill(BG_GRAPHITE)
@@ -183,16 +169,29 @@ impl eframe::App for BeeWorksNativeApp {
                     toolbar::show_toolbar(ui, &mut self.ui_state);
                 });
 
+            // Vertical palette on the far right edge, matching BeeWorks Desktop
+            egui::Panel::right("vertical_palette")
+                .exact_size(26.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(BG_GRAPHITE)
+                        .stroke(Stroke::new(1.0, BORDER_HAIR))
+                        .inner_margin(egui::Margin::symmetric(3, 4)),
+                )
+                .show(ui, |ui| {
+                    palette::show_vertical_palette(ui, &mut self.app, &mut self.ui_state);
+                });
+
             egui::Panel::right("right_dock")
                 .default_size(self.ui_state.dock_width)
-                .min_size(280.0)
-                .max_size(480.0)
+                .min_size(296.0)
+                .max_size(440.0)
                 .resizable(true)
                 .frame(
                     egui::Frame::new()
                         .fill(BG_GRAPHITE)
                         .stroke(Stroke::new(1.0, BORDER_HAIR))
-                        .inner_margin(egui::Margin::same(8)),
+                        .inner_margin(egui::Margin::same(6)),
                 )
                 .show(ui, |ui| {
                     right_dock::show_right_dock(
@@ -206,6 +205,16 @@ impl eframe::App for BeeWorksNativeApp {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(BG_OBSIDIAN).inner_margin(0))
                 .show(ui, |ui| {
+                    egui::Panel::top("doc_tabs")
+                        .frame(
+                            egui::Frame::new()
+                                .fill(BG_GRAPHITE)
+                                .stroke(Stroke::new(1.0, BORDER_HAIR))
+                                .inner_margin(egui::Margin::symmetric(6, 3)),
+                        )
+                        .show(ui, |ui| {
+                            bars::show_doc_tabs(ui, &mut self.app, &mut self.ui_state);
+                        });
                     canvas::show_canvas(ui, &mut self.app, &mut self.ui_state);
                 });
         }

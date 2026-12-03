@@ -1,32 +1,39 @@
-use crate::theme::{GOLD_PRIMARY, INK_MUTED, INK_PRIMARY};
+use crate::theme::{BORDER_HAIR, GOLD_PRIMARY, INK_PRIMARY};
 use crate::ui_state::{ToastLevel, UiState};
 use bw_app::{AppState, AssignLayerReq};
 use bw_cad::BEEWORKS_DEFAULT_PALETTE;
-use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, Stroke, Vec2};
 
-pub fn show_palette_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new("Camadas:").color(INK_MUTED).size(11.0));
+pub fn show_vertical_palette(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
+    ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.add_space(4.0);
         for sw in BEEWORKS_DEFAULT_PALETTE {
             let color = Color32::from_rgb(sw.rgb.0, sw.rgb.1, sw.rgb.2);
             let is_active = ui_state.active_pen_index == sw.pen_index;
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), egui::Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
             let painter = ui.painter();
-            painter.rect_filled(rect, 3.0, color);
+            painter.rect_filled(rect, 2.0, color);
             if is_active {
                 painter.rect_stroke(
                     rect.expand(1.5),
-                    3.0,
+                    2.0,
                     Stroke::new(1.5, GOLD_PRIMARY),
                     egui::StrokeKind::Outside,
                 );
             } else if resp.hovered() {
                 painter.rect_stroke(
                     rect.expand(1.0),
-                    3.0,
+                    2.0,
                     Stroke::new(1.0, INK_PRIMARY),
                     egui::StrokeKind::Outside,
+                );
+            } else {
+                painter.rect_stroke(
+                    rect,
+                    2.0,
+                    Stroke::new(1.0, BORDER_HAIR),
+                    egui::StrokeKind::Inside,
                 );
             }
 

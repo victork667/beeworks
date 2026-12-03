@@ -53,39 +53,13 @@ impl ToolKind {
             Self::Sketch => "Sketch",
         }
     }
-
-    pub fn short_badge(self) -> &'static str {
-        match self {
-            Self::Select => "SEL",
-            Self::NodeEdit => "NOS",
-            Self::ZoomPan => "ZOM",
-            Self::Line => "LIN",
-            Self::Bezier => "BEZ",
-            Self::Freehand => "MAO",
-            Self::Rect => "RET",
-            Self::Rect3Pt => "R3P",
-            Self::Ellipse => "ELI",
-            Self::Ellipse3Pt => "E3P",
-            Self::Polygon => "POL",
-            Self::Star => "EST",
-            Self::Spiral => "ESP",
-            Self::CommonShape => "FRM",
-            Self::GraphPaper => "GRD",
-            Self::TableGrid => "TAB",
-            Self::Impact => "IMP",
-            Self::Text => "TXT",
-            Self::SmartDim => "COT",
-            Self::Sketch => "SKT",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockTab {
-    Layers,
-    Cam,
-    Machine,
-    SketchVars,
+    Laser,
+    Objects,
+    Align,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +94,9 @@ pub struct CanvasCamera {
     pub px_per_mm: f32,
     pub show_grid: bool,
     pub show_rulers: bool,
+    pub show_dimensions: bool,
     pub snap_enabled: bool,
+    pub grid_step_mm: f64,
     pub needs_initial_fit: bool,
 }
 
@@ -128,10 +104,12 @@ impl Default for CanvasCamera {
     fn default() -> Self {
         Self {
             center_mm: Point2::new(650.0, 450.0),
-            px_per_mm: 0.75,
+            px_per_mm: 0.72,
             show_grid: true,
             show_rulers: true,
+            show_dimensions: false,
             snap_enabled: true,
+            grid_step_mm: 50.0,
             needs_initial_fit: true,
         }
     }
@@ -139,11 +117,11 @@ impl Default for CanvasCamera {
 
 impl CanvasCamera {
     pub fn fit_bed(&mut self, bed_w: f64, bed_h: f64, viewport: Rect) {
-        let vw = (viewport.width() - 48.0).max(120.0) as f64;
-        let vh = (viewport.height() - 48.0).max(120.0) as f64;
+        let vw = (viewport.width() - 84.0).max(120.0) as f64;
+        let vh = (viewport.height() - 64.0).max(120.0) as f64;
         let scale_x = vw / bed_w.max(10.0);
         let scale_y = vh / bed_h.max(10.0);
-        self.px_per_mm = (scale_x.min(scale_y) as f32).clamp(0.08, 40.0);
+        self.px_per_mm = ((scale_x.min(scale_y) * 0.92) as f32).clamp(0.08, 40.0);
         self.center_mm = Point2::new(bed_w * 0.5, bed_h * 0.5);
         self.needs_initial_fit = false;
     }
@@ -261,6 +239,8 @@ pub struct ToolCreationSettings {
     pub text_font: String,
     pub text_height_mm: f64,
     pub nudge_mm: f64,
+    pub dup_dx_mm: f64,
+    pub dup_dy_mm: f64,
     pub kerf_offset_mm: f64,
     pub new_var_name: String,
     pub new_var_val: f64,
@@ -282,6 +262,8 @@ impl Default for ToolCreationSettings {
             text_font: "Arial".to_string(),
             text_height_mm: 24.0,
             nudge_mm: 1.0,
+            dup_dx_mm: 10.0,
+            dup_dy_mm: 10.0,
             kerf_offset_mm: 0.15,
             new_var_name: "largura".to_string(),
             new_var_val: 100.0,
@@ -309,10 +291,10 @@ impl Default for MachineUiFields {
             port_name: "COM5".to_string(),
             udp_ip: "192.168.1.100".to_string(),
             use_udp: false,
-            simulate_offline: true,
+            simulate_offline: false,
             confirmed_by_operator: false,
             detected_ports: Vec::new(),
-            download_name: "Doc001".to_string(),
+            download_name: "BEEWORK".to_string(),
             jog_step_mm: 10.0,
             reg_addr_hex: "0x0200".to_string(),
             reg_val_str: "0".to_string(),
@@ -344,18 +326,25 @@ pub struct UiState {
     pub cam_inside_first: bool,
     pub cam_use_two_opt: bool,
     pub cam_lead_kind: bw_cam::LeadType,
+    pub cam_origin_mode: bw_cam::JobOriginMode,
     pub compiled_summary: Option<bw_app::CompiledSummaryDto>,
     pub sim_playing: bool,
     pub sim_progress: f32,
     pub dock_width: f32,
     pub system_fonts: Vec<String>,
+    pub bed_w_buf: String,
+    pub bed_h_buf: String,
+    pub dist_to_bed: bool,
+    pub selected_layer_id: u32,
+    pub renaming_entity_id: Option<u64>,
+    pub rename_buf: String,
 }
 
 impl Default for UiState {
     fn default() -> Self {
         Self {
             active_tool: ToolKind::Select,
-            dock_tab: DockTab::Layers,
+            dock_tab: DockTab::Laser,
             show_welcome: false,
             selected_ids: Vec::new(),
             selected_node: None,
@@ -372,16 +361,23 @@ impl Default for UiState {
             toast: None,
             logo_texture: None,
             raster_textures: HashMap::new(),
-            cam_kerf_mm: 0.0,
-            cam_lead_mm: 0.0,
+            cam_kerf_mm: 0.2,
+            cam_lead_mm: 2.0,
             cam_inside_first: true,
             cam_use_two_opt: true,
-            cam_lead_kind: bw_cam::LeadType::None,
+            cam_lead_kind: bw_cam::LeadType::Line,
+            cam_origin_mode: bw_cam::JobOriginMode::TopLeftOfJob,
             compiled_summary: None,
             sim_playing: false,
             sim_progress: 0.0,
-            dock_width: 344.0,
+            dock_width: 316.0,
             system_fonts: bw_cad::list_system_fonts(),
+            bed_w_buf: "1300.0".to_string(),
+            bed_h_buf: "900.0".to_string(),
+            dist_to_bed: false,
+            selected_layer_id: 1,
+            renaming_entity_id: None,
+            rename_buf: String::new(),
         }
     }
 }
