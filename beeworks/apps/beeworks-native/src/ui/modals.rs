@@ -53,28 +53,33 @@ pub fn show_modals(
                         ui.add(egui::DragValue::new(&mut bed_h).range(50.0..=5000.0));
                     });
                     ui.separator();
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Criar").color(BG_OBSIDIAN).strong(),
+                    let create_clicked = ui
+                        .horizontal(|ui| {
+                            let c = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Criar").color(BG_OBSIDIAN).strong(),
+                                    )
+                                    .fill(GOLD_PRIMARY),
                                 )
-                                .fill(GOLD_PRIMARY),
-                            )
-                            .clicked()
-                        {
-                            app.new_document(name.clone(), bed_w, bed_h);
-                            ui_state.bed_w_buf = format!("{:.1}", bed_w * ui_state.unit_mode.factor());
-                            ui_state.bed_h_buf = format!("{:.1}", bed_h * ui_state.unit_mode.factor());
-                            ui_state.selected_ids.clear();
-                            ui_state.show_welcome = false;
-                            ui_state.camera.needs_initial_fit = true;
-                            close_modal = true;
-                        }
-                        if ui.button("Cancelar").clicked() {
-                            close_modal = true;
-                        }
-                    });
+                                .clicked();
+                            if ui.button("Cancelar").clicked() {
+                                close_modal = true;
+                            }
+                            c
+                        })
+                        .inner;
+                    if create_clicked || ctx.input(|i| i.key_pressed(Key::Enter)) {
+                        app.new_document(name.clone(), bed_w, bed_h);
+                        ui_state.bed_w_buf = format!("{:.1}", bed_w * ui_state.unit_mode.factor());
+                        ui_state.bed_h_buf = format!("{:.1}", bed_h * ui_state.unit_mode.factor());
+                        ui_state.selected_ids.clear();
+                        ui_state.show_welcome = false;
+                        ui_state.camera.needs_initial_fit = true;
+                        close_modal = true;
+                    } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                        close_modal = true;
+                    }
                     if !close_modal {
                         ui_state.modal = Some(ActiveModal::NewDoc { name, bed_w, bed_h });
                     }
@@ -319,6 +324,7 @@ pub fn show_modals(
                 .show(ctx, |ui| {
                     let u = ui_state.unit_mode.label();
                     let factor = ui_state.unit_mode.factor();
+                    let enter_before = ctx.input(|i| i.key_pressed(Key::Enter));
                     let mut enter_commit = false;
 
                     ui.horizontal(|ui| {
@@ -339,7 +345,7 @@ pub fn show_modals(
                                 .font(egui::FontId::monospace(12.0)),
                         );
                         ui.label(RichText::new(u).color(GOLD_HOVER));
-                        if ui.input(|i| i.key_pressed(Key::Enter))
+                        if enter_before
                             && (te_dx.has_focus()
                                 || te_dy.has_focus()
                                 || te_dx.lost_focus()
@@ -357,9 +363,7 @@ pub fn show_modals(
                                 .font(egui::FontId::monospace(11.5)),
                         );
                         ui.label(RichText::new(u).color(INK_MUTED));
-                        if ui.input(|i| i.key_pressed(Key::Enter))
-                            && (te_step.has_focus() || te_step.lost_focus())
-                        {
+                        if enter_before && (te_step.has_focus() || te_step.lost_focus()) {
                             enter_commit = true;
                         }
                     });
@@ -435,7 +439,7 @@ pub fn show_modals(
                             ui_state.prop_buf.synced_hash = u64::MAX;
                         }
                         close_modal = true;
-                    } else if enter_commit || ctx.input(|i| i.key_pressed(Key::Enter)) {
+                    } else if enter_commit || enter_before {
                         ui_state.tool_cfg.nudge_mm = active_step;
                         if !ui_state.selected_ids.is_empty()
                             && (dx_mm.abs() > 1e-6 || dy_mm.abs() > 1e-6)
@@ -1190,15 +1194,21 @@ pub fn show_modals(
                     ui.add_space(6.0);
                     ui.label(RichText::new("Variáveis Globais").color(GOLD_HOVER).strong().size(12.0));
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut var_name).desired_width(110.0).hint_text("nome"));
-                        ui.add(egui::TextEdit::singleline(&mut var_val).desired_width(70.0));
-                        ui.add(egui::TextEdit::singleline(&mut var_desc).desired_width(160.0).hint_text("descrição opcional"));
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("+ Salvar").color(BG_OBSIDIAN).strong())
-                                    .fill(GOLD_PRIMARY),
-                            )
-                            .clicked()
+                        let enter_var = ui.input(|i| i.key_pressed(Key::Enter));
+                        let rn = ui.add(egui::TextEdit::singleline(&mut var_name).desired_width(110.0).hint_text("nome"));
+                        let rv = ui.add(egui::TextEdit::singleline(&mut var_val).desired_width(70.0));
+                        let rd = ui.add(egui::TextEdit::singleline(&mut var_desc).desired_width(160.0).hint_text("descrição opcional"));
+                        let var_enter = enter_var
+                            && [rn, rv, rd]
+                                .iter()
+                                .any(|r| r.has_focus() || r.lost_focus());
+                        if var_enter
+                            || ui
+                                .add(
+                                    egui::Button::new(RichText::new("+ Salvar").color(BG_OBSIDIAN).strong())
+                                        .fill(GOLD_PRIMARY),
+                                )
+                                .clicked()
                         {
                             if let Ok(val) = var_val.replace(',', ".").parse::<f64>() {
                                 if !var_name.trim().is_empty() && val.is_finite() {
@@ -1250,15 +1260,18 @@ pub fn show_modals(
                             for d in &dims {
                                 let expr_buf = dim_edits.entry(d.id).or_insert_with(|| d.target_expr.clone());
                                 ui.horizontal(|ui| {
+                                    let enter_dim = ui.input(|i| i.key_pressed(Key::Enter));
                                     ui.label(RichText::new(format!("#{}", d.id)).monospace().size(11.0));
-                                    ui.add(egui::TextEdit::singleline(expr_buf).desired_width(140.0));
+                                    let r_expr = ui.add(egui::TextEdit::singleline(expr_buf).desired_width(140.0));
                                     ui.label(
                                         RichText::new(format!("= {:.2} mm", d.value_mm))
                                             .monospace()
                                             .color(if d.reference_only { INK_MUTED } else { STATE_READY })
                                             .size(11.0),
                                     );
-                                    if ui.small_button("Aplicar").clicked() {
+                                    if (enter_dim && (r_expr.has_focus() || r_expr.lost_focus()))
+                                        || ui.small_button("Aplicar").clicked()
+                                    {
                                         let _ = app.upsert_canvas_dimension(UpsertCanvasDimReq {
                                             id: Some(d.id),
                                             kind: d.kind,

@@ -151,16 +151,29 @@ pub fn open_quick_nudge_modal(ui_state: &mut UiState) {
     });
 }
 
+fn parse_numeric_expr_mm(raw: &str, current_factor: f64) -> Option<f64> {
+    let s = raw.trim().to_lowercase().replace(',', ".");
+    if let Some(rest) = s.strip_suffix("cm") {
+        rest.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v * 10.0)
+    } else if let Some(rest) = s.strip_suffix("mm") {
+        rest.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+    } else {
+        s.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v / current_factor)
+    }
+}
+
 fn text_field_committed(
-    ui: &egui::Ui,
+    enter_before: bool,
     resps: &[&egui::Response],
     dirty_flag: &mut bool,
 ) -> bool {
     if resps.iter().any(|r| r.changed()) {
         *dirty_flag = true;
     }
-    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-    let enter_hit = enter && resps.iter().any(|r| r.has_focus() || r.lost_focus());
+    let enter_hit = enter_before && resps.iter().any(|r| r.has_focus() || r.lost_focus());
     let blur_dirty = *dirty_flag && resps.iter().any(|r| r.lost_focus());
     if enter_hit {
         for r in resps {
@@ -693,11 +706,14 @@ pub fn show_standard_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                     ui.separator();
                     ui.label(RichText::new("Vistas Salvas").color(INK_MUTED).size(10.0));
                     ui.horizontal(|ui| {
-                        ui.add(
+                        let enter_bm = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let r_bm = ui.add(
                             egui::TextEdit::singleline(&mut ui_state.new_bookmark_name)
                                 .desired_width(92.0),
                         );
-                        if ui.small_button("+ Salvar").clicked() {
+                        if ui.small_button("+ Salvar").clicked()
+                            || (enter_bm && (r_bm.has_focus() || r_bm.lost_focus()))
+                        {
                             let label = if ui_state.new_bookmark_name.trim().is_empty() {
                                 format!("Vista {}", ui_state.view_bookmarks.len() + 1)
                             } else {
@@ -1224,6 +1240,7 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
             ui.separator();
 
             ui.label(RichText::new("Área:").color(INK_MUTED).size(11.0));
+            let enter_bed = ui.input(|i| i.key_pressed(egui::Key::Enter));
             let rw = ui.add(
                 egui::TextEdit::singleline(&mut ui_state.bed_w_buf)
                     .desired_width(52.0)
@@ -1236,14 +1253,14 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                     .font(egui::FontId::monospace(11.0)),
             );
             ui.label(RichText::new(unit_lbl).color(INK_MUTED).size(11.0));
-            if text_field_committed(ui, &[&rw, &rh], &mut ui_state.prop_buf.dirty_bed) {
-                if let (Ok(bw), Ok(bh)) = (
-                    ui_state.bed_w_buf.replace(',', ".").parse::<f64>(),
-                    ui_state.bed_h_buf.replace(',', ".").parse::<f64>(),
+            if text_field_committed(enter_bed, &[&rw, &rh], &mut ui_state.prop_buf.dirty_bed) {
+                if let (Some(bw), Some(bh)) = (
+                    parse_numeric_expr_mm(&ui_state.bed_w_buf, factor),
+                    parse_numeric_expr_mm(&ui_state.bed_h_buf, factor),
                 ) {
                     let _ = app.set_bed_size(SetBedSizeReq {
-                        width_mm: bw / factor,
-                        height_mm: bh / factor,
+                        width_mm: bw,
+                        height_mm: bh,
                         name: None,
                     });
                     ui_state.camera.needs_initial_fit = true;
@@ -1311,6 +1328,7 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
         // 4. Active selection properties (Anchor9 + Bounds + Aspect + Rot/Mirror + Corners + Group/Boolean/Align/Constraints/Kerf/Construction/fx)
         show_anchor9_widget(ui, &mut ui_state.anchor9);
 
+        let enter_prop = ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.label(RichText::new("X").color(INK_MUTED).size(11.0));
         let rx = ui.add(egui::TextEdit::singleline(&mut ui_state.prop_buf.x_str).desired_width(48.0).font(egui::FontId::monospace(11.0)));
         ui.label(RichText::new("Y").color(INK_MUTED).size(11.0));
@@ -1320,16 +1338,38 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
         ui.label(RichText::new("A").color(INK_MUTED).size(11.0));
         let rh = ui.add(egui::TextEdit::singleline(&mut ui_state.prop_buf.h_str).desired_width(48.0).font(egui::FontId::monospace(11.0)));
 
+        if rx.changed() {
+            ui_state.prop_buf.dirty_bounds_mask |= 1;
+        }
+        if ry.changed() {
+            ui_state.prop_buf.dirty_bounds_mask |= 2;
+        }
+        if rw.changed() {
+            ui_state.prop_buf.dirty_bounds_mask |= 4;
+        }
+        if rh.changed() {
+            ui_state.prop_buf.dirty_bounds_mask |= 8;
+        }
+
         let committed = text_field_committed(
-            ui,
+            enter_prop,
             &[&rx, &ry, &rw, &rh],
             &mut ui_state.prop_buf.dirty_bounds,
         );
         if committed {
-            let x = ui_state.prop_buf.x_str.replace(',', ".").parse::<f64>().ok().map(|v| v / factor);
-            let y = ui_state.prop_buf.y_str.replace(',', ".").parse::<f64>().ok().map(|v| v / factor);
-            let w = ui_state.prop_buf.w_str.replace(',', ".").parse::<f64>().ok().map(|v| v / factor);
-            let h = ui_state.prop_buf.h_str.replace(',', ".").parse::<f64>().ok().map(|v| v / factor);
+            let mask = ui_state.prop_buf.dirty_bounds_mask;
+            ui_state.prop_buf.dirty_bounds_mask = 0;
+            let x = parse_numeric_expr_mm(&ui_state.prop_buf.x_str, factor);
+            let y = parse_numeric_expr_mm(&ui_state.prop_buf.y_str, factor);
+            let mut w = parse_numeric_expr_mm(&ui_state.prop_buf.w_str, factor);
+            let mut h = parse_numeric_expr_mm(&ui_state.prop_buf.h_str, factor);
+            if ui_state.prop_buf.lock_aspect {
+                if (mask & 4) != 0 && (mask & 8) == 0 {
+                    h = None;
+                } else if (mask & 8) != 0 && (mask & 4) == 0 {
+                    w = None;
+                }
+            }
             let _ = app.set_selection_bounds(SetBoundsReq {
                 ids: ui_state.selected_ids.clone(),
                 anchor: ui_state.anchor9,
@@ -1348,7 +1388,7 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
         ui.separator();
         ui.label(RichText::new("Âng").color(INK_MUTED).size(11.0));
         let ra = ui.add(egui::TextEdit::singleline(&mut ui_state.prop_buf.angle_str).desired_width(36.0).font(egui::FontId::monospace(11.0)));
-        if text_field_committed(ui, &[&ra], &mut ui_state.prop_buf.dirty_angle) || ui.small_button("°").on_hover_text("Girar").clicked() {
+        if text_field_committed(enter_prop, &[&ra], &mut ui_state.prop_buf.dirty_angle) || ui.small_button("°").on_hover_text("Girar").clicked() {
             if let Ok(deg) = ui_state.prop_buf.angle_str.replace(',', ".").parse::<f64>() {
                 if deg.abs() > 1e-4 {
                     let _ = app.transform_selection(bw_app::TransformReq {
@@ -1854,5 +1894,19 @@ fn run_boolean_pair(app: &mut AppState, ui_state: &mut UiState, op: BooleanOpDto
             ui_state.notify(ToastLevel::Success, "Operação booleana aplicada.");
         }
         Err(e) => ui_state.notify(ToastLevel::Warn, format!("Booleano: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_numeric_expr_mm;
+
+    #[test]
+    fn numeric_expr_parser_handles_comma_and_units() {
+        assert!((parse_numeric_expr_mm("120", 1.0).expect("mm") - 120.0).abs() < 1e-6);
+        assert!((parse_numeric_expr_mm("12,5 mm", 0.1).expect("explicit mm") - 12.5).abs() < 1e-6);
+        assert!((parse_numeric_expr_mm("15 cm", 1.0).expect("cm") - 150.0).abs() < 1e-6);
+        assert!((parse_numeric_expr_mm("15", 0.1).expect("implicit cm") - 150.0).abs() < 1e-6);
+        assert!(parse_numeric_expr_mm("abc", 1.0).is_none());
     }
 }

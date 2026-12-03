@@ -960,6 +960,7 @@ fn show_inline_dim_editor(ctx: &egui::Context, app: &mut AppState, ui_state: &mu
                 .inner_margin(egui::Margin::same(5))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        let enter_before = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let te = ui.add(
                             egui::TextEdit::singleline(&mut expr)
                                 .desired_width(110.0)
@@ -969,9 +970,7 @@ fn show_inline_dim_editor(ctx: &egui::Context, app: &mut AppState, ui_state: &mu
                             te.request_focus();
                             ui_state.inline_dim_focused = true;
                         }
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            && (te.has_focus() || te.lost_focus())
-                        {
+                        if enter_before && (te.has_focus() || te.lost_focus()) {
                             commit = true;
                         }
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {

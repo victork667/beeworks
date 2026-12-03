@@ -84,7 +84,7 @@ impl BeeWorksNativeApp {
             return;
         }
 
-        if ctx.egui_wants_keyboard_input() || self.ui_state.modal.is_some() {
+        if ctx.text_edit_focused() || self.ui_state.modal.is_some() {
             return;
         }
 
@@ -205,10 +205,16 @@ impl BeeWorksNativeApp {
                     let ents = self.app.active_tab().doc.entities.clone();
                     self.ui_state.recall_selection_group(slot, &ents);
                 }
-            } else if i.key_pressed(Key::Enter) {
+            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::NONE, Key::Enter)) {
                 if !matches!(self.ui_state.interaction, CanvasInteraction::DrawingBezier { .. })
+                    && self.ui_state.inline_dim_edit.is_none()
                     && !self.ui_state.show_welcome
                 {
+                    ctx.memory_mut(|m| {
+                        if let Some(id) = m.focused() {
+                            m.surrender_focus(id);
+                        }
+                    });
                     bars::open_quick_nudge_modal(&mut self.ui_state);
                 }
             } else if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
