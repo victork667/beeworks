@@ -6,7 +6,7 @@ use crate::ui_state::{CanvasInteraction, ToastLevel, ToolKind, UiState};
 use bw_app::{
     Add3PointsReq, AddBezierPathReq, AddCommonShapeReq, AddEllipseModeReq, AddEllipseReq,
     AddFreehandReq, AddGridReq, AddImpactReq, AddLineReq, AddPolygonReq, AddRectReq, AddSpiralReq,
-    AddStarPolygonReq, AddVectorTextReq, AppState, UpsertCanvasDimReq,
+    AddStarPolygonReq, AddVectorTextReq, AppState,
 };
 use bw_cad::{BezierNode, EllipseMode, Point2, SubPath};
 use eframe::egui::{self, Pos2, Rect, Stroke};
@@ -372,31 +372,6 @@ fn commit_quick_shape(
             rays: ui_state.tool_cfg.impact_rays.max(4),
             pen_index: pen,
         }),
-        ToolKind::SmartDim => {
-            let _ = app.upsert_canvas_dimension(UpsertCanvasDimReq {
-                id: None,
-                kind: bw_app::CanvasDimKind::DistanceAligned,
-                a: bw_app::DimAnchor {
-                    entity_id: None,
-                    kind: bw_app::DimAnchorKind::BedPoint,
-                    subpath_idx: None,
-                    node_idx: None,
-                    fallback_pt: start,
-                },
-                b: Some(bw_app::DimAnchor {
-                    entity_id: None,
-                    kind: bw_app::DimAnchorKind::BedPoint,
-                    subpath_idx: None,
-                    node_idx: None,
-                    fallback_pt: end,
-                }),
-                target_expr: format!("{:.2}", start.distance_to(end)),
-                offset_pt: Point2::new((start.x + end.x) * 0.5, (start.y + end.y) * 0.5 - 8.0),
-                reference_only: Some(true),
-            });
-            ui_state.set_active_tool(ToolKind::Select);
-            return;
-        }
         _ => return,
     };
 
@@ -435,7 +410,7 @@ pub fn draw_interaction_overlay(
             let p2 = ui_state.camera.world_to_screen(m2, viewport);
             let r = Rect::from_two_pos(p1, p2);
             match tool {
-                ToolKind::Line | ToolKind::SmartDim => {
+                ToolKind::Line => {
                     painter.line_segment([p1, p2], Stroke::new(1.5, GOLD_PRIMARY));
                     let dist = m1.distance_to(m2) * f;
                     let ang = (m2.y - m1.y).atan2(m2.x - m1.x).to_degrees();

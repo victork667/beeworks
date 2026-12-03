@@ -1,6 +1,6 @@
 use bw_app::{
-    Anchor9Dto, GuardedMachineActionReq, GuideLineDto, PulseCalibrationDto, RegisterDiffDto,
-    RotaryCalibrationDto,
+    Anchor9Dto, CanvasDimKind, DimAnchor, GuardedMachineActionReq, GuideLineDto,
+    PulseCalibrationDto, RegisterDiffDto, RotaryCalibrationDto,
 };
 use bw_cad::{BBox2, BezierNode, CommonShapeKind, EllipseMode, Point2, SnapHit};
 use eframe::egui::{self, Pos2, Rect, TextureHandle};
@@ -266,7 +266,7 @@ impl Default for CanvasCamera {
             show_grid: true,
             show_rulers: true,
             show_guides: true,
-            show_dimensions: false,
+            show_dimensions: true,
             show_cam_overlay: false,
             grid_step_mm: 50.0,
             guides: Vec::new(),
@@ -415,6 +415,40 @@ pub enum CanvasInteraction {
         pts: Vec<Point2>,
         cur_world: Point2,
     },
+    SmartDimPickedOne {
+        target_a: Box<DimDraftTarget>,
+        cur_world: Point2,
+        shift_down: bool,
+    },
+    SmartDimPickedTwo {
+        target_a: Box<DimDraftTarget>,
+        target_b: Box<DimDraftTarget>,
+        cur_world: Point2,
+        shift_down: bool,
+    },
+}
+
+/// Orientação geométrica de uma aresta detectada pela Cota Inteligente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DimEdgeOrient {
+    Horizontal,
+    Vertical,
+    Diagonal,
+}
+
+/// Alvo geométrico capturado pelo hover/clique da ferramenta Cota Inteligente (`D`).
+#[derive(Debug, Clone)]
+pub struct DimDraftTarget {
+    pub anchor: DimAnchor,
+    pub second_anchor: Option<DimAnchor>,
+    pub entity_id: u64,
+    pub label: String,
+    pub highlight_pts: Vec<Point2>,
+    pub is_point_only: bool,
+    pub is_circle: bool,
+    pub circle_radius: f64,
+    pub object_dim_kind: Option<CanvasDimKind>,
+    pub edge_orient: Option<DimEdgeOrient>,
 }
 
 /// Valor de propriedade compartilhada entre múltiplos objetos (`Ambiguous` exibe `"—"`).
@@ -613,6 +647,8 @@ pub struct UiState {
     pub selected_nodes: Vec<(u64, usize, usize)>,
     pub selected_seg: Option<(u64, usize, usize)>,
     pub hovered_guide_idx: Option<usize>,
+    pub selected_dim_id: Option<u64>,
+    pub hovered_dim_id: Option<u64>,
     pub inline_dim_edit: Option<(u64, String, Pos2)>,
     pub view_bookmarks: Vec<ViewBookmark>,
     pub new_bookmark_name: String,
@@ -682,6 +718,8 @@ impl Default for UiState {
             selected_nodes: Vec::new(),
             selected_seg: None,
             hovered_guide_idx: None,
+            selected_dim_id: None,
+            hovered_dim_id: None,
             inline_dim_edit: None,
             view_bookmarks: Vec::new(),
             new_bookmark_name: "Vista 1".to_string(),
@@ -738,6 +776,9 @@ impl UiState {
             self.active_tool = tool;
             self.interaction = CanvasInteraction::Idle;
         }
+        if tool == ToolKind::SmartDim {
+            self.camera.show_dimensions = true;
+        }
         self.show_welcome = false;
     }
 
@@ -750,6 +791,9 @@ impl UiState {
                 self.last_non_pick_tool
             };
             self.active_tool = target;
+            if target == ToolKind::SmartDim {
+                self.camera.show_dimensions = true;
+            }
         } else {
             if !matches!(self.active_tool, ToolKind::Zoom | ToolKind::Pan | ToolKind::Simulate) {
                 self.last_non_pick_tool = self.active_tool;

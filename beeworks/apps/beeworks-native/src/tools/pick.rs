@@ -7,8 +7,8 @@
 
 use super::{
     apply_magnetic_snap, compute_preview_transform, compute_resize_params, draw_live_hud,
-    expand_group_selection, hit_test_entities_stack, hit_test_entity, ToolInputCtx,
-    START_DRAG_DISTANCE_PX,
+    expand_group_selection, hit_test_edge_entities_stack, hit_test_entities_stack,
+    hit_test_entity, marquee_matches_bbox, ToolInputCtx, START_DRAG_DISTANCE_PX,
 };
 use crate::theme::{BG_OBSIDIAN, GOLD_HOVER, GOLD_PRIMARY, STATE_PREVIEW, STATE_READY};
 use crate::ui::icons::draw_origin_reticle;
@@ -46,6 +46,8 @@ pub fn cursor_for_handle(anchor: Anchor9Dto) -> CursorIcon {
     }
 }
 
+const CENTER_HANDLE_RADIUS_PX: f32 = 10.0;
+
 pub fn hover_cursor(
     pos: Pos2,
     viewport: Rect,
@@ -76,6 +78,19 @@ pub fn hover_cursor(
                 SelectionTransformMode::RotateSkew => CursorIcon::PointingHand,
             };
         }
+        if r.center().distance(pos) <= CENTER_HANDLE_RADIUS_PX {
+            return CursorIcon::Move;
+        }
+    }
+    let world = ui_state.camera.screen_to_world(pos, viewport);
+    if hit_test_entity(
+        &app.active_tab().doc.entities,
+        world,
+        ui_state.camera.px_per_mm,
+    )
+    .is_some()
+    {
+        return CursorIcon::Move;
     }
     CursorIcon::Default
 }
@@ -159,6 +174,17 @@ pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
                     }
                 }
             }
+            return;
+        }
+        // Alça central `X` da seleção atual permite arrastar sem precisar mirar na linha externa.
+        if r.center().distance(pos) <= CENTER_HANDLE_RADIUS_PX {
+            ctx.ui_state.interaction = CanvasInteraction::DraggingSelection {
+                origin_world: raw_world,
+                cur_world: raw_world,
+                start_screen: pos,
+                start_bbox: bb,
+                duplicate_on_drop: false,
+            };
             return;
         }
     }
@@ -477,20 +503,14 @@ pub fn finish_interaction(
                 max_x: w1.x.max(w2.x),
                 max_y: w1.y.max(w2.y),
             };
-            let alt_cross = ctx.alt_down;
+            let is_crossing = cur_screen.x < start_screen.x || ctx.alt_down;
             let mut hit_ids: Vec<u64> = Vec::new();
             for ent in &ctx.app.active_tab().doc.entities {
                 if !ent.visible || ent.locked {
                     continue;
                 }
                 if let Some(eb) = ent.path.bbox(0.1) {
-                    let hit = if alt_cross {
-                        eb.intersects(sel_bb)
-                    } else {
-                        sel_bb.contains_point(Point2::new(eb.min_x, eb.min_y))
-                            && sel_bb.contains_point(Point2::new(eb.max_x, eb.max_y))
-                    };
-                    if hit {
+                    if marquee_matches_bbox(eb, sel_bb, is_crossing) {
                         hit_ids.extend(expand_group_selection(&ctx.app.active_tab().doc, ent.id, false));
                     }
                 }
@@ -520,11 +540,33 @@ pub fn clicked(ctx: &mut ToolInputCtx<'_>, raw_world: Point2) {
         })
         .map(|r| r.id);
 
-    let stack = hit_test_entities_stack(
-        &ctx.app.active_tab().doc.entities,
-        raw_world,
-        ctx.ui_state.camera.px_per_mm,
-    );
+    let stack = if ctx.alt_down {
+        hit_test_entities_stack(
+            &ctx.app.active_tab().doc.entities,
+            raw_world,
+            ctx.ui_state.camera.px_per_mm,
+        )
+    } else {
+        hit_test_edge_entities_stack(
+            &ctx.app.active_tab().doc.entities,
+            raw_world,
+            ctx.ui_state.camera.px_per_mm,
+        )
+    };
+
+    if stack.is_empty() && !ctx.shift_down && !ctx.alt_down {
+        if let Some(bb) = ctx.ui_state.selection_bbox(&ctx.app.active_tab().doc.entities) {
+            let click_s = ctx.ui_state.camera.world_to_screen(raw_world, ctx.viewport);
+            let center_s = ctx.ui_state.camera.world_to_screen(bb.center(), ctx.viewport);
+            if click_s.distance(center_s) <= CENTER_HANDLE_RADIUS_PX {
+                ctx.ui_state.transform_mode = match ctx.ui_state.transform_mode {
+                    SelectionTransformMode::Scale => SelectionTransformMode::RotateSkew,
+                    SelectionTransformMode::RotateSkew => SelectionTransformMode::Scale,
+                };
+                return;
+            }
+        }
+    }
 
     if let Some(&top_id) = stack.first() {
         // Alt+clique cicla entre objetos empilhados no mesmo ponto (*dig-through*)
@@ -700,8 +742,9 @@ pub fn draw_interaction_overlay(
             ..
         } => {
             let r = Rect::from_two_pos(*start_screen, *cur_screen);
-            painter.rect_filled(r, 0.0, STATE_PREVIEW.gamma_multiply(0.12));
-            if alt_down {
+            let is_crossing = cur_screen.x < start_screen.x || alt_down;
+            if is_crossing {
+                painter.rect_filled(r, 0.0, STATE_READY.gamma_multiply(0.10));
                 let pts = [
                     r.left_top(),
                     r.right_top(),
@@ -715,14 +758,18 @@ pub fn draw_interaction_overlay(
                     5.0,
                     4.0,
                 ));
-                draw_live_hud(ui, painter, "Seleção por Cruzamento (Alt)");
+                draw_live_hud(ui, painter, "Cruzamento (Dir→Esq)");
             } else {
+                painter.rect_filled(r, 0.0, STATE_PREVIEW.gamma_multiply(0.12));
                 painter.rect_stroke(
                     r,
                     0.0,
                     Stroke::new(1.0, STATE_PREVIEW),
                     egui::StrokeKind::Outside,
                 );
+                if r.width() > 6.0 || r.height() > 6.0 {
+                    draw_live_hud(ui, painter, "Janela (Esq→Dir)");
+                }
             }
         }
         CanvasInteraction::DraggingSelection {
@@ -779,6 +826,10 @@ pub fn context_menu(response: &egui::Response, app: &mut AppState, ui_state: &mu
         let has_sel = !ui_state.selected_ids.is_empty();
         let has_two = ui_state.selected_ids.len() >= 2;
         let exact_two = ui_state.selected_ids.len() == 2;
+        if let Some(dim_id) = ui_state.hovered_dim_id.or(ui_state.selected_dim_id) {
+            super::draw_dimension_context_items(ui, app, ui_state, dim_id);
+            ui.separator();
+        }
         if let Some(g_idx) = ui_state.hovered_guide_idx {
             if ui.button("Remover Linha-Guia").clicked() {
                 if g_idx < ui_state.camera.guides.len() {

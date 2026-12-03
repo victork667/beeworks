@@ -7,6 +7,7 @@ pub mod creators;
 pub mod nav;
 pub mod node_edit;
 pub mod pick;
+pub mod smart_dim;
 
 use crate::theme::{BG_OBSIDIAN, GOLD_HOVER, GOLD_PRIMARY};
 use crate::ui_state::{CanvasCamera, CanvasInteraction, ToolKind, UiState};
@@ -64,8 +65,41 @@ pub fn expand_group_selection(doc: &Document, hit_id: u64, ctrl_child: bool) -> 
     }
 }
 
-/// Retorna a pilha ordenada (topo primeiro) de entidades atingidas sob `world`.
-/// Prioriza contornos exatos sobre o interior fechado de formas maiores.
+/// Retorna apenas entidades cuja **borda** (`on_edge`) está sob `world`, ordenadas pela menor distância.
+/// Permite clicar ou abrir caixa de seleção dentro de objetos fechados sem preenchimento sem sequestrá-los.
+pub fn hit_test_edge_entities_stack(
+    entities: &[Entity],
+    world: Point2,
+    px_per_mm: f32,
+) -> Vec<u64> {
+    let tol = (6.5 / px_per_mm).max(0.8) as f64;
+    let mut edge_hits: Vec<(u64, f64)> = Vec::new();
+
+    for ent in entities.iter().rev() {
+        if !ent.visible || ent.locked {
+            continue;
+        }
+        let Some(bb) = ent.path.bbox(0.2) else {
+            continue;
+        };
+        if world.x < bb.min_x - tol
+            || world.x > bb.max_x + tol
+            || world.y < bb.min_y - tol
+            || world.y > bb.max_y + tol
+        {
+            continue;
+        }
+        if let Some((true, edge_dist)) = ent.path.hit_test(world, tol) {
+            edge_hits.push((ent.id, edge_dist));
+        }
+    }
+
+    edge_hits.sort_by(|a, b| a.1.total_cmp(&b.1));
+    edge_hits.into_iter().map(|(id, _)| id).collect()
+}
+
+/// Retorna a pilha ordenada (topo primeiro) de entidades atingidas sob `world` para `Alt+Clique`
+/// (*dig-through*), priorizando contornos exatos sobre o interior fechado de formas maiores.
 pub fn hit_test_entities_stack(entities: &[Entity], world: Point2, px_per_mm: f32) -> Vec<u64> {
     let tol = (6.5 / px_per_mm).max(0.8) as f64;
     let mut edge_hits: Vec<(u64, f64)> = Vec::new();
@@ -106,11 +140,21 @@ pub fn hit_test_entities_stack(entities: &[Entity], world: Point2, px_per_mm: f3
     stack
 }
 
-/// Hit-test rápido da entidade mais relevante sob o cursor.
+/// Hit-test normal pela borda/contorno (não captura interior vazio de formas sem preenchimento).
 pub fn hit_test_entity(entities: &[Entity], world: Point2, px_per_mm: f32) -> Option<u64> {
-    hit_test_entities_stack(entities, world, px_per_mm)
+    hit_test_edge_entities_stack(entities, world, px_per_mm)
         .into_iter()
         .next()
+}
+
+/// Regra direcional de Marquee: Esq→Dir exige contenção 100%; Dir→Esq (ou `crossing`) inclui qualquer toque.
+pub fn marquee_matches_bbox(eb: BBox2, sel_bb: BBox2, crossing: bool) -> bool {
+    if crossing {
+        eb.intersects(sel_bb)
+    } else {
+        sel_bb.contains_point(Point2::new(eb.min_x, eb.min_y))
+            && sel_bb.contains_point(Point2::new(eb.max_x, eb.max_y))
+    }
 }
 
 /// Orquestrador magnético (`AnchorManager`): nós, meios, centros, cantos, bordas (`Edge`),
@@ -417,7 +461,7 @@ pub fn draw_live_hud(ui: &egui::Ui, painter: &egui::Painter, text: &str) {
     let Some(pos) = ui.input(|i| i.pointer.latest_pos()) else {
         return;
     };
-    let anchor = Pos2::new(pos.x + 14.0, pos.y + 18.0);
+    let anchor = Pos2::new(pos.x + 34.0, pos.y + 18.0);
     let badge = Rect::from_min_size(anchor, Vec2::new((text.len() as f32) * 6.4 + 12.0, 19.0));
     painter.rect_filled(badge, 3.0, BG_OBSIDIAN);
     painter.rect_stroke(badge, 3.0, Stroke::new(1.0, GOLD_PRIMARY), egui::StrokeKind::Inside);
@@ -438,6 +482,7 @@ pub fn dispatch_drag_started(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: P
         ToolKind::NodeEdit => node_edit::start_drag(ctx, pos, snapped),
         ToolKind::Freehand => creators::start_freehand_drag(ctx, snapped),
         ToolKind::Select => pick::start_drag(ctx, pos, raw_world),
+        ToolKind::SmartDim => smart_dim::start_drag(ctx, raw_world),
         _ => creators::start_shape_drag(ctx, snapped),
     }
 }
@@ -462,12 +507,22 @@ pub fn dispatch_dragged(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2
         CanvasInteraction::DrawingShape { .. } | CanvasInteraction::DrawingFreehand { .. } => {
             creators::dragged(ctx, raw_world);
         }
+        CanvasInteraction::SmartDimPickedOne { .. } => {
+            smart_dim::dragged(ctx, raw_world);
+        }
         _ => {}
     }
 }
 
 /// Despacha encerramento de arrasto (commit único atômico para Undo).
 pub fn dispatch_drag_stopped(ctx: &mut ToolInputCtx<'_>, end_pos: Option<Pos2>) {
+    if matches!(
+        ctx.ui_state.interaction,
+        CanvasInteraction::SmartDimPickedOne { .. }
+    ) {
+        smart_dim::finish_drag(ctx, end_pos);
+        return;
+    }
     let finished = std::mem::replace(&mut ctx.ui_state.interaction, CanvasInteraction::Idle);
     match finished {
         CanvasInteraction::Panning { .. } => {
@@ -501,6 +556,7 @@ pub fn dispatch_clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2
         ToolKind::Measure => nav::measure_click(ctx, snapped),
         ToolKind::Select => pick::clicked(ctx, raw_world),
         ToolKind::NodeEdit => node_edit::clicked(ctx, pos, raw_world),
+        ToolKind::SmartDim => smart_dim::clicked(ctx, raw_world),
         _ => creators::clicked(ctx, snapped),
     }
 }
@@ -514,16 +570,78 @@ pub fn dispatch_double_clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world:
     }
 }
 
-/// Despacha menu de contexto por ferramenta ativa.
+/// Despacha menu de contexto por ferramenta ativa (priorizando cotas sob hover/seleção).
 pub fn dispatch_context_menu(response: &egui::Response, app: &mut AppState, ui_state: &mut UiState) {
     if !matches!(ui_state.interaction, CanvasInteraction::Idle) {
         return;
+    }
+    if ui_state.active_tool != ToolKind::Select {
+        if let Some(dim_id) = ui_state.hovered_dim_id.or(ui_state.selected_dim_id) {
+            response.context_menu(|ui| {
+                draw_dimension_context_items(ui, app, ui_state, dim_id);
+            });
+            return;
+        }
     }
     match ui_state.active_tool {
         ToolKind::Select => pick::context_menu(response, app, ui_state),
         ToolKind::NodeEdit => node_edit::context_menu(response, app, ui_state),
         ToolKind::Zoom => nav::zoom_context_menu(response, app, ui_state),
         _ => {}
+    }
+}
+
+/// Itens de menu contextual compartilhados para edição e exclusão de uma cota.
+pub fn draw_dimension_context_items(
+    ui: &mut egui::Ui,
+    app: &mut AppState,
+    ui_state: &mut UiState,
+    dim_id: u64,
+) {
+    let Some(dim) = app
+        .active_tab()
+        .dimensions
+        .iter()
+        .find(|d| d.id == dim_id)
+        .cloned()
+    else {
+        return;
+    };
+    if ui.button("Editar Valor da Cota...").clicked() {
+        let pos = ui
+            .input(|i| i.pointer.latest_pos())
+            .unwrap_or_else(|| Pos2::new(400.0, 300.0));
+        ui_state.selected_dim_id = Some(dim_id);
+        ui_state.inline_dim_edit = Some((dim_id, dim.target_expr.clone(), pos));
+        ui.close();
+    }
+    let ref_lbl = if dim.reference_only {
+        "Tornar Cota Paramétrica (Dirigida)"
+    } else {
+        "Marcar Apenas Referência (Ref)"
+    };
+    if ui.button(ref_lbl).clicked() {
+        let _ = app.upsert_canvas_dimension(bw_app::UpsertCanvasDimReq {
+            id: Some(dim_id),
+            kind: dim.kind,
+            a: dim.a,
+            b: dim.b,
+            target_expr: dim.target_expr,
+            offset_pt: dim.offset_pt,
+            reference_only: Some(!dim.reference_only),
+        });
+        ui.close();
+    }
+    if ui.button("Excluir Cota  (Del)").clicked() {
+        app.delete_canvas_dimension(dim_id);
+        if ui_state.selected_dim_id == Some(dim_id) {
+            ui_state.selected_dim_id = None;
+        }
+        if ui_state.hovered_dim_id == Some(dim_id) {
+            ui_state.hovered_dim_id = None;
+        }
+        ui_state.inline_dim_edit = None;
+        ui.close();
     }
 }
 
@@ -557,7 +675,15 @@ pub fn draw_tool_interaction_overlay(
         | CanvasInteraction::Picking3Points { .. } => {
             creators::draw_interaction_overlay(ui, painter, viewport, app, ui_state, f, u);
         }
-        _ => {}
+        CanvasInteraction::SmartDimPickedOne { .. }
+        | CanvasInteraction::SmartDimPickedTwo { .. } => {
+            smart_dim::draw_overlay(ui, painter, viewport, app, ui_state, f, u);
+        }
+        _ => {
+            if ui_state.active_tool == ToolKind::SmartDim {
+                smart_dim::draw_overlay(ui, painter, viewport, app, ui_state, f, u);
+            }
+        }
     }
 }
 
@@ -601,6 +727,7 @@ pub fn resolve_tool_cursor(
                     }
                 }
                 ToolKind::NodeEdit => CursorIcon::PointingHand,
+                ToolKind::SmartDim => smart_dim::cursor_icon(),
                 ToolKind::Text => CursorIcon::Text,
                 ToolKind::Select => CursorIcon::Default,
                 _ => CursorIcon::Crosshair,
@@ -658,5 +785,41 @@ mod tests {
         // Point inside both rectangles: smaller area (`inner`) must come first, then `outer`.
         let stack = hit_test_entities_stack(&doc.entities, Point2::new(40.0, 40.0), 1.0);
         assert_eq!(stack, vec![inner, outer]);
+
+        // Wireframe normal hit-test inside empty interior of `outer` must NOT hijack `outer`
+        assert_eq!(hit_test_entity(&doc.entities, Point2::new(10.0, 10.0), 1.0), None);
+        // Clicking the border of `inner` selects `inner` directly
+        assert_eq!(
+            hit_test_entity(&doc.entities, Point2::new(20.0, 35.0), 1.0),
+            Some(inner)
+        );
+    }
+
+    #[test]
+    fn directional_marquee_distinguishes_window_vs_crossing() {
+        let sel = BBox2 {
+            min_x: 10.0,
+            min_y: 10.0,
+            max_x: 50.0,
+            max_y: 50.0,
+        };
+        let inside = BBox2 {
+            min_x: 15.0,
+            min_y: 15.0,
+            max_x: 35.0,
+            max_y: 35.0,
+        };
+        let touching = BBox2 {
+            min_x: 0.0,
+            min_y: 20.0,
+            max_x: 20.0,
+            max_y: 40.0,
+        };
+        // Window (Esq -> Dir, crossing = false): only completely enclosed shapes match
+        assert!(marquee_matches_bbox(inside, sel, false));
+        assert!(!marquee_matches_bbox(touching, sel, false));
+        // Crossing (Dir -> Esq, crossing = true): touching shapes also match
+        assert!(marquee_matches_bbox(inside, sel, true));
+        assert!(marquee_matches_bbox(touching, sel, true));
     }
 }

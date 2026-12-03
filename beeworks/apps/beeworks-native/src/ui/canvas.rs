@@ -4,9 +4,9 @@ use crate::theme::{
 };
 use crate::tools::{
     self, apply_magnetic_snap, compute_preview_transform, creators, draw_flat_polylines,
-    draw_tool_interaction_overlay, node_edit, pick, resolve_tool_cursor, ToolInputCtx,
+    draw_tool_interaction_overlay, node_edit, pick, resolve_tool_cursor, smart_dim, ToolInputCtx,
 };
-use crate::ui::icons::draw_origin_reticle;
+use crate::ui::icons::{draw_origin_reticle, draw_tool_icon};
 use crate::ui_state::{CanvasInteraction, ToolKind, UiState};
 use bw_app::{AppState, MoveCanvasDimReq, UpsertCanvasDimReq};
 use bw_cad::{
@@ -104,6 +104,7 @@ pub fn show_canvas(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
     draw_tool_interaction_overlay(ui, &painter, viewport, app, ui_state);
     draw_measure_overlay(&painter, viewport, ui_state);
     draw_snap_indicator(&painter, viewport, ui_state);
+    draw_cursor_tool_badge(&painter, &response, viewport, ui_state);
     update_canvas_cursor(ui, &response, viewport, app, ui_state);
 
     if ui_state.camera.show_rulers {
@@ -388,12 +389,6 @@ fn draw_canvas_dimensions(
     let f = ui_state.unit_mode.factor();
     let u = ui_state.unit_mode.label();
     for dim in &tab.dimensions {
-        let p_a = ui_state.camera.world_to_screen(dim.a.fallback_pt, viewport);
-        let p_b = dim
-            .b
-            .as_ref()
-            .map(|b| ui_state.camera.world_to_screen(b.fallback_pt, viewport))
-            .unwrap_or(p_a);
         let off_pt = if let CanvasInteraction::MovingDim { dim_id, pos_mm } = &ui_state.interaction {
             if *dim_id == dim.id {
                 *pos_mm
@@ -403,20 +398,22 @@ fn draw_canvas_dimensions(
         } else {
             dim.offset_pt
         };
-        let p_off = ui_state.camera.world_to_screen(off_pt, viewport);
-        let col = if dim.reference_only { STATE_READY } else { STATE_PREVIEW };
-        painter.line_segment([p_a, p_off], Stroke::new(1.0, col.gamma_multiply(0.6)));
-        painter.line_segment([p_b, p_off], Stroke::new(1.0, col.gamma_multiply(0.6)));
-        let label = format!("{:.2} {u}", dim.value_mm * f);
-        let pill = Rect::from_center_size(p_off, Vec2::new((label.len() as f32) * 6.5 + 10.0, 17.0));
-        painter.rect_filled(pill, 2.0, BG_OBSIDIAN);
-        painter.rect_stroke(pill, 2.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
-        painter.text(
-            p_off,
-            egui::Align2::CENTER_CENTER,
-            label,
-            egui::FontId::monospace(10.0),
-            col,
+        smart_dim::draw_technical_dimension(
+            painter,
+            viewport,
+            &ui_state.camera,
+            &tab.doc,
+            dim.kind,
+            &dim.a,
+            dim.b.as_ref(),
+            off_pt,
+            dim.value_mm,
+            f,
+            u,
+            dim.reference_only,
+            ui_state.selected_dim_id == Some(dim.id),
+            ui_state.hovered_dim_id == Some(dim.id),
+            false,
         );
     }
 }
@@ -568,9 +565,12 @@ fn find_dim_at(
     if !ui_state.camera.show_dimensions {
         return None;
     }
-    for dim in &app.active_tab().dimensions {
-        let p_off = ui_state.camera.world_to_screen(dim.offset_pt, viewport);
-        if p_off.distance(pos) <= 22.0 {
+    let tab = app.active_tab();
+    let f = ui_state.unit_mode.factor();
+    let u = ui_state.unit_mode.label();
+    for dim in tab.dimensions.iter().rev() {
+        let rect = smart_dim::dim_pill_rect(dim, viewport, &ui_state.camera, &tab.doc, f, u);
+        if rect.contains(pos) {
             return Some((dim.id, dim.target_expr.clone(), dim.offset_pt));
         }
     }
@@ -594,6 +594,16 @@ fn handle_canvas_input(
 
     if let Some(hover_pos) = response.hover_pos() {
         ui_state.hovered_guide_idx = find_hovered_guide(hover_pos, viewport, ui_state);
+        let in_dim_pick = matches!(
+            ui_state.interaction,
+            CanvasInteraction::SmartDimPickedOne { .. }
+                | CanvasInteraction::SmartDimPickedTwo { .. }
+        );
+        ui_state.hovered_dim_id = if in_dim_pick {
+            None
+        } else {
+            find_dim_at(hover_pos, viewport, app, ui_state).map(|(id, _, _)| id)
+        };
         let raw_world = ui_state.camera.screen_to_world(hover_pos, viewport);
         let snapped = if ui_state.active_tool != ToolKind::Select {
             apply_magnetic_snap(raw_world, app, ui_state, None)
@@ -604,6 +614,7 @@ fn handle_canvas_input(
             raw_world
         };
         ui_state.pointer_world_mm = Some(snapped);
+        smart_dim::handle_hover_move(app, ui_state, raw_world, shift_down);
 
         if ui_state.active_tool == ToolKind::Measure
             && ui_state.measure.p1.is_some()
@@ -625,6 +636,7 @@ fn handle_canvas_input(
         }
     } else if matches!(ui_state.interaction, CanvasInteraction::Idle) {
         ui_state.hovered_guide_idx = None;
+        ui_state.hovered_dim_id = None;
     }
 
     if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -652,11 +664,20 @@ fn handle_canvas_input(
                 } else {
                     ui_state.interaction = CanvasInteraction::Panning { last_pos: pos };
                 }
-            } else if let Some((dim_id, _, off_pt)) = find_dim_at(pos, viewport, app, ui_state) {
-                ui_state.interaction = CanvasInteraction::MovingDim {
-                    dim_id,
-                    pos_mm: off_pt,
-                };
+            } else if !matches!(
+                ui_state.interaction,
+                CanvasInteraction::SmartDimPickedOne { .. }
+                    | CanvasInteraction::SmartDimPickedTwo { .. }
+            ) && find_dim_at(pos, viewport, app, ui_state).is_some()
+            {
+                if let Some((dim_id, _, off_pt)) = find_dim_at(pos, viewport, app, ui_state) {
+                    ui_state.selected_dim_id = Some(dim_id);
+                    ui_state.selected_ids.clear();
+                    ui_state.interaction = CanvasInteraction::MovingDim {
+                        dim_id,
+                        pos_mm: off_pt,
+                    };
+                }
             } else if let Some(g_idx) = find_hovered_guide(pos, viewport, ui_state) {
                 let g = &ui_state.camera.guides[g_idx];
                 ui_state.interaction = CanvasInteraction::MovingGuide {
@@ -756,6 +777,7 @@ fn handle_canvas_input(
         if let Some(pos) = response.interact_pointer_pos() {
             let raw_world = ui_state.camera.screen_to_world(pos, viewport);
             if let Some((dim_id, expr, _)) = find_dim_at(pos, viewport, app, ui_state) {
+                ui_state.selected_dim_id = Some(dim_id);
                 ui_state.inline_dim_edit = Some((dim_id, expr, pos));
                 return;
             }
@@ -789,6 +811,19 @@ fn handle_canvas_input(
 
     if response.clicked() {
         if let Some(pos) = response.interact_pointer_pos() {
+            let in_dim_pick = matches!(
+                ui_state.interaction,
+                CanvasInteraction::SmartDimPickedOne { .. }
+                    | CanvasInteraction::SmartDimPickedTwo { .. }
+            );
+            if !in_dim_pick {
+                if let Some((dim_id, _, _)) = find_dim_at(pos, viewport, app, ui_state) {
+                    ui_state.selected_dim_id = Some(dim_id);
+                    ui_state.selected_ids.clear();
+                    return;
+                }
+                ui_state.selected_dim_id = None;
+            }
             let raw_world = ui_state.camera.screen_to_world(pos, viewport);
             let snapped = apply_magnetic_snap(raw_world, app, ui_state, None);
             let mut ctx = ToolInputCtx {
@@ -826,7 +861,15 @@ fn update_canvas_cursor(
         });
         return;
     }
+    if matches!(ui_state.interaction, CanvasInteraction::MovingDim { .. }) {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        return;
+    }
     if matches!(ui_state.interaction, CanvasInteraction::Idle) {
+        if ui_state.hovered_dim_id.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            return;
+        }
         if let Some(idx) = ui_state.hovered_guide_idx {
             if let Some(g) = ui_state.camera.guides.get(idx) {
                 ui.ctx().set_cursor_icon(if g.axis == "h" {
@@ -842,12 +885,55 @@ fn update_canvas_cursor(
     ui.ctx().set_cursor_icon(icon);
 }
 
+/// Desenha o mini ícone da ferramenta ativa no canto inferior direito do ponteiro dentro do canvas.
+fn draw_cursor_tool_badge(
+    painter: &egui::Painter,
+    response: &egui::Response,
+    viewport: Rect,
+    ui_state: &UiState,
+) {
+    if ui_state.active_tool == ToolKind::Select || ui_state.inline_dim_edit.is_some() {
+        return;
+    }
+    let Some(pos) = response.hover_pos() else {
+        return;
+    };
+    if !viewport.contains(pos) {
+        return;
+    }
+    let badge_rect = Rect::from_min_size(pos + Vec2::new(12.0, 12.0), Vec2::splat(18.0));
+    painter.rect_filled(badge_rect, 3.0, BG_OBSIDIAN.gamma_multiply(0.92));
+    painter.rect_stroke(
+        badge_rect,
+        3.0,
+        Stroke::new(1.0, GOLD_PRIMARY.gamma_multiply(0.75)),
+        egui::StrokeKind::Inside,
+    );
+    draw_tool_icon(
+        painter,
+        badge_rect.shrink(1.5),
+        ui_state.active_tool,
+        GOLD_HOVER,
+        false,
+    );
+}
+
 fn show_inline_dim_editor(ctx: &egui::Context, app: &mut AppState, ui_state: &mut UiState) {
     let Some((dim_id, mut expr, pos)) = ui_state.inline_dim_edit.clone() else {
         return;
     };
     let mut commit = false;
     let mut cancel = false;
+    let mut delete_dim = false;
+    let mut toggle_ref = false;
+    let is_ref = app
+        .active_tab()
+        .dimensions
+        .iter()
+        .find(|d| d.id == dim_id)
+        .map(|d| d.reference_only)
+        .unwrap_or(false);
+
     egui::Area::new(egui::Id::unique("inline_dim_edit_area"))
         .order(egui::Order::Foreground)
         .fixed_pos(Pos2::new(pos.x - 50.0, pos.y - 14.0))
@@ -874,13 +960,37 @@ fn show_inline_dim_editor(ctx: &egui::Context, app: &mut AppState, ui_state: &mu
                         if ui.small_button("OK").clicked() {
                             commit = true;
                         }
+                        let ref_lbl = if is_ref { "Ref✓" } else { "Ref" };
+                        if ui
+                            .small_button(ref_lbl)
+                            .on_hover_text("Alternar cota apenas de referência (não redimensiona)")
+                            .clicked()
+                        {
+                            toggle_ref = true;
+                        }
+                        if ui
+                            .small_button("Excluir")
+                            .on_hover_text("Remover esta cota (Del)")
+                            .clicked()
+                        {
+                            delete_dim = true;
+                        }
                     });
                 });
         });
 
     if cancel {
         ui_state.inline_dim_edit = None;
-    } else if commit {
+    } else if delete_dim {
+        app.delete_canvas_dimension(dim_id);
+        if ui_state.selected_dim_id == Some(dim_id) {
+            ui_state.selected_dim_id = None;
+        }
+        if ui_state.hovered_dim_id == Some(dim_id) {
+            ui_state.hovered_dim_id = None;
+        }
+        ui_state.inline_dim_edit = None;
+    } else if commit || toggle_ref {
         if let Some(dim) = app
             .active_tab()
             .dimensions
@@ -888,6 +998,11 @@ fn show_inline_dim_editor(ctx: &egui::Context, app: &mut AppState, ui_state: &mu
             .find(|d| d.id == dim_id)
             .cloned()
         {
+            let next_ref = if toggle_ref {
+                !dim.reference_only
+            } else {
+                false
+            };
             let _ = app.upsert_canvas_dimension(UpsertCanvasDimReq {
                 id: Some(dim_id),
                 kind: dim.kind,
@@ -895,7 +1010,7 @@ fn show_inline_dim_editor(ctx: &egui::Context, app: &mut AppState, ui_state: &mu
                 b: dim.b,
                 target_expr: expr,
                 offset_pt: dim.offset_pt,
-                reference_only: Some(false),
+                reference_only: Some(next_ref),
             });
         }
         ui_state.inline_dim_edit = None;

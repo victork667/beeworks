@@ -76,6 +76,7 @@ impl BeeWorksNativeApp {
             }
             self.ui_state.active_tool = ToolKind::Select;
             self.ui_state.selected_ids.clear();
+            self.ui_state.selected_dim_id = None;
             self.ui_state.selected_nodes.clear();
             self.ui_state.selected_node = None;
             self.ui_state.transform_mode = SelectionTransformMode::Scale;
@@ -211,6 +212,25 @@ impl BeeWorksNativeApp {
                     bars::open_quick_nudge_modal(&mut self.ui_state);
                 }
             } else if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
+                if let Some(dim_id) = self
+                    .ui_state
+                    .selected_dim_id
+                    .or(self.ui_state.hovered_dim_id)
+                {
+                    if self
+                        .app
+                        .active_tab()
+                        .dimensions
+                        .iter()
+                        .any(|d| d.id == dim_id)
+                    {
+                        self.app.delete_canvas_dimension(dim_id);
+                        self.ui_state.selected_dim_id = None;
+                        self.ui_state.hovered_dim_id = None;
+                        self.ui_state.inline_dim_edit = None;
+                        return;
+                    }
+                }
                 if let Some(g_idx) = self.ui_state.hovered_guide_idx {
                     if g_idx < self.ui_state.camera.guides.len() {
                         self.ui_state.camera.guides.remove(g_idx);
