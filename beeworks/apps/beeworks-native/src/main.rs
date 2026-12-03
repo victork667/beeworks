@@ -3,6 +3,7 @@
 mod app;
 mod machine_worker;
 mod theme;
+mod tools;
 mod ui;
 mod ui_state;
 

@@ -149,11 +149,10 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
                 if resp.clicked() && corner_hit {
                     egui::Popup::toggle_id(ui.ctx(), menu_id);
                 } else if resp.clicked() {
-                    ui_state.active_tool = active_in_group;
+                    ui_state.set_active_tool(active_in_group);
                     if active_in_group == ToolKind::Simulate {
                         ui_state.camera.show_cam_overlay = true;
                     }
-                    ui_state.show_welcome = false;
                 } else if resp.secondary_clicked() {
                     egui::Popup::toggle_id(ui.ctx(), menu_id);
                 }
@@ -182,18 +181,16 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
                                 )
                                 .clicked()
                             {
-                                ui_state.active_tool = *sub;
-                                ui_state.show_welcome = false;
+                                ui_state.set_active_tool(*sub);
                                 ui.close();
                             }
                         }
                     });
             } else if resp.clicked() {
-                ui_state.active_tool = active_in_group;
+                ui_state.set_active_tool(active_in_group);
                 if active_in_group == ToolKind::Simulate {
                     ui_state.camera.show_cam_overlay = true;
                 }
-                ui_state.show_welcome = false;
             }
         }
     });

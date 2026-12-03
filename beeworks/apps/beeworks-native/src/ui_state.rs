@@ -333,6 +333,7 @@ pub enum CanvasInteraction {
     DraggingSelection {
         origin_world: Point2,
         cur_world: Point2,
+        start_screen: Pos2,
         start_bbox: BBox2,
         duplicate_on_drop: bool,
     },
@@ -396,6 +397,7 @@ pub enum CanvasInteraction {
     MarqueeSelect {
         start_screen: Pos2,
         cur_screen: Pos2,
+        last_pointer: Pos2,
     },
     DrawingShape {
         tool: ToolKind,
@@ -415,6 +417,26 @@ pub enum CanvasInteraction {
     },
 }
 
+/// Valor de propriedade compartilhada entre múltiplos objetos (`Ambiguous` exibe `"—"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropValue<T> {
+    Uniform(T),
+    Ambiguous,
+}
+
+/// Origem de ativação temporária para `SaveExitAndReturnState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolReturnTrigger {
+    OneShotZoom,
+}
+
+/// Entrada da pilha de retorno automático de ferramenta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolReturnEntry {
+    pub prev_tool: ToolKind,
+    pub trigger: ToolReturnTrigger,
+}
+
 #[derive(Debug, Clone)]
 pub struct PropertyBarBuffers {
     pub x_str: String,
@@ -425,6 +447,9 @@ pub struct PropertyBarBuffers {
     pub radii4: [f64; 4],
     pub lock_corners: bool,
     pub lock_aspect: bool,
+    pub corners_ambiguous: bool,
+    pub layer_state: PropValue<u32>,
+    pub construction_state: PropValue<bool>,
     pub synced_hash: u64,
 }
 
@@ -439,6 +464,9 @@ impl Default for PropertyBarBuffers {
             radii4: [0.0; 4],
             lock_corners: true,
             lock_aspect: true,
+            corners_ambiguous: false,
+            layer_state: PropValue::Ambiguous,
+            construction_state: PropValue::Uniform(false),
             synced_hash: u64::MAX,
         }
     }
@@ -554,15 +582,22 @@ impl Default for MachineUiFields {
     }
 }
 
-/// Entrada em cache de polilinhas planificadas para renderização rápida.
+/// Entrada em cache de polilinhas planificadas e bounding box para renderização rápida.
 pub struct FlattenCacheEntry {
     pub hash: u64,
     pub tol_bucket: u32,
+    pub bbox_mm: Option<BBox2>,
     pub subpaths: Vec<(Vec<Point2>, bool)>,
 }
 
 pub struct UiState {
     pub active_tool: ToolKind,
+    pub last_non_pick_tool: ToolKind,
+    pub tool_return_stack: Vec<ToolReturnEntry>,
+    pub selection_groups: [Vec<u64>; 10],
+    pub alt_click_cycle_idx: usize,
+    pub last_click_world: Option<Point2>,
+    pub zoom_objects_pending: bool,
     pub dock_tab: DockTab,
     pub right_dock_collapsed: bool,
     pub show_welcome: bool,
@@ -587,6 +622,7 @@ pub struct UiState {
     pub camera: CanvasCamera,
     pub snap: SnapSettingsUi,
     pub interaction: CanvasInteraction,
+    pub suspended_interaction: Option<CanvasInteraction>,
     pub measure: MeasureState,
     pub pointer_world_mm: Option<Point2>,
     pub hovered_snap: Option<SnapHit>,
@@ -625,6 +661,12 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             active_tool: ToolKind::Select,
+            last_non_pick_tool: ToolKind::Rect,
+            tool_return_stack: Vec::new(),
+            selection_groups: Default::default(),
+            alt_click_cycle_idx: 0,
+            last_click_world: None,
+            zoom_objects_pending: false,
             dock_tab: DockTab::Laser,
             right_dock_collapsed: false,
             show_welcome: false,
@@ -649,6 +691,7 @@ impl Default for UiState {
             camera: CanvasCamera::default(),
             snap: SnapSettingsUi::default(),
             interaction: CanvasInteraction::Idle,
+            suspended_interaction: None,
             measure: MeasureState::default(),
             pointer_world_mm: None,
             hovered_snap: None,
@@ -686,6 +729,89 @@ impl Default for UiState {
 }
 
 impl UiState {
+    /// Alterna ferramenta registrando `last_non_pick_tool` para o toggle rápido via Barra de Espaço.
+    pub fn set_active_tool(&mut self, tool: ToolKind) {
+        if self.active_tool != tool {
+            if !matches!(tool, ToolKind::Select | ToolKind::Zoom | ToolKind::Pan | ToolKind::Simulate) {
+                self.last_non_pick_tool = tool;
+            }
+            self.active_tool = tool;
+            self.interaction = CanvasInteraction::Idle;
+        }
+        self.show_welcome = false;
+    }
+
+    /// Alterna `Pick Tool` <-> última ferramenta de criação/edição usada (padrão Corel).
+    pub fn toggle_space_pick(&mut self) {
+        if self.active_tool == ToolKind::Select {
+            let target = if self.last_non_pick_tool == ToolKind::Select {
+                ToolKind::Rect
+            } else {
+                self.last_non_pick_tool
+            };
+            self.active_tool = target;
+        } else {
+            if !matches!(self.active_tool, ToolKind::Zoom | ToolKind::Pan | ToolKind::Simulate) {
+                self.last_non_pick_tool = self.active_tool;
+            }
+            self.active_tool = ToolKind::Select;
+        }
+        self.interaction = CanvasInteraction::Idle;
+    }
+
+    /// Salva estado atual antes de ativar ferramenta temporária (`F2` zoom 1x).
+    pub fn push_tool_return(&mut self, trigger: ToolReturnTrigger, next: ToolKind) {
+        self.tool_return_stack.push(ToolReturnEntry {
+            prev_tool: self.active_tool,
+            trigger,
+        });
+        self.active_tool = next;
+        self.show_welcome = false;
+    }
+
+    /// Restaura ferramenta anterior se a pilha tiver entrada correspondente ao gatilho.
+    pub fn pop_tool_return(&mut self, expected: ToolReturnTrigger) -> bool {
+        if let Some(top) = self.tool_return_stack.last().copied() {
+            if top.trigger == expected {
+                self.tool_return_stack.pop();
+                self.active_tool = top.prev_tool;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Salva seleção atual em um dos 10 grupos (`0..=9`).
+    pub fn save_selection_group(&mut self, slot: usize) {
+        if slot < self.selection_groups.len() {
+            self.selection_groups[slot] = self.selected_ids.clone();
+            self.notify(
+                ToastLevel::Info,
+                format!("Grupo de seleção {} salvo ({} objeto(s)).", slot, self.selected_ids.len()),
+            );
+        }
+    }
+
+    /// Recupera seleção do slot `0..=9`, filtrando IDs existentes e desbloqueados.
+    pub fn recall_selection_group(&mut self, slot: usize, entities: &[bw_cad::Entity]) {
+        if slot >= self.selection_groups.len() {
+            return;
+        }
+        let valid: Vec<u64> = self.selection_groups[slot]
+            .iter()
+            .copied()
+            .filter(|id| entities.iter().any(|e| e.id == *id && e.visible && !e.locked))
+            .collect();
+        self.selected_ids = valid;
+        self.active_tool = ToolKind::Select;
+        self.transform_mode = SelectionTransformMode::Scale;
+        self.rotate_pivot_mm = None;
+        self.notify(
+            ToastLevel::Info,
+            format!("Grupo {} carregado ({} objeto(s)).", slot, self.selected_ids.len()),
+        );
+    }
+
     pub fn notify(&mut self, level: ToastLevel, msg: impl Into<String>) {
         self.toast = Some(ToastState {
             message: msg.into(),
@@ -737,14 +863,48 @@ impl UiState {
     pub fn sync_prop_buffers(&mut self, doc: &bw_cad::Document) {
         let bbox = self.selection_bbox(&doc.entities);
         let factor = self.unit_mode.factor();
-        let radii = if self.selected_ids.len() == 1 {
-            doc.entities
-                .iter()
-                .find(|e| e.id == self.selected_ids[0])
-                .and_then(|e| e.corner_radii)
+        let selected_ents: Vec<&bw_cad::Entity> = doc
+            .entities
+            .iter()
+            .filter(|e| self.selected_ids.contains(&e.id))
+            .collect();
+
+        let radii = if selected_ents.len() == 1 {
+            selected_ents[0].corner_radii
         } else {
             None
         };
+        let mut corners_ambiguous = false;
+        if selected_ents.len() > 1 {
+            let first_cr = selected_ents[0].corner_radii;
+            corners_ambiguous = selected_ents[1..].iter().any(|e| e.corner_radii != first_cr);
+        }
+
+        let layer_state = match selected_ents.first() {
+            Some(first) => {
+                if selected_ents[1..].iter().all(|e| e.layer_id == first.layer_id) {
+                    PropValue::Uniform(first.layer_id)
+                } else {
+                    PropValue::Ambiguous
+                }
+            }
+            None => PropValue::Ambiguous,
+        };
+
+        let construction_state = match selected_ents.first() {
+            Some(first) => {
+                if selected_ents[1..]
+                    .iter()
+                    .all(|e| e.is_construction == first.is_construction)
+                {
+                    PropValue::Uniform(first.is_construction)
+                } else {
+                    PropValue::Ambiguous
+                }
+            }
+            None => PropValue::Uniform(false),
+        };
+
         let r_hash = radii
             .map(|r| {
                 r[0].to_bits()
@@ -753,6 +913,15 @@ impl UiState {
                     ^ r[3].to_bits().rotate_left(9)
             })
             .unwrap_or(1);
+        let meta_hash = (corners_ambiguous as u64)
+            ^ match layer_state {
+                PropValue::Uniform(l) => (l as u64).rotate_left(31),
+                PropValue::Ambiguous => 0xAA00_0000_0000_0000,
+            }
+            ^ match construction_state {
+                PropValue::Uniform(c) => (c as u64).rotate_left(41),
+                PropValue::Ambiguous => 0x5500_0000_0000_0000,
+            };
 
         let hash = match bbox {
             Some(b) => {
@@ -764,10 +933,14 @@ impl UiState {
                     ^ ((self.anchor9 as u64).rotate_left(23))
                     ^ ((self.unit_mode as u64).rotate_left(27))
                     ^ r_hash
+                    ^ meta_hash
             }
-            None => (self.unit_mode as u64).rotate_left(27),
+            None => (self.unit_mode as u64).rotate_left(27) ^ meta_hash,
         };
         if self.prop_buf.synced_hash != hash {
+            self.prop_buf.corners_ambiguous = corners_ambiguous;
+            self.prop_buf.layer_state = layer_state;
+            self.prop_buf.construction_state = construction_state;
             if let Some(b) = bbox {
                 let pt = Self::anchor_coord(b, self.anchor9);
                 self.prop_buf.x_str = format!("{:.2}", pt.x * factor);
@@ -793,7 +966,7 @@ impl UiState {
         }
     }
 
-    pub fn cached_flatten(&mut self, ent: &bw_cad::Entity, tol_mm: f64) -> &[(Vec<Point2>, bool)] {
+    pub fn cached_entity(&mut self, ent: &bw_cad::Entity, tol_mm: f64) -> &FlattenCacheEntry {
         let mut h: u64 = 0xcbf29ce484222325;
         for sp in &ent.path.subpaths {
             h ^= sp.closed as u64;
@@ -819,20 +992,33 @@ impl UiState {
         };
         if need_rebuild {
             let subpaths = ent.path.flatten(tol_mm);
+            let mut bbox_mm: Option<BBox2> = None;
+            for (pts, _) in &subpaths {
+                if let Some(bb) = BBox2::from_points(pts) {
+                    bbox_mm = Some(match bbox_mm {
+                        Some(acc) => acc.union(bb),
+                        None => bb,
+                    });
+                }
+            }
             self.entity_flatten_cache.insert(
                 ent.id,
                 FlattenCacheEntry {
                     hash: h,
                     tol_bucket,
+                    bbox_mm,
                     subpaths,
                 },
             );
         }
-        &self
-            .entity_flatten_cache
+        self.entity_flatten_cache
             .get(&ent.id)
             .expect("cache entry inserted")
-            .subpaths
+    }
+
+    #[cfg(test)]
+    pub fn cached_flatten(&mut self, ent: &bw_cad::Entity, tol_mm: f64) -> &[(Vec<Point2>, bool)] {
+        &self.cached_entity(ent, tol_mm).subpaths
     }
 
     pub fn ensure_logo_texture(&mut self, ctx: &egui::Context) {
@@ -899,5 +1085,58 @@ mod tests {
         let _ = state.cached_flatten(&ent, 0.2);
         let updated_hash = state.entity_flatten_cache.get(&1).expect("cached").hash;
         assert_ne!(first_hash, updated_hash);
+    }
+
+    #[test]
+    fn space_toggle_and_one_shot_zoom_return_restore_active_tool() {
+        let mut state = UiState::default();
+        assert_eq!(state.active_tool, ToolKind::Select);
+
+        state.set_active_tool(ToolKind::Ellipse);
+        assert_eq!(state.last_non_pick_tool, ToolKind::Ellipse);
+
+        // Space toggles Ellipse -> Select -> Ellipse
+        state.toggle_space_pick();
+        assert_eq!(state.active_tool, ToolKind::Select);
+        state.toggle_space_pick();
+        assert_eq!(state.active_tool, ToolKind::Ellipse);
+
+        // F2 one-shot zoom saves and pops back to Ellipse
+        state.push_tool_return(ToolReturnTrigger::OneShotZoom, ToolKind::Zoom);
+        assert_eq!(state.active_tool, ToolKind::Zoom);
+        assert!(state.pop_tool_return(ToolReturnTrigger::OneShotZoom));
+        assert_eq!(state.active_tool, ToolKind::Ellipse);
+    }
+
+    #[test]
+    fn partial_data_source_marks_mixed_selection_as_ambiguous_and_groups_filter_locked() {
+        let mut state = UiState::default();
+        let mut doc = bw_cad::Document::new("Mixed", 1000.0, 600.0);
+        let e1 = doc.add_entity(
+            0,
+            bw_cad::Path2D::rectangle(0.0, 0.0, 20.0, 10.0, 2.0).expect("r1"),
+            None,
+        );
+        doc.entities[0].corner_radii = Some([2.0; 4]);
+        let e2 = doc.add_entity(
+            1,
+            bw_cad::Path2D::rectangle(30.0, 0.0, 20.0, 10.0, 5.0).expect("r2"),
+            None,
+        );
+        doc.entities[1].corner_radii = Some([5.0; 4]);
+        doc.entities[1].is_construction = true;
+
+        state.selected_ids = vec![e1, e2];
+        state.sync_prop_buffers(&doc);
+        assert!(state.prop_buf.corners_ambiguous);
+        assert_eq!(state.prop_buf.layer_state, PropValue::Ambiguous);
+        assert_eq!(state.prop_buf.construction_state, PropValue::Ambiguous);
+
+        // Save to group 3, lock e2, and recall -> only unlocked visible e1 remains
+        state.save_selection_group(3);
+        doc.entities[1].locked = true;
+        state.selected_ids.clear();
+        state.recall_selection_group(3, &doc.entities);
+        assert_eq!(state.selected_ids, vec![e1]);
     }
 }

@@ -1286,10 +1286,15 @@ pub fn show_modals(
                 .show(ctx, |ui| {
                     ui.set_width(480.0);
                     for (k, d) in [
-                        ("V / F10 / Z / H", "Seleção / Edição Nós / Zoom / Mão-Pan"),
+                        ("V / F10 / Z / H / Space", "Seleção / Nós / Zoom / Pan / Alterna Pick↔Ferramenta"),
+                        ("F2 / F3 / F4 / Shift+F4", "Zoom 1x / Zoom Out / Objetos / Mesa Completa"),
+                        ("Shift+F2 / Ctrl+1", "Zoom na Seleção / 100% Real"),
                         ("B / F5 / L / F6 / F7", "Bézier / Mão Livre / Linha / Retângulo / Elipse"),
-                        ("Y / A / G / F8 / D / M / S", "Polígono / Espiral / Grade / Texto / Cota / Medição / Simular CAM"),
-                        ("U / F4 / F9 / X", "Menu Snap / Enquadrar Mesa / Painel Dir. / Construção"),
+                        ("Y / A / G / F8 / D / M / S", "Polígono / Espiral / Grade / Texto / Cota / Medição / Simular"),
+                        ("Tab / Alt+Clique / Ctrl+Clique", "Ciclar Objetos / Pegar Atrás / Filho do Grupo"),
+                        ("RMB / Space / + (Arrasto)", "Mover Marquee (RMB) ou Duplicar em voo"),
+                        ("Ctrl+Shift+0..9 / Alt+0..9", "Salvar / Recuperar Grupos de Seleção"),
+                        ("U / F9 / X", "Menu Snap / Painel Dir. / Construção"),
                         ("P / L / R / T / B / C / E", "Centralizar Mesa / Alinhar Esq/Dir/Topo/Base/H/V"),
                         ("Ctrl+G / U / L / K / Q", "Agrupar / Desagrupar / Combinar / Separar / Curvas"),
                         ("Ctrl+N / O / S / I / E", "Novo / Abrir / Salvar / Importar / Exportar"),

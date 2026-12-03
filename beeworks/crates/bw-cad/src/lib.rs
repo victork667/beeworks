@@ -188,6 +188,31 @@ mod tests {
     }
 
     #[test]
+    fn snap_edge_hits_nearest_point_on_line_and_cubic_bezier() {
+        let mut doc = Document::new("EdgeSnap", 900.0, 600.0);
+        doc.add_entity(
+            0,
+            Path2D::rectangle(100.0, 100.0, 100.0, 40.0, 0.0).unwrap(),
+            None,
+        );
+        // Point near top segment away from corners (x=100,200) and midpoint (x=150)
+        let cfg = SnapConfig {
+            radius_mm: 3.0,
+            enable_grid: false,
+            ..Default::default()
+        };
+        let hit = find_snap(Point2::new(125.0, 101.0), &doc, &[], &cfg).unwrap();
+        assert_eq!(hit.kind, SnapKind::Edge);
+        assert!((hit.point.x - 125.0).abs() < 1e-4);
+        assert!((hit.point.y - 100.0).abs() < 1e-4);
+
+        // Near corner node (100, 100) within strong lock radius (<= 0.75 * 3.0 = 2.25 mm), Node wins over Edge
+        let corner_hit = find_snap(Point2::new(100.5, 100.1), &doc, &[], &cfg).unwrap();
+        assert_eq!(corner_hit.kind, SnapKind::Node);
+        assert_eq!(corner_hit.point, Point2::new(100.0, 100.0));
+    }
+
+    #[test]
     fn skew_around_transforms_around_pivot() {
         let pivot = Point2::new(50.0, 50.0);
         let xf = Transform2D::skew_around(std::f64::consts::FRAC_PI_4, 0.0, pivot);

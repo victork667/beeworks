@@ -635,7 +635,20 @@ pub fn show_standard_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                         }
                     }
                     ui.separator();
-                    if ui.selectable_label(false, "Mesa (F4 / Ctrl+0)").clicked() {
+                    if ui.selectable_label(false, "Zoom Rápido 1×  (F2)").clicked() {
+                        ui_state.push_tool_return(
+                            crate::ui_state::ToolReturnTrigger::OneShotZoom,
+                            ToolKind::Zoom,
+                        );
+                    }
+                    if ui.selectable_label(false, "Zoom −  (F3)").clicked() {
+                        ui_state.camera.px_per_mm = (ui_state.camera.px_per_mm / 1.5).max(0.05);
+                        ui_state.camera.needs_initial_fit = false;
+                    }
+                    if ui.selectable_label(false, "Todos os Objetos  (F4)").clicked() {
+                        ui_state.zoom_objects_pending = true;
+                    }
+                    if ui.selectable_label(false, "Mesa (Shift+F4 / Ctrl+0)").clicked() {
                         ui_state.camera.needs_initial_fit = true;
                     }
                     if ui
@@ -1330,9 +1343,19 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
             let _ = app.mirror_selection(bw_app::MirrorReq { ids: ui_state.selected_ids.clone(), horizontal: false });
         }
 
-        // Corners (synchronized or 4 independent)
+        // Corners (synchronized or 4 independent; displays "—" for mixed multi-selection)
         ui.separator();
         ui.label(RichText::new("Cantos").color(INK_MUTED).size(11.0));
+        if ui_state.prop_buf.corners_ambiguous {
+            ui.label(
+                RichText::new("—")
+                    .monospace()
+                    .strong()
+                    .color(GOLD_HOVER)
+                    .size(11.5),
+            )
+            .on_hover_text("Valores de canto divergentes na seleção");
+        }
         let single_has_cr = ui_state.selected_ids.len() == 1
             && app.active_tab().doc.entities.iter().any(|e| e.id == ui_state.selected_ids[0] && e.corner_radii.is_some());
         if single_has_cr && ui.small_button(if ui_state.prop_buf.lock_corners { "≡" } else { "4" }).clicked() {
@@ -1424,11 +1447,32 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
         if ui.small_button("-K").on_hover_text("Contrair Kerf").clicked() {
             let _ = app.offset_selection(OffsetReq { ids: ui_state.selected_ids.clone(), delta_mm: -ui_state.tool_cfg.kerf_offset_mm });
         }
-        let is_constr = ui_state.selected_ids.len() == 1
-            && app.active_tab().doc.entities.iter().any(|e| e.id == ui_state.selected_ids[0] && e.is_construction);
-        if ui.selectable_label(is_constr, "Constr (X)").clicked() {
+        let (constr_active, constr_lbl) = match ui_state.prop_buf.construction_state {
+            crate::ui_state::PropValue::Uniform(true) => (true, "Constr (X)"),
+            crate::ui_state::PropValue::Uniform(false) => (false, "Constr (X)"),
+            crate::ui_state::PropValue::Ambiguous => (false, "Constr — (X)"),
+        };
+        if ui.selectable_label(constr_active, constr_lbl).clicked() {
             app.toggle_construction(&ui_state.selected_ids);
         }
+        let layer_badge = match ui_state.prop_buf.layer_state {
+            crate::ui_state::PropValue::Uniform(lid) => app
+                .active_tab()
+                .doc
+                .layers
+                .iter()
+                .find(|l| l.id == lid)
+                .map(|l| format!("C{:02}", l.params.pen_index))
+                .unwrap_or_else(|| format!("L{lid}")),
+            crate::ui_state::PropValue::Ambiguous => "—".to_string(),
+        };
+        ui.label(
+            RichText::new(format!("Cam: {layer_badge}"))
+                .monospace()
+                .color(INK_MUTED)
+                .size(10.5),
+        )
+        .on_hover_text("Camada da seleção atual ('—' indica seleção mista)");
         if ui.small_button("fx").on_hover_text("Variáveis Globais (fx)").clicked() {
             open_sketch_modal(ui_state);
         }

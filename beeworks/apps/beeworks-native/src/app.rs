@@ -5,7 +5,8 @@ use crate::theme::{
 };
 use crate::ui::{bars, canvas, modals, palette, right_dock, toolbar, welcome};
 use crate::ui_state::{
-    ActiveModal, CanvasInteraction, SelectionTransformMode, ToastLevel, ToolKind, UiState,
+    ActiveModal, CanvasInteraction, SelectionTransformMode, ToastLevel, ToolKind, ToolReturnTrigger,
+    UiState,
 };
 use bw_app::{
     AlignOpDto, AlignReq, AppState, CommitNodeEditReq, CreateTabReq, DuplicateReq,
@@ -70,6 +71,9 @@ impl BeeWorksNativeApp {
                 self.ui_state.interaction = CanvasInteraction::Idle;
                 return;
             }
+            if self.ui_state.pop_tool_return(ToolReturnTrigger::OneShotZoom) {
+                return;
+            }
             self.ui_state.active_tool = ToolKind::Select;
             self.ui_state.selected_ids.clear();
             self.ui_state.selected_nodes.clear();
@@ -81,6 +85,33 @@ impl BeeWorksNativeApp {
 
         if ctx.egui_wants_keyboard_input() || self.ui_state.modal.is_some() {
             return;
+        }
+
+        // Corel Spacebar toggle: Pick <-> last drawing/node tool when idle
+        if matches!(self.ui_state.interaction, CanvasInteraction::Idle)
+            && ctx.input(|i| {
+                i.key_pressed(Key::Space) && !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift
+            })
+        {
+            self.ui_state.toggle_space_pick();
+            return;
+        }
+
+        // Corel Tab / Shift+Tab object cycling in Pick Tool
+        if self.ui_state.active_tool == ToolKind::Select
+            && matches!(self.ui_state.interaction, CanvasInteraction::Idle)
+        {
+            let rev = ctx.input_mut(|i| {
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::SHIFT, Key::Tab))
+            });
+            let fwd = !rev
+                && ctx.input_mut(|i| {
+                    i.consume_shortcut(&KeyboardShortcut::new(Modifiers::NONE, Key::Tab))
+                });
+            if fwd || rev {
+                self.cycle_selection(rev);
+                return;
+            }
         }
 
         ctx.input_mut(|i| {
@@ -159,11 +190,20 @@ impl BeeWorksNativeApp {
                 && !self.ui_state.selected_ids.is_empty()
             {
                 self.ui_state.zoom_selection_pending = true;
+            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::SHIFT, Key::F4)) {
+                self.ui_state.camera.needs_initial_fit = true;
             } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Num1)) {
                 self.ui_state.camera.px_per_mm = 1.0;
                 self.ui_state.camera.needs_initial_fit = false;
             } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Num0)) {
                 self.ui_state.camera.needs_initial_fit = true;
+            } else if let Some((slot, save)) = detect_selection_group_shortcut(i) {
+                if save {
+                    self.ui_state.save_selection_group(slot);
+                } else {
+                    let ents = self.app.active_tab().doc.entities.clone();
+                    self.ui_state.recall_selection_group(slot, &ents);
+                }
             } else if i.key_pressed(Key::Enter) {
                 if !matches!(self.ui_state.interaction, CanvasInteraction::DrawingBezier { .. })
                     && !self.ui_state.show_welcome
@@ -209,20 +249,27 @@ impl BeeWorksNativeApp {
                 }
             } else if i.key_pressed(Key::F1) {
                 self.ui_state.modal = Some(ActiveModal::Shortcuts);
+            } else if i.key_pressed(Key::F2) {
+                self.ui_state
+                    .push_tool_return(ToolReturnTrigger::OneShotZoom, ToolKind::Zoom);
+            } else if i.key_pressed(Key::F3) {
+                self.ui_state.camera.px_per_mm =
+                    (self.ui_state.camera.px_per_mm / 1.5).max(0.05);
+                self.ui_state.camera.needs_initial_fit = false;
             } else if i.key_pressed(Key::F4) {
-                self.ui_state.camera.needs_initial_fit = true;
+                self.ui_state.zoom_objects_pending = true;
             } else if i.key_pressed(Key::F5) {
-                self.ui_state.active_tool = ToolKind::Freehand;
+                self.ui_state.set_active_tool(ToolKind::Freehand);
             } else if i.key_pressed(Key::F6) {
-                self.ui_state.active_tool = ToolKind::Rect;
+                self.ui_state.set_active_tool(ToolKind::Rect);
             } else if i.key_pressed(Key::F7) {
-                self.ui_state.active_tool = ToolKind::Ellipse;
+                self.ui_state.set_active_tool(ToolKind::Ellipse);
             } else if i.key_pressed(Key::F8) {
-                self.ui_state.active_tool = ToolKind::Text;
+                self.ui_state.set_active_tool(ToolKind::Text);
             } else if i.key_pressed(Key::F9) {
                 self.ui_state.right_dock_collapsed = !self.ui_state.right_dock_collapsed;
             } else if i.key_pressed(Key::F10) {
-                self.ui_state.active_tool = ToolKind::NodeEdit;
+                self.ui_state.set_active_tool(ToolKind::NodeEdit);
             } else if !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command {
                 // Arrow keys nudge node(s) or selection
                 let mult = if i.modifiers.shift {
@@ -339,8 +386,7 @@ impl BeeWorksNativeApp {
                         (Key::M, ToolKind::Measure),
                     ] {
                         if i.key_pressed(k) {
-                            self.ui_state.active_tool = t;
-                            self.ui_state.show_welcome = false;
+                            self.ui_state.set_active_tool(t);
                             break;
                         }
                     }
@@ -348,6 +394,82 @@ impl BeeWorksNativeApp {
             }
         });
     }
+
+    fn cycle_selection(&mut self, reverse: bool) {
+        let doc = &self.app.active_tab().doc;
+        let candidates: Vec<u64> = doc
+            .entities
+            .iter()
+            .filter(|e| e.visible && !e.locked)
+            .map(|e| e.id)
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let next_anchor = match self.ui_state.selected_ids.first() {
+            None => {
+                if reverse {
+                    *candidates.last().unwrap_or(&candidates[0])
+                } else {
+                    candidates[0]
+                }
+            }
+            Some(cur_id) => {
+                let mut pos = candidates.iter().position(|id| id == cur_id).unwrap_or(0);
+                let step = if reverse {
+                    candidates.len() - 1
+                } else {
+                    1
+                };
+                // Skip remaining siblings of current group so Tab jumps to next logical object/group
+                let cur_gid = doc
+                    .entities
+                    .iter()
+                    .find(|e| e.id == *cur_id)
+                    .and_then(|e| e.group_id);
+                for _ in 0..candidates.len() {
+                    pos = (pos + step) % candidates.len();
+                    let cand_id = candidates[pos];
+                    let cand_gid = doc
+                        .entities
+                        .iter()
+                        .find(|e| e.id == cand_id)
+                        .and_then(|e| e.group_id);
+                    if cur_gid.is_none() || cur_gid != cand_gid {
+                        break;
+                    }
+                }
+                candidates[pos]
+            }
+        };
+        self.ui_state.selected_ids = crate::tools::expand_group_selection(doc, next_anchor, false);
+        self.ui_state.transform_mode = SelectionTransformMode::Scale;
+        self.ui_state.rotate_pivot_mm = None;
+    }
+}
+
+fn detect_selection_group_shortcut(i: &mut egui::InputState) -> Option<(usize, bool)> {
+    const KEYS: [(Key, usize); 10] = [
+        (Key::Num0, 0),
+        (Key::Num1, 1),
+        (Key::Num2, 2),
+        (Key::Num3, 3),
+        (Key::Num4, 4),
+        (Key::Num5, 5),
+        (Key::Num6, 6),
+        (Key::Num7, 7),
+        (Key::Num8, 8),
+        (Key::Num9, 9),
+    ];
+    for (k, slot) in KEYS {
+        if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, k)) {
+            return Some((slot, true));
+        }
+        if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::ALT, k)) {
+            return Some((slot, false));
+        }
+    }
+    None
 }
 
 impl eframe::App for BeeWorksNativeApp {
