@@ -636,19 +636,19 @@ mod tests {
         .unwrap();
         let raw = &compiled.raw_bytes;
 
-        // No legacy invalid [0xC0, 0x01] header; begins with WorkProcess anchor + init.
+        // No legacy invalid [0xC0, 0x01] header; begins with LC-980S WorkProcess anchor + init.
         assert!(!raw.starts_with(&[0xC0, 0x01]));
-        assert!(raw.starts_with(&[0xD8, 0x10, 0xD8, 0x00]));
+        assert!(raw.starts_with(&[0xD8, 0x12, 0xD8, 0x00]));
         assert!(raw.windows(2).any(|w| w == [0xE7, 0x04]));
         assert!(raw.ends_with(&[0xE7, 0x00, 0xD7]));
 
-        // Laser 1 enable + Cut mode + 0xC9 0x02 speed + 0xC6 0x01/0x02 100% power;
-        // vector Cut skips per-segment 0xC7..0xCD just like `WorkProcess.dll::0x10003c75`.
-        assert!(raw.windows(7).any(|w| w == [0xE7, 0x17, 0, 0, 0, 0, 0]));
-        assert!(!raw.windows(8).any(|w| w == [0xE7, 0x17, 0, 0, 0, 0, 0, 0]));
-        assert!(raw.windows(3).any(|w| w == [0xCA, 0x01, 0x02]));
+        // Laser 1/2 enable + Cut mode (0x00) + pen offset 0x40 + 0xC9 0x02 speed + 0xC6 0x01/0x02;
+        // matches `laser02.ud` (no E7 17 before layer 0) and skips per-segment 0xC7..0xCD.
+        assert!(!raw.windows(2).any(|w| w == [0xE7, 0x17]));
+        assert!(raw.windows(3).any(|w| w == [0xCA, 0x01, 0x00]));
         assert!(raw.windows(3).any(|w| w == [0xCA, 0x01, 0x14]));
-        assert!(raw.windows(3).any(|w| w == [0xCA, 0x01, 0x17]));
+        assert!(raw.windows(3).any(|w| w == [0xCA, 0x01, 0x16]));
+        assert!(raw.windows(3).any(|w| w == [0xCA, 0x02, 0x40]));
         assert!(raw.windows(2).any(|w| w == [0xC9, 0x02]));
         assert!(raw.windows(4).any(|w| w == [0xC6, 0x02, 0x7F, 0x7F]));
         assert!(!raw.contains(&0xC7));
@@ -715,5 +715,65 @@ mod tests {
         // Must emit both long straight cut moves (0xA8 for X and Y edges) and curve chords (0xA9).
         assert!(raw.contains(&0xA8));
         assert!(raw.contains(&0xA9));
+    }
+
+    #[test]
+    fn phsoft34_matches_lc980s_laser02_engrave_and_cut_preambles() {
+        let mut doc = Document::new("lc980s_parity", 800.0, 600.0);
+        let engrave_layer = doc.ensure_layer_for_pen(0);
+        let cut_layer = doc.ensure_layer_for_pen(1);
+
+        if let Some(l) = doc.layers.iter_mut().find(|l| l.id == engrave_layer) {
+            l.params.work_mode = WorkMode::Engrave;
+            l.params.speed_mms = 500.0;
+            l.params.laser1_work_power_pct = 10.0;
+            l.params.laser1_corner_power_pct = 10.0;
+            l.params.air_blow = false;
+        }
+        if let Some(l) = doc.layers.iter_mut().find(|l| l.id == cut_layer) {
+            l.params.work_mode = WorkMode::Cut;
+            l.params.speed_mms = 25.0;
+            l.params.laser1_work_power_pct = 100.0;
+            l.params.laser1_corner_power_pct = 100.0;
+            l.params.air_blow = false;
+        }
+
+        doc.add_entity(engrave_layer, rect_path(166.9, 57.8, 222.8, 117.8), None);
+        doc.add_entity(cut_layer, rect_path(0.0, 0.0, 348.7, 175.3), None);
+
+        let plan = build_cam_plan(
+            &doc,
+            &CheckConfig::default(),
+            &OptimizeConfig::default(),
+            0.0,
+            0.0,
+        );
+        assert_eq!(plan.blocking_error_count, 0);
+        let compiled = compile_to_phsoft(
+            &plan.toolpath,
+            &doc.layers,
+            WireProfile::PhSoft34,
+            FramingMode::RawStream,
+        )
+        .unwrap();
+        let raw = &compiled.raw_bytes;
+
+        // Exact header E7 12..14 = 1, E7 15..16 = 0, followed by E7 18 and 00 00 then layer 0 Engrave.
+        let expected_layer0_prefix = [
+            0x00, 0x00, 0xCA, 0x01, 0x01, 0xCA, 0x01, 0x14, 0xCA, 0x01, 0x16, 0xCA, 0x02, 0x40,
+            0xCA, 0x01, 0x10, 0xCA, 0x01, 0x12,
+        ];
+        assert!(raw
+            .windows(expected_layer0_prefix.len())
+            .any(|w| w == expected_layer0_prefix));
+
+        // Layer transition emits E7 00 followed directly by Cut mode (0x00) with pen 0x41.
+        let expected_layer1_prefix = [
+            0xE7, 0x00, 0xCA, 0x01, 0x00, 0xCA, 0x01, 0x14, 0xCA, 0x01, 0x16, 0xCA, 0x02, 0x41,
+            0xCA, 0x01, 0x10, 0xCA, 0x01, 0x12,
+        ];
+        assert!(raw
+            .windows(expected_layer1_prefix.len())
+            .any(|w| w == expected_layer1_prefix));
     }
 }

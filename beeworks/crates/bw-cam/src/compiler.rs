@@ -58,8 +58,8 @@ fn power_pct_to_u14(pct: f32) -> Result<(u16, [u8; 2])> {
 }
 
 fn emit_job_header(raw: &mut Vec<u8>, origin: Point2, bbox: Option<BBox2>) -> Result<()> {
-    // Anchor corner = TopLeft (0xD8 0x10) followed by init marker (0xD8 0x00), matching `WorkProcess.dll::0x10001a60`.
-    raw.extend_from_slice(&[0xD8, 0x10, 0xD8, 0x00]);
+    // Anchor corner = 0x12 + init marker 0x00 (`D8 12 D8 00`), matching real `LC-980S` `laser02.ud`.
+    raw.extend_from_slice(&[0xD8, 0x12, 0xD8, 0x00]);
     raw.extend_from_slice(&[0xE7, 0x06]);
     raw.extend_from_slice(&encode_i32_um(0));
     raw.extend_from_slice(&encode_i32_um(0));
@@ -75,8 +75,8 @@ fn emit_job_header(raw: &mut Vec<u8>, origin: Point2, bbox: Option<BBox2>) -> Re
         let height_um = max_y.saturating_sub(min_y).max(0);
 
         raw.extend_from_slice(&[0xE7, 0x09]);
-        raw.extend_from_slice(&encode_i32_um(0));
-        raw.extend_from_slice(&encode_i32_um(0));
+        raw.extend_from_slice(&encode_i32_um(mm_to_um_i32(origin.x)?));
+        raw.extend_from_slice(&encode_i32_um(mm_to_um_i32(origin.y)?));
         raw.extend_from_slice(&[0xE7, 0x03]);
         raw.extend_from_slice(&encode_i32_um(min_x));
         raw.extend_from_slice(&encode_i32_um(min_y));
@@ -90,13 +90,14 @@ fn emit_job_header(raw: &mut Vec<u8>, origin: Point2, bbox: Option<BBox2>) -> Re
         raw.extend_from_slice(&encode_u14(1)?);
         raw.extend_from_slice(&encode_i32_um(width_um));
         raw.extend_from_slice(&encode_i32_um(height_um));
-        for tag in [0x12u8, 0x13, 0x14, 0x15, 0x16] {
+        for (tag, val) in [(0x12u8, 1), (0x13, 1), (0x14, 1), (0x15, 0), (0x16, 0)] {
             raw.extend_from_slice(&[0xE7, tag]);
-            raw.extend_from_slice(&encode_i32_um(0));
+            raw.extend_from_slice(&encode_i32_um(val));
         }
         raw.extend_from_slice(&[0xE7, 0x18]);
         raw.extend_from_slice(&encode_i32_um(0));
         raw.extend_from_slice(&encode_i32_um(0));
+        raw.extend_from_slice(&[0x00, 0x00]);
     }
 
     Ok(())
@@ -105,18 +106,21 @@ fn emit_job_header(raw: &mut Vec<u8>, origin: Point2, bbox: Option<BBox2>) -> Re
 fn emit_layer_preamble(raw: &mut Vec<u8>, params: &LayerParams) -> Result<()> {
     params.validate(false)?;
 
-    raw.extend_from_slice(&[0xE7, 0x17]);
-    raw.extend_from_slice(&encode_i32_um(0));
-
     let mode_byte = match params.work_mode {
-        WorkMode::Cut => 0x02,
+        WorkMode::Cut => 0x00,
         WorkMode::Engrave | WorkMode::EngraveThenCut => 0x01,
-        WorkMode::Hole | WorkMode::CenterHole => 0x04,
+        WorkMode::Hole => 0x02,
+        WorkMode::CenterHole => 0x04,
     };
     raw.extend_from_slice(&[0xCA, 0x01, mode_byte]);
     raw.extend_from_slice(&[0xCA, 0x01, if params.use_laser1 { 0x14 } else { 0x15 }]);
-    raw.extend_from_slice(&[0xCA, 0x01, if params.use_laser2 { 0x16 } else { 0x17 }]);
-    raw.extend_from_slice(&[0xCA, 0x02, params.pen_index % 0x7F]);
+    let laser2_enable_byte = if params.use_laser2 || params.laser2_work_power_pct < 0.01 {
+        0x16
+    } else {
+        0x17
+    };
+    raw.extend_from_slice(&[0xCA, 0x01, laser2_enable_byte]);
+    raw.extend_from_slice(&[0xCA, 0x02, ((params.pen_index as u16 + 0x40) % 0x7F) as u8]);
     raw.extend_from_slice(&[0xCA, 0x01, 0x10]);
     raw.extend_from_slice(&[0xCA, 0x01, if params.air_blow { 0x13 } else { 0x12 }]);
 
