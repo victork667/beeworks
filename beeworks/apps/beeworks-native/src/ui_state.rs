@@ -70,6 +70,19 @@ pub enum DockTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionTransformMode {
+    Scale,
+    RotateSkew,
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewBookmark {
+    pub name: String,
+    pub center_mm: Point2,
+    pub px_per_mm: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WelcomeSection {
     Start,
     Workspace,
@@ -318,28 +331,67 @@ pub enum CanvasInteraction {
         cur_screen: Pos2,
     },
     DraggingSelection {
-        last_world: Point2,
+        origin_world: Point2,
+        cur_world: Point2,
+        start_bbox: BBox2,
+        duplicate_on_drop: bool,
     },
     ResizingHandle {
         anchor: Anchor9Dto,
         start_bbox: BBox2,
-        last_world: Point2,
+        cur_world: Point2,
+        from_center: bool,
+        keep_aspect: bool,
+    },
+    RotatingSelection {
+        pivot_mm: Point2,
+        start_angle_rad: f64,
+        delta_deg: f64,
+    },
+    SkewingSelection {
+        edge: Anchor9Dto,
+        start_bbox: BBox2,
+        pivot_mm: Point2,
+        skew_x_deg: f64,
+        skew_y_deg: f64,
+    },
+    DraggingPivot {
+        pivot_mm: Point2,
     },
     DraggingNode {
         entity_id: u64,
-        subpath_idx: usize,
-        node_idx: usize,
-        last_world: Point2,
+        origin_world: Point2,
+        cur_world: Point2,
     },
     DraggingBezierHandle {
         entity_id: u64,
         subpath_idx: usize,
         node_idx: usize,
         is_out: bool,
+        cur_pos: Point2,
+    },
+    DraggingCornerHandle {
+        entity_id: u64,
+        corner_idx: usize,
+        start_radii: [f64; 4],
+        cur_radii: [f64; 4],
+    },
+    MarqueeNodes {
+        start_screen: Pos2,
+        cur_screen: Pos2,
     },
     DraggingGuide {
         axis: String,
         pos_mm: f64,
+    },
+    MovingGuide {
+        index: usize,
+        axis: String,
+        pos_mm: f64,
+    },
+    MovingDim {
+        dim_id: u64,
+        pos_mm: Point2,
     },
     MarqueeSelect {
         start_screen: Pos2,
@@ -502,6 +554,13 @@ impl Default for MachineUiFields {
     }
 }
 
+/// Entrada em cache de polilinhas planificadas para renderização rápida.
+pub struct FlattenCacheEntry {
+    pub hash: u64,
+    pub tol_bucket: u32,
+    pub subpaths: Vec<(Vec<Point2>, bool)>,
+}
+
 pub struct UiState {
     pub active_tool: ToolKind,
     pub dock_tab: DockTab,
@@ -512,9 +571,17 @@ pub struct UiState {
     pub welcome_search: String,
     pub unit_mode: UnitMode,
     pub anchor9: Anchor9Dto,
+    pub transform_mode: SelectionTransformMode,
+    pub rotate_pivot_mm: Option<Point2>,
     pub selected_ids: Vec<u64>,
     pub selected_node: Option<(u64, usize, usize)>,
+    pub selected_nodes: Vec<(u64, usize, usize)>,
     pub selected_seg: Option<(u64, usize, usize)>,
+    pub hovered_guide_idx: Option<usize>,
+    pub inline_dim_edit: Option<(u64, String, Pos2)>,
+    pub view_bookmarks: Vec<ViewBookmark>,
+    pub new_bookmark_name: String,
+    pub entity_flatten_cache: HashMap<u64, FlattenCacheEntry>,
     pub selected_raster_id: Option<u64>,
     pub active_pen_index: u8,
     pub camera: CanvasCamera,
@@ -566,9 +633,17 @@ impl Default for UiState {
             welcome_search: String::new(),
             unit_mode: UnitMode::Mm,
             anchor9: Anchor9Dto::TopLeft,
+            transform_mode: SelectionTransformMode::Scale,
+            rotate_pivot_mm: None,
             selected_ids: Vec::new(),
             selected_node: None,
+            selected_nodes: Vec::new(),
             selected_seg: None,
+            hovered_guide_idx: None,
+            inline_dim_edit: None,
+            view_bookmarks: Vec::new(),
+            new_bookmark_name: "Vista 1".to_string(),
+            entity_flatten_cache: HashMap::new(),
             selected_raster_id: None,
             active_pen_index: 0,
             camera: CanvasCamera::default(),
@@ -718,6 +793,48 @@ impl UiState {
         }
     }
 
+    pub fn cached_flatten(&mut self, ent: &bw_cad::Entity, tol_mm: f64) -> &[(Vec<Point2>, bool)] {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for sp in &ent.path.subpaths {
+            h ^= sp.closed as u64;
+            h = h.wrapping_mul(0x100000001b3);
+            for n in &sp.nodes {
+                for v in [
+                    n.pos.x,
+                    n.pos.y,
+                    n.handle_in.map(|p| p.x).unwrap_or(f64::NAN),
+                    n.handle_in.map(|p| p.y).unwrap_or(f64::NAN),
+                    n.handle_out.map(|p| p.x).unwrap_or(f64::NAN),
+                    n.handle_out.map(|p| p.y).unwrap_or(f64::NAN),
+                ] {
+                    h ^= v.to_bits();
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+            }
+        }
+        let tol_bucket = (tol_mm * 1000.0).round() as u32;
+        let need_rebuild = match self.entity_flatten_cache.get(&ent.id) {
+            Some(entry) => entry.hash != h || entry.tol_bucket != tol_bucket,
+            None => true,
+        };
+        if need_rebuild {
+            let subpaths = ent.path.flatten(tol_mm);
+            self.entity_flatten_cache.insert(
+                ent.id,
+                FlattenCacheEntry {
+                    hash: h,
+                    tol_bucket,
+                    subpaths,
+                },
+            );
+        }
+        &self
+            .entity_flatten_cache
+            .get(&ent.id)
+            .expect("cache entry inserted")
+            .subpaths
+    }
+
     pub fn ensure_logo_texture(&mut self, ctx: &egui::Context) {
         if self.logo_texture.is_some() {
             return;
@@ -757,5 +874,30 @@ mod tests {
         let s = SnapSettingsUi::default();
         assert!(s.enabled && s.nodes && s.edges && s.centers && s.midpoints && s.guides && s.grid && s.origin);
         assert!(!s.popup_open);
+    }
+
+    #[test]
+    fn cached_flatten_reuses_entry_and_invalidates_on_geometry_change() {
+        let mut state = UiState::default();
+        let mut ent = bw_cad::Entity {
+            id: 1,
+            layer_id: 0,
+            group_id: None,
+            name: None,
+            visible: true,
+            locked: false,
+            path: bw_cad::Path2D::rectangle(0.0, 0.0, 20.0, 10.0, 0.0).expect("rect"),
+            corner_radii: Some([0.0; 4]),
+            is_construction: false,
+        };
+        let first_ptr = state.cached_flatten(&ent, 0.2).as_ptr();
+        let first_hash = state.entity_flatten_cache.get(&1).expect("cached").hash;
+        let second_ptr = state.cached_flatten(&ent, 0.2).as_ptr();
+        assert_eq!(first_ptr, second_ptr);
+
+        ent.path.subpaths[0].nodes[1].pos.x = 40.0;
+        let _ = state.cached_flatten(&ent, 0.2);
+        let updated_hash = state.entity_flatten_cache.get(&1).expect("cached").hash;
+        assert_ne!(first_hash, updated_hash);
     }
 }

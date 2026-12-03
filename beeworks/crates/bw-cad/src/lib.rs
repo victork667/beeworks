@@ -117,6 +117,27 @@ mod tests {
     }
 
     #[test]
+    fn path_hit_test_and_nearest_segment_accuracy() {
+        let mut compound = Path2D::rectangle(0.0, 0.0, 100.0, 100.0, 0.0).unwrap();
+        let hole = Path2D::ellipse(50.0, 50.0, 20.0, 20.0).unwrap();
+        compound.subpaths.push(hole.subpaths[0].clone());
+
+        // Center of concentric hole should NOT hit solid interior of compound ring
+        assert!(compound.hit_test(Point2::new(50.0, 50.0), 1.5).is_none());
+        // Ring body hits interior
+        assert_eq!(compound.hit_test(Point2::new(15.0, 50.0), 1.5).map(|x| x.0), Some(false));
+        // Outer edge within tolerance hits edge
+        assert_eq!(compound.hit_test(Point2::new(0.8, 50.0), 1.5).map(|x| x.0), Some(true));
+
+        // Segment nearest parameter on Bezier quadrant (~t=0.5 around 45 deg)
+        let circle = Path2D::ellipse(0.0, 0.0, 10.0, 10.0).unwrap();
+        let angle45 = Point2::new(7.071, 7.071);
+        let (_, _, dist, _, t) = circle.nearest_segment(angle45).unwrap();
+        assert!(dist < 0.05);
+        assert!((t - 0.5).abs() < 0.05);
+    }
+
+    #[test]
     fn boolean_weld_trim_and_kerf_offset() {
         let a = Path2D::rectangle(0.0, 0.0, 100.0, 100.0, 0.0).unwrap();
         let b = Path2D::rectangle(50.0, 0.0, 100.0, 100.0, 0.0).unwrap();

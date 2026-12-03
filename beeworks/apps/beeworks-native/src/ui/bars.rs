@@ -5,6 +5,7 @@ use crate::theme::{
 use crate::ui::icons::{draw_bee_hex, draw_std_icon, StdIcon};
 use crate::ui_state::{
     ActiveModal, ArrayTab, ExportTab, MachineTab, ToastLevel, ToolKind, UiState, UnitMode,
+    ViewBookmark,
 };
 use bw_app::{
     AlignOpDto, AlignReq, Anchor9Dto, AppState, BooleanOpDto, BooleanReq, CommitNodeEditReq,
@@ -634,17 +635,61 @@ pub fn show_standard_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                         }
                     }
                     ui.separator();
-                    if ui.selectable_label(false, "Mesa (F4)").clicked() {
+                    if ui.selectable_label(false, "Mesa (F4 / Ctrl+0)").clicked() {
                         ui_state.camera.needs_initial_fit = true;
                     }
                     if ui
                         .add_enabled(
                             !ui_state.selected_ids.is_empty(),
-                            egui::Button::new("Seleção"),
+                            egui::Button::new("Seleção (Shift+F2)"),
                         )
                         .clicked()
                     {
                         ui_state.zoom_selection_pending = true;
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("Vistas Salvas").color(INK_MUTED).size(10.0));
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut ui_state.new_bookmark_name)
+                                .desired_width(92.0),
+                        );
+                        if ui.small_button("+ Salvar").clicked() {
+                            let label = if ui_state.new_bookmark_name.trim().is_empty() {
+                                format!("Vista {}", ui_state.view_bookmarks.len() + 1)
+                            } else {
+                                ui_state.new_bookmark_name.trim().to_string()
+                            };
+                            ui_state.view_bookmarks.push(ViewBookmark {
+                                name: label,
+                                center_mm: ui_state.camera.center_mm,
+                                px_per_mm: ui_state.camera.px_per_mm,
+                            });
+                            ui_state.new_bookmark_name =
+                                format!("Vista {}", ui_state.view_bookmarks.len() + 1);
+                        }
+                    });
+                    let mut remove_bm: Option<usize> = None;
+                    for (idx, bm) in ui_state.view_bookmarks.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    format!("{} ({:.0}%)", bm.name, bm.px_per_mm * 100.0),
+                                )
+                                .clicked()
+                            {
+                                ui_state.camera.center_mm = bm.center_mm;
+                                ui_state.camera.px_per_mm = bm.px_per_mm;
+                                ui_state.camera.needs_initial_fit = false;
+                            }
+                            if ui.small_button("×").clicked() {
+                                remove_bm = Some(idx);
+                            }
+                        });
+                    }
+                    if let Some(idx) = remove_bm {
+                        ui_state.view_bookmarks.remove(idx);
                     }
                 });
             if icon_btn(ui, StdIcon::FitBed, true, "Enquadrar Mesa (F4)") {

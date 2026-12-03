@@ -430,6 +430,131 @@ impl SubPath {
         }
         pts
     }
+
+    pub fn segment_count(&self) -> usize {
+        if self.closed {
+            self.nodes.len()
+        } else {
+            self.nodes.len().saturating_sub(1)
+        }
+    }
+
+    /// Finds `(distance_mm, closest_point, t)` from `pt` to segment `seg_idx`.
+    pub fn nearest_point_on_segment(&self, seg_idx: usize, pt: Point2) -> Option<(f64, Point2, f64)> {
+        let count = self.segment_count();
+        if seg_idx >= count || self.nodes.len() < 2 {
+            return None;
+        }
+        let a = &self.nodes[seg_idx];
+        let b = &self.nodes[(seg_idx + 1) % self.nodes.len()];
+        match (a.handle_out, b.handle_in) {
+            (None, None) => {
+                let (d_sq, t) = point_to_line_dist_sq(pt, a.pos, b.pos);
+                let cp = a.pos.lerp(b.pos, t);
+                Some((d_sq.sqrt(), cp, t))
+            }
+            (h_out, h_in) => {
+                let c1 = h_out.unwrap_or(a.pos);
+                let c2 = h_in.unwrap_or(b.pos);
+                let steps = 24usize;
+                let mut best_t = 0.0;
+                let mut best_d_sq = f64::INFINITY;
+                for s in 0..=steps {
+                    let t = s as f64 / steps as f64;
+                    let p = eval_cubic(a.pos, c1, c2, b.pos, t);
+                    let dx = p.x - pt.x;
+                    let dy = p.y - pt.y;
+                    let d_sq = dx * dx + dy * dy;
+                    if d_sq < best_d_sq {
+                        best_d_sq = d_sq;
+                        best_t = t;
+                    }
+                }
+                let mut lo = (best_t - 1.0 / steps as f64).max(0.0);
+                let mut hi = (best_t + 1.0 / steps as f64).min(1.0);
+                let phi = 0.618_033_988_749_894_9_f64;
+                for _ in 0..10 {
+                    let t1 = hi - phi * (hi - lo);
+                    let t2 = lo + phi * (hi - lo);
+                    let p1 = eval_cubic(a.pos, c1, c2, b.pos, t1);
+                    let p2 = eval_cubic(a.pos, c1, c2, b.pos, t2);
+                    let d1 = (p1.x - pt.x).powi(2) + (p1.y - pt.y).powi(2);
+                    let d2 = (p2.x - pt.x).powi(2) + (p2.y - pt.y).powi(2);
+                    if d1 < d2 {
+                        hi = t2;
+                    } else {
+                        lo = t1;
+                    }
+                }
+                let t = 0.5 * (lo + hi);
+                let cp = eval_cubic(a.pos, c1, c2, b.pos, t);
+                Some((cp.distance_to(pt), cp, t))
+            }
+        }
+    }
+
+    /// Even-odd ray-casting test on closed subpaths.
+    pub fn contains_point_even_odd(&self, pt: Point2, tol_mm: f64) -> bool {
+        if !self.closed {
+            return false;
+        }
+        let pts = self.flatten(tol_mm);
+        point_in_ring_even_odd(pt, &pts)
+    }
+}
+
+/// Evaluates a cubic Bézier curve at `t in [0, 1]`.
+#[inline]
+pub fn eval_cubic(p0: Point2, c1: Point2, c2: Point2, p3: Point2, t: f64) -> Point2 {
+    let u = 1.0 - t;
+    let uu = u * u;
+    let tt = t * t;
+    let w0 = uu * u;
+    let w1 = 3.0 * uu * t;
+    let w2 = 3.0 * u * tt;
+    let w3 = tt * t;
+    Point2::new(
+        w0 * p0.x + w1 * c1.x + w2 * c2.x + w3 * p3.x,
+        w0 * p0.y + w1 * c1.y + w2 * c2.y + w3 * p3.y,
+    )
+}
+
+#[inline]
+fn point_to_line_dist_sq(pt: Point2, a: Point2, b: Point2) -> (f64, f64) {
+    let vx = b.x - a.x;
+    let vy = b.y - a.y;
+    let len_sq = vx * vx + vy * vy;
+    if len_sq <= 1e-18 {
+        let dx = pt.x - a.x;
+        let dy = pt.y - a.y;
+        return (dx * dx + dy * dy, 0.0);
+    }
+    let t = (((pt.x - a.x) * vx + (pt.y - a.y) * vy) / len_sq).clamp(0.0, 1.0);
+    let px = a.x + vx * t;
+    let py = a.y + vy * t;
+    let dx = pt.x - px;
+    let dy = pt.y - py;
+    (dx * dx + dy * dy, t)
+}
+
+fn point_in_ring_even_odd(pt: Point2, ring: &[Point2]) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = ring.len() - 1;
+    for (i, pi) in ring.iter().enumerate() {
+        let pj = &ring[j];
+        let crosses = (pi.y > pt.y) != (pj.y > pt.y);
+        if crosses {
+            let x_int = pj.x + (pt.y - pj.y) * (pi.x - pj.x) / (pi.y - pj.y);
+            if pt.x < x_int {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
 }
 
 /// Canonical multi-subpath 2D vector path.
@@ -646,5 +771,56 @@ impl Path2D {
 
     pub fn is_all_closed(&self) -> bool {
         !self.subpaths.is_empty() && self.subpaths.iter().all(|sp| sp.closed)
+    }
+
+    /// Finds the closest segment across all subpaths: `(subpath_idx, seg_idx, dist_mm, closest_pt, t)`.
+    pub fn nearest_segment(&self, pt: Point2) -> Option<(usize, usize, f64, Point2, f64)> {
+        let mut best: Option<(usize, usize, f64, Point2, f64)> = None;
+        for (sp_idx, sp) in self.subpaths.iter().enumerate() {
+            for seg_idx in 0..sp.segment_count() {
+                if let Some((d, cp, t)) = sp.nearest_point_on_segment(seg_idx, pt) {
+                    if best.map(|b| d < b.2).unwrap_or(true) {
+                        best = Some((sp_idx, seg_idx, d, cp, t));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Real geometric hit-test: checks contour stroke (`edge_tol_mm`) first, then even-odd closed interior.
+    /// Returns `Some((on_edge, edge_distance_mm))`.
+    pub fn hit_test(&self, pt: Point2, edge_tol_mm: f64) -> Option<(bool, f64)> {
+        let mut min_edge = f64::INFINITY;
+        for sp in &self.subpaths {
+            let flat = sp.flatten(0.25);
+            if flat.len() < 2 {
+                continue;
+            }
+            for w in flat.windows(2) {
+                let (d_sq, _) = point_to_line_dist_sq(pt, w[0], w[1]);
+                min_edge = min_edge.min(d_sq.sqrt());
+            }
+            if sp.closed && flat.len() >= 2 {
+                let (d_sq, _) = point_to_line_dist_sq(pt, flat[flat.len() - 1], flat[0]);
+                min_edge = min_edge.min(d_sq.sqrt());
+            }
+        }
+        if min_edge <= edge_tol_mm {
+            return Some((true, min_edge));
+        }
+
+        // Parity across closed subpaths naturally leaves compound holes transparent.
+        let mut inside = false;
+        for sp in &self.subpaths {
+            if sp.contains_point_even_odd(pt, 0.25) {
+                inside = !inside;
+            }
+        }
+        if inside {
+            Some((false, min_edge))
+        } else {
+            None
+        }
     }
 }

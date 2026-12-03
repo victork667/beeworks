@@ -4,10 +4,12 @@ use crate::theme::{
     INK_SECONDARY,
 };
 use crate::ui::{bars, canvas, modals, palette, right_dock, toolbar, welcome};
-use crate::ui_state::{ActiveModal, CanvasInteraction, ToastLevel, ToolKind, UiState};
+use crate::ui_state::{
+    ActiveModal, CanvasInteraction, SelectionTransformMode, ToastLevel, ToolKind, UiState,
+};
 use bw_app::{
-    AlignOpDto, AlignReq, AppState, CommitNodeEditReq, CreateTabReq, DuplicateReq, NodeEditOp,
-    PasteReq, TransformReq,
+    AlignOpDto, AlignReq, AppState, CommitNodeEditReq, CreateTabReq, DuplicateReq,
+    MoveNodesBatchReq, NodeEditOp, PasteReq, TransformReq,
 };
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText, Stroke};
 
@@ -56,6 +58,10 @@ impl BeeWorksNativeApp {
                 self.ui_state.modal = None;
                 return;
             }
+            if self.ui_state.inline_dim_edit.is_some() {
+                self.ui_state.inline_dim_edit = None;
+                return;
+            }
             if self.ui_state.snap.popup_open {
                 self.ui_state.snap.popup_open = false;
                 return;
@@ -66,6 +72,10 @@ impl BeeWorksNativeApp {
             }
             self.ui_state.active_tool = ToolKind::Select;
             self.ui_state.selected_ids.clear();
+            self.ui_state.selected_nodes.clear();
+            self.ui_state.selected_node = None;
+            self.ui_state.transform_mode = SelectionTransformMode::Scale;
+            self.ui_state.rotate_pivot_mm = None;
             return;
         }
 
@@ -149,6 +159,11 @@ impl BeeWorksNativeApp {
                 && !self.ui_state.selected_ids.is_empty()
             {
                 self.ui_state.zoom_selection_pending = true;
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Num1)) {
+                self.ui_state.camera.px_per_mm = 1.0;
+                self.ui_state.camera.needs_initial_fit = false;
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Num0)) {
+                self.ui_state.camera.needs_initial_fit = true;
             } else if i.key_pressed(Key::Enter) {
                 if !matches!(self.ui_state.interaction, CanvasInteraction::DrawingBezier { .. })
                     && !self.ui_state.show_welcome
@@ -156,15 +171,32 @@ impl BeeWorksNativeApp {
                     bars::open_quick_nudge_modal(&mut self.ui_state);
                 }
             } else if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
+                if let Some(g_idx) = self.ui_state.hovered_guide_idx {
+                    if g_idx < self.ui_state.camera.guides.len() {
+                        self.ui_state.camera.guides.remove(g_idx);
+                        self.ui_state.hovered_guide_idx = None;
+                        return;
+                    }
+                }
                 if self.ui_state.active_tool == ToolKind::NodeEdit {
-                    if let Some((entity_id, subpath_idx, node_idx)) = self.ui_state.selected_node {
-                        let _ = self.app.commit_node_edit(CommitNodeEditReq {
-                            entity_id,
-                            edit: NodeEditOp::DeleteNode {
-                                subpath_idx,
-                                node_idx,
-                            },
-                        });
+                    let mut nodes_to_del = self.ui_state.selected_nodes.clone();
+                    if nodes_to_del.is_empty() {
+                        if let Some(n) = self.ui_state.selected_node {
+                            nodes_to_del.push(n);
+                        }
+                    }
+                    if !nodes_to_del.is_empty() {
+                        nodes_to_del.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
+                        for (entity_id, subpath_idx, node_idx) in nodes_to_del {
+                            let _ = self.app.commit_node_edit(CommitNodeEditReq {
+                                entity_id,
+                                edit: NodeEditOp::DeleteNode {
+                                    subpath_idx,
+                                    node_idx,
+                                },
+                            });
+                        }
+                        self.ui_state.selected_nodes.clear();
                         self.ui_state.selected_node = None;
                         return;
                     }
@@ -172,6 +204,8 @@ impl BeeWorksNativeApp {
                 if !self.ui_state.selected_ids.is_empty() {
                     self.app.delete_entities(&self.ui_state.selected_ids);
                     self.ui_state.selected_ids.clear();
+                    self.ui_state.transform_mode = SelectionTransformMode::Scale;
+                    self.ui_state.rotate_pivot_mm = None;
                 }
             } else if i.key_pressed(Key::F1) {
                 self.ui_state.modal = Some(ActiveModal::Shortcuts);
@@ -190,7 +224,7 @@ impl BeeWorksNativeApp {
             } else if i.key_pressed(Key::F10) {
                 self.ui_state.active_tool = ToolKind::NodeEdit;
             } else if !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command {
-                // Arrow keys nudge selection or node
+                // Arrow keys nudge node(s) or selection
                 let mult = if i.modifiers.shift {
                     5.0
                 } else if i.modifiers.ctrl {
@@ -211,6 +245,26 @@ impl BeeWorksNativeApp {
                     None
                 };
                 if let Some((dx, dy)) = delta {
+                    if self.ui_state.active_tool == ToolKind::NodeEdit {
+                        let nodes_ref: Vec<_> = if !self.ui_state.selected_nodes.is_empty() {
+                            self.ui_state.selected_nodes.clone()
+                        } else if let Some(n) = self.ui_state.selected_node {
+                            vec![n]
+                        } else {
+                            Vec::new()
+                        };
+                        if let Some(&(ent_id, _, _)) = nodes_ref.first() {
+                            let pairs: Vec<(usize, usize)> =
+                                nodes_ref.iter().map(|&(_, sp, ni)| (sp, ni)).collect();
+                            let _ = self.app.move_nodes_batch(MoveNodesBatchReq {
+                                entity_id: ent_id,
+                                nodes: pairs,
+                                dx,
+                                dy,
+                            });
+                            return;
+                        }
+                    }
                     if !self.ui_state.selected_ids.is_empty() {
                         let _ = self.app.transform_selection(TransformReq {
                             ids: self.ui_state.selected_ids.clone(),
