@@ -33,6 +33,16 @@ flowchart TD
 | **Entrega 6** | Controladora Física (`COM5` FTDI / UDP + Simulador Seguro), Backup 6 Grupos & Diff, Escrita Verificada, Memória Interna, Mira no Canvas e Instalador Windows (`.exe`/`.msi`) | **Concluída e Verificada** (`ff71fff`) | [entrega-06-controladora-fabrica-instalador.md](./entrega-06-controladora-fabrica-instalador.md) |
 | **Entrega 7** | Correções Críticas de Produção & UX CorelDRAW (PropertyBar sem Scrollbar, Download LaserSoft real, Poda de Camadas Fantasmas, Origem no Objeto, Explorer Nativo, Tela de Início, Exportação 2 Passos `.EPS`/`.AI`/Raster/`.RD` e Flyouts Corel) | **Concluída e Verificada** | [entrega-07-correcoes-ux-producao-corel.md](./entrega-07-correcoes-ux-producao-corel.md) |
 
+## 2.1 Especificação de Implementação — Motor do Canvas e Ferramentas (66 Componentes)
+
+A arquitetura *clean-room* completa para evolução do motor do canvas 60 FPS e das ferramentas mapeadas em [`docs/tools/`](./tools/INDEX.md) está documentada em:
+
+- **[implementacao-canvas-tools/README.md](./implementacao-canvas-tools/README.md)** — Índice mestre e matriz completa dos 66 componentes do manifesto.
+- **[01-motor-canvas-e-infra.md](./implementacao-canvas-tools/01-motor-canvas-e-infra.md)** — `RasterTileBank`, `FlattenCache`, 3 caminhos de custo, `CanvasTool`, `ToolDataSource` e `AnchorManager`.
+- **[02-ferramentas-selecao-formas-e-curvas.md](./implementacao-canvas-tools/02-ferramentas-selecao-formas-e-curvas.md)** — Seleção 2 estágios, Formas Geométricas (`BSpline`, `Connect`, alça de Arco) e Curvas/Nós (`NodeEdit`, `Pen`, `Eraser`, `ShapeRecognition`, `Boundary`, `Roughen`).
+- **[03-objetos-texto-efeitos-e-atributos.md](./implementacao-canvas-tools/03-objetos-texto-efeitos-e-atributos.md)** — Texto editável/em curva, Símbolos, Estilos, `ConvertTo`, Pilha de Efeitos não-destrutivos, Picote/Hachura e Pincéis.
+- **[04-plano-de-fases-e-criterios-de-aceite.md](./implementacao-canvas-tools/04-plano-de-fases-e-criterios-de-aceite.md)** — Cronograma granular em **12 fases testáveis**: começa com **Canvas + Pick idênticos ao Corel (`Fase 01`)**, adiciona ferramentas aos poucos (**`Fases 02–11`**) e finaliza com **LaserSoft Protocolo/CAM/Hardware (`Fase 12`)**.
+
 ## 3. Invariantes Obrigatórias em Todas as Entregas
 
 1. **Regra Absoluta ZERO VERMELHO:** Proibido usar tons de vermelho (`r > 170 && g < 80 && b < 80`) em paletas, tokens CSS, overlays ou alertas. Estados usam `#F5B800`/`#FFD038` (Ouro), `#38BDF8` (Preview/Sub-definido), `#2DD4BF` (Pronto/Definido) e `#F59E0B` (Alerta/Conflito). Validado por `npm run check:zero-red` e `palette_strictly_obeys_zero_red_rule`.
