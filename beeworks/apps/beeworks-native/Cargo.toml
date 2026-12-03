@@ -1,0 +1,22 @@
+[package]
+name = "beeworks-native"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "BeeWorks native GPU desktop interface (eframe/egui) for CAD/CAM and LC-980S laser control"
+
+[[bin]]
+name = "beeworks-native"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "glow"] }
+rfd = "0.18"
+image.workspace = true
+serde.workspace = true
+bw-protocol = { path = "../../crates/bw-protocol" }
+bw-comm = { path = "../../crates/bw-comm" }
+bw-cad = { path = "../../crates/bw-cad" }
+bw-import = { path = "../../crates/bw-import" }
+bw-cam = { path = "../../crates/bw-cam" }
+bw-app = { path = "../../crates/bw-app" }

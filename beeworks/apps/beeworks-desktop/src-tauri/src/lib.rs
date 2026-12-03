@@ -1,7 +1,6 @@
 pub mod commands;
-pub mod state;
 
-use state::AppState;
+use bw_app::AppState;
 use std::sync::Mutex;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

@@ -1674,14 +1674,14 @@ impl AppState {
         }
     }
 
-    fn active_tab(&self) -> &DocumentTab {
+    pub fn active_tab(&self) -> &DocumentTab {
         self.tabs
             .iter()
             .find(|t| t.id == self.active_tab_id)
             .unwrap_or(&self.tabs[0])
     }
 
-    fn active_tab_mut(&mut self) -> &mut DocumentTab {
+    pub fn active_tab_mut(&mut self) -> &mut DocumentTab {
         let target_id = self.active_tab_id;
         let idx = self
             .tabs

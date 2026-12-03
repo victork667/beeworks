@@ -1,0 +1,49 @@
+use crate::theme::{GOLD_PRIMARY, INK_MUTED, INK_PRIMARY};
+use crate::ui_state::{ToastLevel, UiState};
+use bw_app::{AppState, AssignLayerReq};
+use bw_cad::BEEWORKS_DEFAULT_PALETTE;
+use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
+
+pub fn show_palette_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(RichText::new("Camadas:").color(INK_MUTED).size(11.0));
+        for sw in BEEWORKS_DEFAULT_PALETTE {
+            let color = Color32::from_rgb(sw.rgb.0, sw.rgb.1, sw.rgb.2);
+            let is_active = ui_state.active_pen_index == sw.pen_index;
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), egui::Sense::click());
+            let painter = ui.painter();
+            painter.rect_filled(rect, 3.0, color);
+            if is_active {
+                painter.rect_stroke(
+                    rect.expand(1.5),
+                    3.0,
+                    Stroke::new(1.5, GOLD_PRIMARY),
+                    egui::StrokeKind::Outside,
+                );
+            } else if resp.hovered() {
+                painter.rect_stroke(
+                    rect.expand(1.0),
+                    3.0,
+                    Stroke::new(1.0, INK_PRIMARY),
+                    egui::StrokeKind::Outside,
+                );
+            }
+
+            let tip = format!("C{:02} · {} ({:?})", sw.pen_index, sw.name, sw.default_mode);
+            if resp.on_hover_text(tip).clicked() {
+                ui_state.active_pen_index = sw.pen_index;
+                if !ui_state.selected_ids.is_empty() {
+                    app.assign_layer(AssignLayerReq {
+                        ids: ui_state.selected_ids.clone(),
+                        pen_index: sw.pen_index,
+                    });
+                    ui_state.notify(
+                        ToastLevel::Info,
+                        format!("Seleção atribuída à camada C{:02} ({}).", sw.pen_index, sw.name),
+                    );
+                }
+            }
+        }
+    });
+}

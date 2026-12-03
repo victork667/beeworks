@@ -1,0 +1,69 @@
+{
+  "skills": {
+    "architecture-review": {
+      "commit": "8d2fd11b59496bfb3792e747e5519817e554e6cf",
+      "computedHash": "42efc4597cb690cdd2e4f37c9dfaf27909fff80ed39649d8b857efbbe33a70af",
+      "installMode": "copy",
+      "skillPath": "skills/engineering/architecture-review/SKILL.md",
+      "source": "itsual/agent-skills-collection",
+      "sourceType": "github"
+    },
+    "clean-architecture": {
+      "commit": "8d2fd11b59496bfb3792e747e5519817e554e6cf",
+      "computedHash": "69e74ea6177d017f1e45d637a471ed49fe4372c3807c38930eb74eb7f186c499",
+      "installMode": "copy",
+      "skillPath": "skills/engineering/clean-architecture/SKILL.md",
+      "source": "itsual/agent-skills-collection",
+      "sourceType": "github"
+    },
+    "code-review-and-quality": {
+      "commit": "8d2fd11b59496bfb3792e747e5519817e554e6cf",
+      "computedHash": "ca6ad683bec2f48ace80364463390f8d9cfd9d807a97474a9f34fdbddb62048a",
+      "installMode": "copy",
+      "skillPath": "skills/engineering/code-review-and-quality/SKILL.md",
+      "source": "itsual/agent-skills-collection",
+      "sourceType": "github"
+    },
+    "contract-testing": {
+      "commit": "8d2fd11b59496bfb3792e747e5519817e554e6cf",
+      "computedHash": "293483ae808cc29065446737b5a28395369b608c6a87fdb2ceb056d94833429c",
+      "installMode": "copy",
+      "skillPath": "skills/engineering/contract-testing/SKILL.md",
+      "source": "itsual/agent-skills-collection",
+      "sourceType": "github"
+    },
+    "debugging-and-error-recovery": {
+      "commit": "8d2fd11b59496bfb3792e747e5519817e554e6cf",
+      "computedHash": "1e21d12ecb6622df4b9260bf55c777c4e99c9e03bc85341b7262a66db5811e97",
+      "installMode": "copy",
+      "skillPath": "skills/engineering/debugging-and-error-recovery/SKILL.md",
+      "source": "itsual/agent-skills-collection",
+      "sourceType": "github"
+    },
+    "performance-optimization": {
+      "commit": "8d2fd11b59496bfb3792e747e5519817e554e6cf",
+      "computedHash": "d7f66332c751be60e679be1acd6fed7e4e738b8621e23dd6c2467f4066751963",
+      "installMode": "copy",
+      "skillPath": "skills/engineering/performance-optimization/SKILL.md",
+      "source": "itsual/agent-skills-collection",
+      "sourceType": "github"
+    },
+    "svg-skill": {
+      "commit": "2103b92cb47f588a97a6c38aa6c40571fadbd4f8",
+      "computedHash": "6cca6e364db9cb2aa599da95bfbba39a69ab2a4decb5c017fcf09720ac39b24d",
+      "installMode": "copy",
+      "skillPath": "SKILL.md",
+      "source": "linyaosky/svg-skill",
+      "sourceType": "github"
+    },
+    "test-driven-development": {
+      "commit": "8d2fd11b59496bfb3792e747e5519817e554e6cf",
+      "computedHash": "76f65b09c14ad71977e62341079ca4234514de7b09b7e35aabff09dde4a7cf01",
+      "installMode": "copy",
+      "skillPath": "skills/engineering/test-driven-development/SKILL.md",
+      "source": "itsual/agent-skills-collection",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

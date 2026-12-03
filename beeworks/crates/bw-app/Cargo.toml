@@ -1,0 +1,17 @@
+[package]
+name = "bw-app"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Shared BeeWorks desktop application state, CAD/CAM orchestration, project persistence, and machine session logic"
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+bw-protocol = { path = "../bw-protocol" }
+bw-comm = { path = "../bw-comm" }
+bw-cad = { path = "../bw-cad" }
+bw-import = { path = "../bw-import" }
+bw-cam = { path = "../bw-cam" }

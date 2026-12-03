@@ -28,3 +28,4 @@ bw-comm = { path = "../../../crates/bw-comm" }
 bw-cad = { path = "../../../crates/bw-cad" }
 bw-import = { path = "../../../crates/bw-import" }
 bw-cam = { path = "../../../crates/bw-cam" }
+bw-app = { path = "../../../crates/bw-app" }
