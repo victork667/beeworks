@@ -19,13 +19,25 @@ com controladoras LaserSoft (`PhSoft34`) por USB e Ethernet, numa interface escu
 </div>
 
 <p align="center">
-  <img src="docs/images/beeworks-workspace.png" alt="Espaço de trabalho do BeeWorks: barra de ferramentas Corel, mesa com réguas e grade, painel de camadas Cut/Engrave e controladora" width="100%" />
+  <img src="docs/images/beeworks-canvas-escuro.png" alt="BeeWorks no tema escuro: hexágono, estrela e retângulo com cantos arredondados, elipse e texto na mesa de 1300 × 900 mm, com o painel de camadas e da controladora à direita" width="100%" />
 </p>
 
 ---
 
+## Capturas de tela
+
+| Arredondamento de cantos no `F10` | Tema claro |
+| :---: | :---: |
+| <img src="docs/images/beeworks-arredondamento-f10.png" alt="Estrela no F10 com uma bolinha dourada em cada canto para arredondar" /> | <img src="docs/images/beeworks-canvas-claro.png" alt="Canvas do BeeWorks no tema claro" /> |
+| Arraste a bolinha de qualquer canto vivo; com `Ctrl`, só aquele canto muda. | Tema claro e escuro alternam em **Exibir** ou no canto superior direito. |
+
+| Tela de Início |
+| :---: |
+| <img src="docs/images/beeworks-inicio.png" alt="Tela de Início do BeeWorks com novo documento, modelos laser e projetos recentes" width="80%" /> |
+
 ## Sumário
 
+- [Capturas de tela](#capturas-de-tela)
 - [Sobre](#sobre)
 - [Destaques](#destaques)
 - [Status do desenvolvimento](#status-do-desenvolvimento)
@@ -143,7 +155,7 @@ A CLI usa os motores diretamente, para diagnóstico e automação.
 ├── docs/                          # Especificações, fases e referência das ferramentas
 │   ├── implementacao-canvas-tools/
 │   ├── tools/
-│   └── images/
+│   └── images/                # Capturas de tela
 ├── id-visual/                     # Guia de identidade visual e logotipo
 ├── .agents/rules/                 # Regras permanentes de engenharia
 └── .github/                       # CI e modelos de issue/PR
