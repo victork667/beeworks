@@ -1,5 +1,7 @@
 # Referência proprietária de terceiros (somente leitura local — nunca versionar)
 /LaserSoft-V7.22.20/
+# Engenharia reversa local (>1M linhas, somente leitura — nunca versionar)
+/re_software/
 
 # Artefatos de build Rust e Node/Vite
 /beeworks/target/
