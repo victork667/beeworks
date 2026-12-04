@@ -142,11 +142,8 @@ pub fn open_array_modal(ui_state: &mut UiState, tab: ArrayTab) {
 
 pub fn open_quick_nudge_modal(ui_state: &mut UiState) {
     let f = ui_state.unit_mode.factor();
-    let step = ui_state.tool_cfg.nudge_mm * f;
     ui_state.modal = Some(ActiveModal::QuickNudge {
-        step_buf: format!("{step:.2}"),
-        dx_buf: format!("{step:.2}"),
-        dy_buf: "0.00".to_string(),
+        text_buf: format!("{:.2}", ui_state.tool_cfg.nudge_mm * f),
         focused_once: false,
     });
 }

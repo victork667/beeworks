@@ -232,9 +232,7 @@ pub enum ActiveModal {
         dim_edits: HashMap<u64, String>,
     },
     QuickNudge {
-        step_buf: String,
-        dx_buf: String,
-        dy_buf: String,
+        text_buf: String,
         focused_once: bool,
     },
     ConfirmPhysical {

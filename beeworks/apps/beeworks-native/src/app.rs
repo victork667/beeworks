@@ -671,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_canvas_opens_quick_nudge_without_deadlock_and_second_enter_moves_entity() {
+    fn enter_on_canvas_opens_quick_nudge_without_deadlock_and_sets_single_xy_step() {
         let ctx = egui::Context::default();
         let mut native = BeeWorksNativeApp {
             app: AppState::new_demo(),
@@ -690,7 +690,7 @@ mod tests {
             .bbox(0.05)
             .expect("bb");
         native.ui_state.selected_ids = vec![ent_id];
-        native.ui_state.tool_cfg.nudge_mm = 10.0;
+        native.ui_state.tool_cfg.nudge_mm = 1.0;
 
         // Frame 0: simular um botão focado antes de o usuário pressionar Enter
         let btn_id = egui::Id::unique("dummy_toolbar_btn");
@@ -718,7 +718,7 @@ mod tests {
             "Enter deve abrir QuickNudge e mantê-lo aberto após o 1º frame"
         );
 
-        // Frame 2: janela QuickNudge foca em ΔX
+        // Frame 2: janela QuickNudge foca na caixa única; simula digitar "12.5"
         run_frame(&ctx, egui::RawInput::default(), |ui| {
             modals::show_modals(
                 ui.ctx(),
@@ -727,8 +727,11 @@ mod tests {
                 &mut native.worker,
             );
         });
+        if let Some(ActiveModal::QuickNudge { text_buf, .. }) = &mut native.ui_state.modal {
+            *text_buf = "12.5".to_string();
+        }
 
-        // Frame 3: pressiona Enter dentro do QuickNudge -> desloca a peça por +10mm em X e fecha modal
+        // Frame 3: pressiona Enter para confirmar o valor único 12.5 mm e fechar
         run_frame(&ctx, press_enter_input(), |ui| {
             native.handle_shortcuts(ui.ctx());
             modals::show_modals(
@@ -739,6 +742,31 @@ mod tests {
             );
         });
         assert!(native.ui_state.modal.is_none());
+        assert!((native.ui_state.tool_cfg.nudge_mm - 12.5).abs() < 1e-6);
+
+        // Frame 4: seta para direita e seta para baixo deslocam 12.5 mm tanto em X quanto em Y
+        let move_right_down = egui::RawInput {
+            events: vec![
+                egui::Event::Key {
+                    key: Key::ArrowRight,
+                    physical_key: Some(Key::ArrowRight),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: Key::ArrowDown,
+                    physical_key: Some(Key::ArrowDown),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        run_frame(&ctx, move_right_down, |ui| {
+            native.handle_shortcuts(ui.ctx());
+        });
         let moved_bb = native
             .app
             .active_tab()
@@ -748,11 +776,7 @@ mod tests {
             .path
             .bbox(0.05)
             .expect("bb");
-        assert!(
-            ((moved_bb.min_x - orig_bb.min_x) - 10.0).abs() < 1e-3,
-            "Enter dentro do QuickNudge deve deslocar ΔX=10mm (obtido {})",
-            moved_bb.min_x - orig_bb.min_x
-        );
+        assert!(((moved_bb.min_x - orig_bb.min_x) - 12.5).abs() < 1e-3);
     }
 
     #[test]
