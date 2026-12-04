@@ -1,15 +1,16 @@
 use crate::machine_worker::MachineWorkerHandle;
 use crate::theme::{self, apply_beeworks_theme};
+use crate::ui::icons::{draw_std_icon, StdIcon};
 use crate::ui::{bars, canvas, modals, palette, right_dock, toolbar, welcome};
 use crate::ui_state::{
-    ActiveModal, CanvasInteraction, SelectionTransformMode, ToastLevel, ToolKind, ToolReturnTrigger,
-    UiState,
+    ActiveModal, CanvasInteraction, DockTab, SelectionTransformMode, ToastLevel, ToolKind,
+    ToolReturnTrigger, UiState,
 };
 use bw_app::{
     AlignOpDto, AlignReq, AppState, ApplyNodeBatchReq, CreateTabReq, DuplicateReq,
     MoveNodesEditedReq, NodeBatchOp, PasteReq, TransformReq,
 };
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 
 pub struct BeeWorksNativeApp {
     pub app: AppState,
@@ -73,7 +74,8 @@ impl BeeWorksNativeApp {
             }
             self.ui_state.active_tool = ToolKind::Select;
             self.ui_state.selected_ids.clear();
-            self.ui_state.selected_dim_id = None;
+            self.ui_state.clear_dim_selection();
+            self.ui_state.selected_guide_idx = None;
             self.ui_state.selected_nodes.clear();
             self.ui_state.selected_node = None;
             self.ui_state.transform_mode = SelectionTransformMode::Scale;
@@ -156,6 +158,14 @@ impl BeeWorksNativeApp {
                             self.ui_state.selected_nodes = all;
                         }
                     }
+                } else if self.ui_state.active_tool == ToolKind::SmartDim
+                    || (!self.ui_state.collect_selected_dim_ids().is_empty()
+                        && self.ui_state.selected_ids.is_empty())
+                    || (self.app.active_tab().doc.entities.is_empty()
+                        && !self.app.active_tab().dimensions.is_empty())
+                {
+                    let dims = self.app.active_tab().dimensions.clone();
+                    self.ui_state.select_all_dims(&dims);
                 } else {
                     self.ui_state.selected_ids = self
                         .app
@@ -233,29 +243,34 @@ impl BeeWorksNativeApp {
                     bars::open_quick_nudge_modal(&mut self.ui_state);
                 }
             } else if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
-                if let Some(dim_id) = self
-                    .ui_state
-                    .selected_dim_id
-                    .or(self.ui_state.hovered_dim_id)
-                {
-                    if self
-                        .app
-                        .active_tab()
-                        .dimensions
-                        .iter()
-                        .any(|d| d.id == dim_id)
-                    {
-                        self.app.delete_canvas_dimension(dim_id);
-                        self.ui_state.selected_dim_id = None;
-                        self.ui_state.hovered_dim_id = None;
-                        self.ui_state.inline_dim_edit = None;
+                let mut dim_ids = self.ui_state.collect_selected_dim_ids();
+                if dim_ids.is_empty() && self.ui_state.selected_ids.is_empty() {
+                    if let Some(hid) = self.ui_state.hovered_dim_id {
+                        if self.app.active_tab().dimensions.iter().any(|d| d.id == hid) {
+                            dim_ids.push(hid);
+                        }
+                    }
+                }
+                if !dim_ids.is_empty() {
+                    self.app.delete_canvas_dimensions(&dim_ids);
+                    self.ui_state.clear_dim_selection();
+                    self.ui_state.hovered_dim_id = None;
+                    self.ui_state.inline_dim_edit = None;
+                    if self.ui_state.selected_ids.is_empty() {
                         return;
                     }
                 }
-                if let Some(g_idx) = self.ui_state.hovered_guide_idx {
-                    if g_idx < self.ui_state.camera.guides.len() {
+                if let Some(g_idx) = self
+                    .ui_state
+                    .selected_guide_idx
+                    .or(self.ui_state.hovered_guide_idx)
+                {
+                    if self.ui_state.selected_ids.is_empty()
+                        && g_idx < self.ui_state.camera.guides.len()
+                    {
                         self.ui_state.camera.guides.remove(g_idx);
                         self.ui_state.hovered_guide_idx = None;
+                        self.ui_state.selected_guide_idx = None;
                         return;
                     }
                 }
@@ -371,6 +386,10 @@ impl BeeWorksNativeApp {
                             skew_x_deg: None,
                             skew_y_deg: None,
                         });
+                    } else if let Some(g_idx) = self.ui_state.selected_guide_idx {
+                        if let Some(g) = self.ui_state.camera.guides.get_mut(g_idx) {
+                            g.position_mm += if g.axis == "h" { dy } else { dx };
+                        }
                     }
                     return;
                 }
@@ -607,35 +626,136 @@ impl eframe::App for BeeWorksNativeApp {
 
         if self.ui_state.right_dock_collapsed {
             egui::Panel::right("right_dock_collapsed")
-                .exact_size(28.0)
+                .exact_size(34.0)
                 .frame(
                     egui::Frame::new()
                         .fill(pal.bg_graphite)
-                        .inner_margin(egui::Margin::symmetric(3, 8)),
+                        .stroke(egui::Stroke::new(0.8, pal.border_hair))
+                        .inner_margin(egui::Margin::symmetric(3, 6)),
                 )
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("◀").color(pal.gold_primary).size(12.0),
-                                )
-                                .fill(pal.bg_elevated)
-                                .corner_radius(6.0)
-                                .small(),
-                            )
-                            .on_hover_text("Expandir painel Laser & Camadas (F9)")
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        let (exp_r, exp_resp) =
+                            ui.allocate_exact_size(egui::Vec2::new(26.0, 24.0), egui::Sense::click());
+                        ui.painter().rect(
+                            exp_r,
+                            5.0,
+                            if exp_resp.hovered() {
+                                pal.bg_elevated
+                            } else {
+                                pal.bg_surface
+                            },
+                            if pal.dark {
+                                egui::Stroke::NONE
+                            } else {
+                                egui::Stroke::new(0.8, pal.border_hair)
+                            },
+                            egui::StrokeKind::Inside,
+                        );
+                        draw_std_icon(
+                            ui.painter(),
+                            exp_r,
+                            StdIcon::DockExpand,
+                            if exp_resp.hovered() {
+                                pal.gold_hover
+                            } else {
+                                pal.ink_primary
+                            },
+                            &pal,
+                        );
+                        if exp_resp
+                            .on_hover_text("Expandir painel lateral (F9)")
                             .clicked()
                         {
                             self.ui_state.right_dock_collapsed = false;
                         }
-                        ui.add_space(6.0);
-                        for ch in "LASER".chars() {
-                            ui.label(
-                                RichText::new(ch.to_string())
-                                    .color(pal.ink_secondary)
-                                    .size(9.5),
+
+                        ui.add_space(4.0);
+                        for (tab, icon, label) in [
+                            (DockTab::Laser, StdIcon::TabLaser, "Laser"),
+                            (DockTab::Objects, StdIcon::TabObjects, "Objetos"),
+                            (DockTab::Align, StdIcon::TabAlign, "Alinhar"),
+                        ] {
+                            let is_active = self.ui_state.dock_tab == tab;
+                            let galley = ui.painter().layout_no_wrap(
+                                label.to_string(),
+                                egui::FontId::proportional(11.0),
+                                if is_active { pal.gold_hover } else { pal.ink_secondary },
                             );
+                            let tab_h = (28.0 + galley.size().x + 10.0).max(76.0);
+                            let (tab_r, tab_resp) = ui.allocate_exact_size(
+                                egui::Vec2::new(26.0, tab_h),
+                                egui::Sense::click(),
+                            );
+                            let bg = if is_active {
+                                pal.bg_surface
+                            } else if tab_resp.hovered() {
+                                pal.bg_elevated
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            };
+                            ui.painter().rect(
+                                tab_r,
+                                5.0,
+                                bg,
+                                if is_active && !pal.dark {
+                                    egui::Stroke::new(0.8, pal.border_hair)
+                                } else {
+                                    egui::Stroke::NONE
+                                },
+                                egui::StrokeKind::Inside,
+                            );
+                            if is_active {
+                                let bar = egui::Rect::from_min_max(
+                                    egui::pos2(tab_r.max.x - 2.5, tab_r.min.y + 4.0),
+                                    egui::pos2(tab_r.max.x, tab_r.max.y - 4.0),
+                                );
+                                ui.painter().rect_filled(bar, 1.0, pal.gold_primary);
+                            }
+                            let icon_r = egui::Rect::from_center_size(
+                                egui::pos2(tab_r.center().x, tab_r.min.y + 13.0),
+                                egui::Vec2::splat(18.0),
+                            );
+                            draw_std_icon(
+                                ui.painter(),
+                                icon_r,
+                                icon,
+                                if is_active || tab_resp.hovered() {
+                                    pal.gold_primary
+                                } else {
+                                    pal.ink_secondary
+                                },
+                                &pal,
+                            );
+                            // CorelDRAW-style rotated vertical tab label (reads top-to-bottom)
+                            let text_pos = egui::pos2(
+                                tab_r.center().x + galley.size().y * 0.5,
+                                tab_r.min.y + 26.0,
+                            );
+                            let txt_col = if is_active {
+                                pal.gold_hover
+                            } else if tab_resp.hovered() {
+                                pal.ink_primary
+                            } else {
+                                pal.ink_secondary
+                            };
+                            ui.painter().add(egui::epaint::TextShape {
+                                pos: text_pos,
+                                galley,
+                                underline: egui::Stroke::NONE,
+                                fallback_color: txt_col,
+                                override_text_color: Some(txt_col),
+                                opacity_factor: 1.0,
+                                angle: std::f32::consts::FRAC_PI_2,
+                            });
+                            if tab_resp
+                                .on_hover_text(format!("Abrir aba {label}"))
+                                .clicked()
+                            {
+                                self.ui_state.dock_tab = tab;
+                                self.ui_state.right_dock_collapsed = false;
+                            }
                         }
                     });
                 });
@@ -863,5 +983,168 @@ mod tests {
             "Enter no campo L da Barra de Propriedades deve aplicar largura 222.0 mm (obtido {})",
             bb.width()
         );
+    }
+
+    #[test]
+    fn bezier_drag_adds_curved_handles_and_keeps_bezier_tool_active() {
+        let ctx = egui::Context::default();
+        let mut native = BeeWorksNativeApp {
+            app: AppState::new_demo(),
+            ui_state: UiState::default(),
+            worker: MachineWorkerHandle::spawn(),
+            theme_applied: true,
+        };
+        let before_count = native.app.active_tab().doc.entities.len();
+        native.ui_state.set_active_tool(ToolKind::Bezier);
+        let vp = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        native.ui_state.last_viewport = Some(vp);
+
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: false,
+                ctrl_down: false,
+                alt_down: false,
+                secondary_down: false,
+            };
+            // Node 0: click + drag pulls smooth tangent handles
+            crate::tools::creators::start_bezier_drag(
+                &mut tctx,
+                egui::pos2(100.0, 100.0),
+                bw_cad::Point2::new(20.0, 20.0),
+            );
+            crate::tools::creators::dragged(&mut tctx, bw_cad::Point2::new(35.0, 10.0));
+            crate::tools::dispatch_drag_stopped(&mut tctx, Some(egui::pos2(140.0, 80.0)));
+        });
+
+        assert!(matches!(
+            native.ui_state.interaction,
+            CanvasInteraction::DrawingBezier {
+                dragging_handle: false,
+                ..
+            }
+        ));
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: false,
+                ctrl_down: false,
+                alt_down: false,
+                secondary_down: false,
+            };
+            // Add second node + double-click to finish open curve
+            crate::tools::creators::clicked(&mut tctx, bw_cad::Point2::new(80.0, 40.0));
+            assert!(crate::tools::creators::double_clicked(&mut tctx));
+        });
+
+        assert_eq!(native.ui_state.active_tool, ToolKind::Bezier);
+        assert_eq!(native.app.active_tab().doc.entities.len(), before_count + 1);
+        let created = native.app.active_tab().doc.entities.last().expect("bezier entity");
+        assert!(created.path.subpaths[0].nodes[0].handle_out.is_some());
+    }
+
+    #[test]
+    fn guide_quick_nudge_moves_selected_guide_and_ctrl_a_deletes_all_dims() {
+        let ctx = egui::Context::default();
+        let mut native = BeeWorksNativeApp {
+            app: AppState::new_demo(),
+            ui_state: UiState::default(),
+            worker: MachineWorkerHandle::spawn(),
+            theme_applied: true,
+        };
+        native.ui_state.camera.guides.push(bw_app::GuideLineDto {
+            id: "g_1".to_string(),
+            axis: "v".to_string(),
+            position_mm: 100.0,
+        });
+        native.ui_state.selected_guide_idx = Some(0);
+        native.ui_state.tool_cfg.nudge_mm = 15.0;
+
+        let move_right = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::ArrowRight,
+                physical_key: Some(Key::ArrowRight),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        run_frame(&ctx, move_right, |ui| {
+            native.handle_shortcuts(ui.ctx());
+        });
+        assert!((native.ui_state.camera.guides[0].position_mm - 115.0).abs() < 1e-6);
+
+        // Add two dimensions, select all via Ctrl+A in SmartDim tool, and delete all with Delete
+        let id1 = native.app.active_tab().doc.entities[0].id;
+        let id2 = native.app.active_tab().doc.entities[1].id;
+        let _ = native.app.upsert_canvas_dimension(bw_app::UpsertCanvasDimReq {
+            id: None,
+            kind: bw_app::CanvasDimKind::ObjectWidth,
+            a: bw_app::DimAnchor {
+                entity_id: Some(id1),
+                kind: bw_app::DimAnchorKind::EntityCenter,
+                subpath_idx: None,
+                node_idx: None,
+                fallback_pt: bw_cad::Point2::new(0.0, 0.0),
+            },
+            b: None,
+            target_expr: "50".to_string(),
+            offset_pt: bw_cad::Point2::new(10.0, -5.0),
+            reference_only: Some(true),
+        });
+        let _ = native.app.upsert_canvas_dimension(bw_app::UpsertCanvasDimReq {
+            id: None,
+            kind: bw_app::CanvasDimKind::ObjectWidth,
+            a: bw_app::DimAnchor {
+                entity_id: Some(id2),
+                kind: bw_app::DimAnchorKind::EntityCenter,
+                subpath_idx: None,
+                node_idx: None,
+                fallback_pt: bw_cad::Point2::new(100.0, 0.0),
+            },
+            b: None,
+            target_expr: "40".to_string(),
+            offset_pt: bw_cad::Point2::new(100.0, -5.0),
+            reference_only: Some(true),
+        });
+        assert_eq!(native.app.active_tab().dimensions.len(), 2);
+
+        native.ui_state.set_active_tool(ToolKind::SmartDim);
+        let ctrl_a = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::A,
+                physical_key: Some(Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        run_frame(&ctx, ctrl_a, |ui| {
+            native.handle_shortcuts(ui.ctx());
+        });
+        assert_eq!(native.ui_state.selected_dim_ids.len(), 2);
+
+        let del_key = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::Delete,
+                physical_key: Some(Key::Delete),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        run_frame(&ctx, del_key, |ui| {
+            native.handle_shortcuts(ui.ctx());
+        });
+        assert!(native.app.active_tab().dimensions.is_empty());
     }
 }

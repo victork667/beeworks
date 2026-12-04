@@ -11,7 +11,7 @@ use bw_app::{
 use bw_cad::{
     create_common_shape, create_ellipse_3_points, create_ellipse_mode,
     create_grid_lines_no_duplicates, create_impact_lines, create_rect_3_points, create_spiral,
-    create_star_or_polygon, BezierNode, EllipseMode, Path2D, Point2, SubPath,
+    create_star_or_polygon, BezierNode, EllipseMode, NodeType, Path2D, Point2, SubPath,
 };
 use eframe::egui::{self, Pos2, Rect, Stroke};
 
@@ -48,6 +48,75 @@ pub fn apply_creation_modifiers(
     } else {
         (start, Point2::new(start.x + dx, start.y + dy))
     }
+}
+
+pub fn start_bezier_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, snapped: Point2) {
+    match &mut ctx.ui_state.interaction {
+        CanvasInteraction::DrawingBezier {
+            nodes,
+            cur_world,
+            dragging_handle,
+            close_on_release,
+        } => {
+            let can_close = nodes.len() >= 3
+                && ctx
+                    .ui_state
+                    .camera
+                    .world_to_screen(nodes[0].pos, ctx.viewport)
+                    .distance(pos)
+                    <= 12.0;
+            if can_close {
+                *cur_world = nodes[0].pos;
+                *dragging_handle = true;
+                *close_on_release = true;
+            } else {
+                nodes.push(BezierNode::corner(snapped));
+                *cur_world = snapped;
+                *dragging_handle = true;
+                *close_on_release = false;
+            }
+        }
+        _ => {
+            ctx.ui_state.interaction = CanvasInteraction::DrawingBezier {
+                nodes: vec![BezierNode::corner(snapped)],
+                cur_world: snapped,
+                dragging_handle: true,
+                close_on_release: false,
+            };
+        }
+    }
+}
+
+pub fn finish_bezier_drag(
+    ctx: &mut ToolInputCtx<'_>,
+    nodes: Vec<BezierNode>,
+    cur_world: Point2,
+    close_on_release: bool,
+) {
+    if close_on_release && nodes.len() >= 3 {
+        commit_bezier_nodes(ctx.app, ctx.ui_state, nodes, true);
+    } else {
+        ctx.ui_state.interaction = CanvasInteraction::DrawingBezier {
+            nodes,
+            cur_world,
+            dragging_handle: false,
+            close_on_release: false,
+        };
+    }
+}
+
+pub fn double_clicked(ctx: &mut ToolInputCtx<'_>) -> bool {
+    if ctx.ui_state.active_tool == ToolKind::Bezier {
+        if let CanvasInteraction::DrawingBezier { nodes, .. } =
+            std::mem::replace(&mut ctx.ui_state.interaction, CanvasInteraction::Idle)
+        {
+            if nodes.len() >= 2 {
+                commit_bezier_nodes(ctx.app, ctx.ui_state, nodes, false);
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn start_freehand_drag(ctx: &mut ToolInputCtx<'_>, snapped: Point2) {
@@ -95,6 +164,38 @@ pub fn dragged(ctx: &mut ToolInputCtx<'_>, raw_world: Point2) {
                 points.push(raw_world);
             }
             ctx.ui_state.interaction = CanvasInteraction::DrawingFreehand { points };
+        }
+        CanvasInteraction::DrawingBezier {
+            mut nodes,
+            dragging_handle: true,
+            close_on_release,
+            ..
+        } => {
+            let snapped = apply_magnetic_snap(raw_world, ctx.app, ctx.ui_state, None);
+            let target_idx = if close_on_release {
+                0
+            } else {
+                nodes.len().saturating_sub(1)
+            };
+            if let Some(node) = nodes.get_mut(target_idx) {
+                let dx = snapped.x - node.pos.x;
+                let dy = snapped.y - node.pos.y;
+                if dx.abs() > 1e-4 || dy.abs() > 1e-4 {
+                    node.handle_out = Some(snapped);
+                    if !ctx.alt_down || close_on_release {
+                        node.handle_in = Some(Point2::new(node.pos.x - dx, node.pos.y - dy));
+                        node.node_type = NodeType::Symmetrical;
+                    } else {
+                        node.node_type = NodeType::Cusp;
+                    }
+                }
+            }
+            ctx.ui_state.interaction = CanvasInteraction::DrawingBezier {
+                nodes,
+                cur_world: snapped,
+                dragging_handle: true,
+                close_on_release,
+            };
         }
         _ => {}
     }
@@ -179,13 +280,23 @@ pub fn commit_bezier_nodes(
     if let Some(last) = app.active_tab().doc.entities.last() {
         ui_state.selected_ids = vec![last.id];
     }
-    ui_state.set_active_tool(ToolKind::Select);
+    // Keeps Bezier Pen tool active (CorelDRAW ergonomics) so user can chain curves smoothly.
 }
 
 fn handle_bezier_click(world: Point2, app: &mut AppState, ui_state: &mut UiState) {
     match &mut ui_state.interaction {
         CanvasInteraction::DrawingBezier { nodes, .. } => {
-            if nodes.len() >= 3 && nodes[0].pos.distance_to(world) <= 2.5 {
+            let px_close = ui_state
+                .last_viewport
+                .map(|vp| {
+                    ui_state
+                        .camera
+                        .world_to_screen(nodes[0].pos, vp)
+                        .distance(ui_state.camera.world_to_screen(world, vp))
+                        <= 12.0
+                })
+                .unwrap_or(false);
+            if nodes.len() >= 3 && (px_close || nodes[0].pos.distance_to(world) <= 2.5) {
                 let taken = std::mem::take(nodes);
                 ui_state.interaction = CanvasInteraction::Idle;
                 commit_bezier_nodes(app, ui_state, taken, true);
@@ -197,6 +308,8 @@ fn handle_bezier_click(world: Point2, app: &mut AppState, ui_state: &mut UiState
             ui_state.interaction = CanvasInteraction::DrawingBezier {
                 nodes: vec![BezierNode::corner(world)],
                 cur_world: world,
+                dragging_handle: false,
+                close_on_release: false,
             };
         }
     }
@@ -564,21 +677,68 @@ pub fn draw_interaction_overlay(
                 painter.add(egui::Shape::line(spts, Stroke::new(1.6, preview_col)));
             }
         }
-        CanvasInteraction::DrawingBezier { nodes, cur_world } => {
+        CanvasInteraction::DrawingBezier {
+            nodes,
+            cur_world,
+            dragging_handle,
+            close_on_release,
+        } => {
             let pal = theme::from_ui(ui);
             let preview_col = if pal.dark { pal.gold_primary } else { pal.gold_hover };
-            let mut spts: Vec<Pos2> = nodes
-                .iter()
-                .map(|n| ui_state.camera.world_to_screen(n.pos, viewport))
-                .collect();
-            let cur_s = ui_state.camera.world_to_screen(*cur_world, viewport);
-            spts.push(cur_s);
-            if spts.len() >= 2 {
-                painter.add(egui::Shape::line(spts.clone(), Stroke::new(1.4, preview_col)));
+            if nodes.len() >= 2 {
+                let sp = SubPath {
+                    nodes: nodes.clone(),
+                    closed: *close_on_release,
+                };
+                draw_flat_polylines(
+                    painter,
+                    viewport,
+                    &ui_state.camera,
+                    &[(sp.flatten(0.2), *close_on_release)],
+                    None,
+                    Stroke::new(1.7, preview_col),
+                );
             }
-            for pt in spts {
-                painter.circle_filled(pt, 3.0, pal.state_ready);
+            if !*dragging_handle {
+                if let Some(last) = nodes.last() {
+                    let preview_sp = SubPath {
+                        nodes: vec![*last, BezierNode::corner(*cur_world)],
+                        closed: false,
+                    };
+                    draw_flat_polylines(
+                        painter,
+                        viewport,
+                        &ui_state.camera,
+                        &[(preview_sp.flatten(0.25), false)],
+                        None,
+                        Stroke::new(1.1, pal.state_preview.gamma_multiply(0.85)),
+                    );
+                }
             }
+            for (idx, n) in nodes.iter().enumerate() {
+                let ps = ui_state.camera.world_to_screen(n.pos, viewport);
+                if let Some(hi) = n.handle_in {
+                    let hs = ui_state.camera.world_to_screen(hi, viewport);
+                    painter.line_segment([ps, hs], Stroke::new(1.0, pal.state_preview));
+                    painter.circle_filled(hs, 3.2, pal.state_preview);
+                }
+                if let Some(ho) = n.handle_out {
+                    let hs = ui_state.camera.world_to_screen(ho, viewport);
+                    painter.line_segment([ps, hs], Stroke::new(1.0, pal.state_ready));
+                    painter.circle_filled(hs, 3.2, pal.state_ready);
+                }
+                let node_col = if idx == 0 { pal.gold_primary } else { pal.state_ready };
+                painter.rect_filled(
+                    Rect::from_center_size(ps, egui::Vec2::splat(if idx == 0 { 6.5 } else { 5.5 })),
+                    if n.node_type == NodeType::Cusp { 0.0 } else { 3.0 },
+                    node_col,
+                );
+            }
+            draw_live_hud(
+                ui,
+                painter,
+                "Bézier · Clique: Nó · Arraste: Curva · Duplo clique/Enter: Fim",
+            );
         }
         CanvasInteraction::Picking3Points { pts, cur_world } => {
             let pal = theme::from_ui(ui);

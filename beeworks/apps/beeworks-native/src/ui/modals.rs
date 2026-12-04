@@ -368,7 +368,15 @@ pub fn show_modals(
                     });
                     if let Some((sx, sy)) = move_dir {
                         ui_state.tool_cfg.nudge_mm = active_mm;
-                        if !ui_state.selected_ids.is_empty() {
+                        if let Some(g_idx) = ui_state.selected_guide_idx {
+                            if let Some(g) = ui_state.camera.guides.get_mut(g_idx) {
+                                g.position_mm += if g.axis == "h" {
+                                    sy * active_mm
+                                } else {
+                                    sx * active_mm
+                                };
+                            }
+                        } else if !ui_state.selected_ids.is_empty() {
                             let _ = app.transform_selection(TransformReq {
                                 ids: ui_state.selected_ids.clone(),
                                 dx: sx * active_mm,

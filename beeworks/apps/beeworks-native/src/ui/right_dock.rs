@@ -267,18 +267,31 @@ pub fn show_right_dock(
                 });
             });
 
-        if ui
-            .add_sized(
-                Vec2::new(toggle_w, 28.0),
-                egui::Button::new(RichText::new("»").color(pal.ink_secondary).size(11.5))
-                    .fill(pal.bg_surface)
-                    .stroke(if pal.dark {
-                        Stroke::NONE
-                    } else {
-                        Stroke::new(0.8, pal.border_hair)
-                    })
-                    .corner_radius(6.0),
-            )
+        let (t_rect, t_resp) = ui.allocate_exact_size(Vec2::new(toggle_w, 28.0), egui::Sense::click());
+        let t_fill = if t_resp.hovered() {
+            pal.bg_elevated
+        } else {
+            pal.bg_surface
+        };
+        ui.painter().rect(
+            t_rect,
+            6.0,
+            t_fill,
+            if pal.dark {
+                Stroke::NONE
+            } else {
+                Stroke::new(0.8, pal.border_hair)
+            },
+            egui::StrokeKind::Inside,
+        );
+        draw_std_icon(
+            ui.painter(),
+            t_rect,
+            StdIcon::DockCollapse,
+            if t_resp.hovered() { pal.gold_hover } else { pal.ink_secondary },
+            &pal,
+        );
+        if t_resp
             .on_hover_text("Recolher painel lateral (F9)")
             .clicked()
         {

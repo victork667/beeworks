@@ -416,6 +416,8 @@ pub enum CanvasInteraction {
     DrawingBezier {
         nodes: Vec<BezierNode>,
         cur_world: Point2,
+        dragging_handle: bool,
+        close_on_release: bool,
     },
     Picking3Points {
         pts: Vec<Point2>,
@@ -666,7 +668,9 @@ pub struct UiState {
     pub node_reduce_tol_mm: f64,
     pub node_corner_style: bw_cad::CornerStyle,
     pub hovered_guide_idx: Option<usize>,
+    pub selected_guide_idx: Option<usize>,
     pub selected_dim_id: Option<u64>,
+    pub selected_dim_ids: Vec<u64>,
     pub hovered_dim_id: Option<u64>,
     pub inline_dim_edit: Option<(u64, String, Pos2)>,
     pub inline_dim_focused: bool,
@@ -743,7 +747,9 @@ impl Default for UiState {
             node_reduce_tol_mm: 0.25,
             node_corner_style: bw_cad::CornerStyle::Fillet,
             hovered_guide_idx: None,
+            selected_guide_idx: None,
             selected_dim_id: None,
+            selected_dim_ids: Vec::new(),
             hovered_dim_id: None,
             inline_dim_edit: None,
             inline_dim_focused: false,
@@ -806,6 +812,48 @@ impl UiState {
             self.camera.show_dimensions = true;
         }
         self.show_welcome = false;
+    }
+
+    /// Alterna seleção de uma cota (Shift+clique) ou limpa/seleciona individualmente.
+    pub fn select_single_dim(&mut self, id: Option<u64>) {
+        self.selected_dim_id = id;
+        self.selected_dim_ids.clear();
+        if let Some(d) = id {
+            self.selected_dim_ids.push(d);
+        }
+    }
+
+    pub fn toggle_dim_selected(&mut self, id: u64) {
+        if let Some(pos) = self.selected_dim_ids.iter().position(|&x| x == id) {
+            self.selected_dim_ids.remove(pos);
+        } else {
+            self.selected_dim_ids.push(id);
+        }
+        self.selected_dim_id = self.selected_dim_ids.last().copied();
+    }
+
+    pub fn select_all_dims(&mut self, dims: &[bw_app::CanvasDimension]) {
+        self.selected_dim_ids = dims.iter().map(|d| d.id).collect();
+        self.selected_dim_id = self.selected_dim_ids.last().copied();
+    }
+
+    pub fn clear_dim_selection(&mut self) {
+        self.selected_dim_id = None;
+        self.selected_dim_ids.clear();
+    }
+
+    pub fn is_dim_selected(&self, id: u64) -> bool {
+        self.selected_dim_id == Some(id) || self.selected_dim_ids.contains(&id)
+    }
+
+    pub fn collect_selected_dim_ids(&self) -> Vec<u64> {
+        let mut out = self.selected_dim_ids.clone();
+        if let Some(d) = self.selected_dim_id {
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+        out
     }
 
     /// Alterna `Pick Tool` <-> última ferramenta de criação/edição usada (padrão Corel).

@@ -71,6 +71,13 @@ pub enum StdIcon {
     CornerFillet,
     CornerChamfer,
     CornerScallop,
+    DockExpand,
+    DockCollapse,
+    TabLaser,
+    TabObjects,
+    TabAlign,
+    PinFilled,
+    PinOutline,
 }
 
 pub fn draw_bee_hex(
@@ -964,6 +971,95 @@ pub fn draw_std_icon(
             pts.push(p_b);
             pts.push(p_r);
             painter.add(egui::Shape::line(pts, st));
+        }
+        StdIcon::DockExpand => {
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.55, c.y - s * 0.62), Pos2::new(c.x - s * 0.55, c.y + s * 0.62)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + s * 0.35, c.y - s * 0.5), Pos2::new(c.x - s * 0.15, c.y)],
+                Stroke::new(1.5, accent_gold),
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + s * 0.35, c.y + s * 0.5), Pos2::new(c.x - s * 0.15, c.y)],
+                Stroke::new(1.5, accent_gold),
+            );
+        }
+        StdIcon::DockCollapse => {
+            painter.line_segment(
+                [Pos2::new(c.x + s * 0.55, c.y - s * 0.62), Pos2::new(c.x + s * 0.55, c.y + s * 0.62)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.35, c.y - s * 0.5), Pos2::new(c.x + s * 0.15, c.y)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.35, c.y + s * 0.5), Pos2::new(c.x + s * 0.15, c.y)],
+                st,
+            );
+        }
+        StdIcon::TabLaser => {
+            painter.circle_stroke(c, s * 0.48, st);
+            painter.circle_filled(c, 1.8, accent_gold);
+            painter.line_segment([Pos2::new(c.x - s * 0.72, c.y), Pos2::new(c.x - s * 0.28, c.y)], st);
+            painter.line_segment([Pos2::new(c.x + s * 0.28, c.y), Pos2::new(c.x + s * 0.72, c.y)], st);
+            painter.line_segment([Pos2::new(c.x, c.y - s * 0.72), Pos2::new(c.x, c.y - s * 0.28)], st);
+            painter.line_segment([Pos2::new(c.x, c.y + s * 0.28), Pos2::new(c.x, c.y + s * 0.72)], st);
+        }
+        StdIcon::TabObjects => {
+            let top = vec![
+                Pos2::new(c.x, c.y - s * 0.65),
+                Pos2::new(c.x + s * 0.68, c.y - s * 0.25),
+                Pos2::new(c.x, c.y + s * 0.15),
+                Pos2::new(c.x - s * 0.68, c.y - s * 0.25),
+                Pos2::new(c.x, c.y - s * 0.65),
+            ];
+            painter.add(egui::Shape::line(top, Stroke::new(1.3, accent_gold)));
+            let bot = vec![
+                Pos2::new(c.x - s * 0.68, c.y + s * 0.2),
+                Pos2::new(c.x, c.y + s * 0.6),
+                Pos2::new(c.x + s * 0.68, c.y + s * 0.2),
+            ];
+            painter.add(egui::Shape::line(bot, st));
+        }
+        StdIcon::TabAlign => {
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.62, c.y - s * 0.65), Pos2::new(c.x - s * 0.62, c.y + s * 0.65)],
+                Stroke::new(1.3, pal.state_preview),
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(Pos2::new(c.x - s * 0.35, c.y - s * 0.48), Pos2::new(c.x + s * 0.65, c.y - s * 0.08)),
+                1.0,
+                st,
+                egui::StrokeKind::Middle,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(c.x - s * 0.35, c.y + s * 0.14), Pos2::new(c.x + s * 0.35, c.y + s * 0.54)),
+                1.0,
+                accent_gold,
+            );
+        }
+        StdIcon::PinFilled | StdIcon::PinOutline => {
+            let head = vec![
+                Pos2::new(c.x - s * 0.42, c.y - s * 0.55),
+                Pos2::new(c.x + s * 0.42, c.y - s * 0.55),
+                Pos2::new(c.x + s * 0.28, c.y - s * 0.05),
+                Pos2::new(c.x + s * 0.52, c.y + s * 0.2),
+                Pos2::new(c.x - s * 0.52, c.y + s * 0.2),
+                Pos2::new(c.x - s * 0.28, c.y - s * 0.05),
+                Pos2::new(c.x - s * 0.42, c.y - s * 0.55),
+            ];
+            if matches!(icon, StdIcon::PinFilled) {
+                painter.add(egui::Shape::convex_polygon(head, accent_gold, Stroke::NONE));
+            } else {
+                painter.add(egui::Shape::line(head, st));
+            }
+            painter.line_segment(
+                [Pos2::new(c.x, c.y + s * 0.2), Pos2::new(c.x, c.y + s * 0.7)],
+                st,
+            );
         }
     }
 }

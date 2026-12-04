@@ -356,7 +356,7 @@ pub fn show_menu_bar(
                 .button(if ui_state.right_dock_collapsed {
                     "Expandir Painel Laser / Camadas  (F9)"
                 } else {
-                    "✓ Recolher Painel Laser / Camadas  (F9)"
+                    "Recolher Painel Laser / Camadas  (F9)"
                 })
                 .clicked()
             {

@@ -2127,6 +2127,15 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         for &id in ids {
             tab.doc.remove_entity(id);
         }
+        tab.dimensions.retain(|d| {
+            let linked_a = d.a.entity_id.is_some_and(|eid| ids.contains(&eid));
+            let linked_b = d
+                .b
+                .as_ref()
+                .and_then(|b| b.entity_id)
+                .is_some_and(|eid| ids.contains(&eid));
+            !(linked_a || linked_b)
+        });
         tab.doc.prune_empty_layers();
         self.recompute_cam_if_present();
         self.snapshot()
@@ -4139,9 +4148,17 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
     }
 
     pub fn delete_canvas_dimension(&mut self, id: u64) -> WorkspaceSnapshot {
+        self.delete_canvas_dimensions(&[id])
+    }
+
+    /// Removes multiple canvas dimensions atomically in one Undo checkpoint.
+    pub fn delete_canvas_dimensions(&mut self, ids: &[u64]) -> WorkspaceSnapshot {
+        if ids.is_empty() {
+            return self.snapshot();
+        }
         self.checkpoint_active();
         let tab = self.active_tab_mut();
-        tab.dimensions.retain(|d| d.id != id);
+        tab.dimensions.retain(|d| !ids.contains(&d.id));
         self.snapshot()
     }
 
@@ -6868,6 +6885,57 @@ mod tests {
         let ent_undo = ws_undo.entities.iter().find(|e| e.id == rect_id).unwrap();
         assert_eq!(ent_undo.bezier_subpaths[0].nodes.len(), 8);
         assert_eq!(ent_undo.corner_style, CornerStyle::Chamfer);
+    }
+
+    #[test]
+    fn delete_entity_removes_linked_dimensions_and_supports_batch_dim_delete() {
+        let mut state = AppState::new_demo();
+        let snap = state.snapshot();
+        let id1 = snap.entities[0].id;
+        let id2 = snap.entities[1].id;
+        let _ = state.upsert_canvas_dimension(UpsertCanvasDimReq {
+            id: None,
+            kind: CanvasDimKind::ObjectWidth,
+            a: DimAnchor {
+                entity_id: Some(id1),
+                kind: DimAnchorKind::EntityCenter,
+                subpath_idx: None,
+                node_idx: None,
+                fallback_pt: Point2::new(0.0, 0.0),
+            },
+            b: None,
+            target_expr: "50".to_string(),
+            offset_pt: Point2::new(10.0, -8.0),
+            reference_only: Some(true),
+        });
+        let _ = state.upsert_canvas_dimension(UpsertCanvasDimReq {
+            id: None,
+            kind: CanvasDimKind::ObjectWidth,
+            a: DimAnchor {
+                entity_id: Some(id2),
+                kind: DimAnchorKind::EntityCenter,
+                subpath_idx: None,
+                node_idx: None,
+                fallback_pt: Point2::new(100.0, 0.0),
+            },
+            b: None,
+            target_expr: "40".to_string(),
+            offset_pt: Point2::new(110.0, -8.0),
+            reference_only: Some(true),
+        });
+        assert_eq!(state.active_tab().dimensions.len(), 2);
+
+        // Deleting entity 1 deletes its linked dimension directly from tab.dimensions
+        let after_del = state.delete_entities(&[id1]);
+        assert_eq!(state.active_tab().dimensions.len(), 1);
+        assert_eq!(after_del.dimensions.len(), 1);
+        assert_eq!(after_del.dimensions[0].a.entity_id, Some(id2));
+
+        // Batch delete removes all remaining dimensions cleanly
+        let all_ids: Vec<u64> = state.active_tab().dimensions.iter().map(|d| d.id).collect();
+        let cleared = state.delete_canvas_dimensions(&all_ids);
+        assert!(state.active_tab().dimensions.is_empty());
+        assert!(cleared.dimensions.is_empty());
     }
 }
 

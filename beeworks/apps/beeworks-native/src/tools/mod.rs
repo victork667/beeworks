@@ -564,6 +564,7 @@ pub fn dispatch_drag_started(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: P
         ToolKind::Zoom => nav::start_zoom_drag(ctx, pos),
         ToolKind::Pan => nav::start_pan_drag(ctx, pos),
         ToolKind::NodeEdit => node_edit::start_drag(ctx, pos, snapped),
+        ToolKind::Bezier => creators::start_bezier_drag(ctx, pos, snapped),
         ToolKind::Freehand => creators::start_freehand_drag(ctx, snapped),
         ToolKind::Select => pick::start_drag(ctx, pos, raw_world),
         ToolKind::SmartDim => smart_dim::start_drag(ctx, raw_world),
@@ -589,7 +590,9 @@ pub fn dispatch_dragged(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2
         | CanvasInteraction::DraggingCornerHandle { .. }
         | CanvasInteraction::MarqueeNodes { .. }
         | CanvasInteraction::LassoNodes { .. } => node_edit::dragged(ctx, pos, raw_world),
-        CanvasInteraction::DrawingShape { .. } | CanvasInteraction::DrawingFreehand { .. } => {
+        CanvasInteraction::DrawingShape { .. }
+        | CanvasInteraction::DrawingFreehand { .. }
+        | CanvasInteraction::DrawingBezier { .. } => {
             creators::dragged(ctx, raw_world);
         }
         CanvasInteraction::SmartDimPickedOne { .. } => {
@@ -631,6 +634,14 @@ pub fn dispatch_drag_stopped(ctx: &mut ToolInputCtx<'_>, end_pos: Option<Pos2>) 
         CanvasInteraction::DrawingShape { .. } | CanvasInteraction::DrawingFreehand { .. } => {
             creators::finish_interaction(ctx, finished);
         }
+        CanvasInteraction::DrawingBezier {
+            nodes,
+            cur_world,
+            close_on_release,
+            ..
+        } => {
+            creators::finish_bezier_drag(ctx, nodes, cur_world, close_on_release);
+        }
         _ => {}
     }
 }
@@ -652,6 +663,7 @@ pub fn dispatch_double_clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world:
     match ctx.ui_state.active_tool {
         ToolKind::Select => pick::double_clicked(ctx, raw_world),
         ToolKind::NodeEdit => node_edit::double_clicked(ctx, pos, raw_world),
+        ToolKind::Bezier => creators::double_clicked(ctx),
         _ => false,
     }
 }
@@ -719,14 +731,22 @@ pub fn draw_dimension_context_items(
         ui.close();
     }
     if ui.button("Excluir Cota  (Del)").clicked() {
-        app.delete_canvas_dimension(dim_id);
-        if ui_state.selected_dim_id == Some(dim_id) {
-            ui_state.selected_dim_id = None;
+        let mut to_del = ui_state.collect_selected_dim_ids();
+        if !to_del.contains(&dim_id) {
+            to_del.push(dim_id);
         }
+        app.delete_canvas_dimensions(&to_del);
+        ui_state.clear_dim_selection();
         if ui_state.hovered_dim_id == Some(dim_id) {
             ui_state.hovered_dim_id = None;
         }
         ui_state.inline_dim_edit = None;
+        ui.close();
+    }
+    if app.active_tab().dimensions.len() >= 2 && ui.button("Selecionar Todas as Cotas").clicked() {
+        let dims = app.active_tab().dimensions.clone();
+        ui_state.select_all_dims(&dims);
+        ui_state.selected_ids.clear();
         ui.close();
     }
 }

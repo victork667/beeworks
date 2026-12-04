@@ -515,10 +515,36 @@ pub fn finish_interaction(
                     }
                 }
             }
+            if !ctx.shift_down {
+                ctx.ui_state.clear_dim_selection();
+                ctx.ui_state.selected_guide_idx = None;
+            }
             for id in hit_ids {
                 if !ctx.ui_state.selected_ids.contains(&id) {
                     ctx.ui_state.selected_ids.push(id);
                 }
+            }
+            // Select any technical dimensions touched/enclosed by the marquee box
+            if ctx.ui_state.camera.show_dimensions {
+                let marquee_screen = Rect::from_two_pos(start_screen, cur_screen);
+                let tab = ctx.app.active_tab();
+                let f = ctx.ui_state.unit_mode.factor();
+                let u = ctx.ui_state.unit_mode.label();
+                for dim in &tab.dimensions {
+                    let pill = super::smart_dim::dim_pill_rect(
+                        dim,
+                        ctx.viewport,
+                        &ctx.ui_state.camera,
+                        &tab.doc,
+                        f,
+                        u,
+                    );
+                    if marquee_screen.intersects(pill) && !ctx.ui_state.selected_dim_ids.contains(&dim.id)
+                    {
+                        ctx.ui_state.selected_dim_ids.push(dim.id);
+                    }
+                }
+                ctx.ui_state.selected_dim_id = ctx.ui_state.selected_dim_ids.last().copied();
             }
         }
         _ => {}
@@ -832,12 +858,13 @@ pub fn context_menu(response: &egui::Response, app: &mut AppState, ui_state: &mu
             super::draw_dimension_context_items(ui, app, ui_state, dim_id);
             ui.separator();
         }
-        if let Some(g_idx) = ui_state.hovered_guide_idx {
+        if let Some(g_idx) = ui_state.selected_guide_idx.or(ui_state.hovered_guide_idx) {
             if ui.button("Remover Linha-Guia").clicked() {
                 if g_idx < ui_state.camera.guides.len() {
                     ui_state.camera.guides.remove(g_idx);
                 }
                 ui_state.hovered_guide_idx = None;
+                ui_state.selected_guide_idx = None;
                 ui.close();
                 return;
             }

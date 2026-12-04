@@ -587,7 +587,7 @@ fn commit_inferred_dim(app: &mut AppState, ui_state: &mut UiState, inferred: Inf
     }) {
         Ok(_) => {
             ui_state.camera.show_dimensions = true;
-            ui_state.selected_dim_id = app.active_tab().dimensions.last().map(|d| d.id);
+            ui_state.select_single_dim(app.active_tab().dimensions.last().map(|d| d.id));
         }
         Err(e) => ui_state.notify(ToastLevel::Warn, e),
     }
@@ -706,7 +706,7 @@ pub fn clicked(ctx: &mut ToolInputCtx<'_>, raw_world: Point2) {
     match ctx.ui_state.interaction.clone() {
         CanvasInteraction::Idle => {
             if let Some(target_a) = hit {
-                ctx.ui_state.selected_dim_id = None;
+                ctx.ui_state.clear_dim_selection();
                 ctx.ui_state.interaction = CanvasInteraction::SmartDimPickedOne {
                     target_a: Box::new(target_a),
                     cur_world: raw_world,

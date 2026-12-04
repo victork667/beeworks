@@ -443,7 +443,7 @@ fn draw_canvas_dimensions(
             f,
             u,
             dim.reference_only,
-            ui_state.selected_dim_id == Some(dim.id),
+            ui_state.is_dim_selected(dim.id),
             ui_state.hovered_dim_id == Some(dim.id),
             false,
             pal,
@@ -510,14 +510,18 @@ fn draw_guides(
     ui_state: &UiState,
     pal: &BeePalette,
 ) {
+    let f = ui_state.unit_mode.factor();
+    let u = ui_state.unit_mode.label();
     for (idx, g) in ui_state.camera.guides.iter().enumerate() {
         let is_hov = ui_state.hovered_guide_idx == Some(idx);
-        let col = if is_hov {
+        let is_sel = ui_state.selected_guide_idx == Some(idx);
+        let active = is_hov || is_sel;
+        let col = if active {
             pal.gold_primary
         } else {
             pal.state_preview.gamma_multiply(0.65)
         };
-        let width = if is_hov { 1.6 } else { 1.0 };
+        let width = if is_sel { 1.7 } else if is_hov { 1.4 } else { 1.0 };
         let pos_mm = match &ui_state.interaction {
             CanvasInteraction::MovingGuide { index, pos_mm, .. } if *index == idx => *pos_mm,
             _ => g.position_mm,
@@ -531,6 +535,16 @@ fn draw_guides(
                     5.0,
                     4.0,
                 ));
+                if is_sel {
+                    let lbl = format!("Y: {:.1} {u}", pos_mm * f);
+                    let chip = Rect::from_min_size(
+                        Pos2::new(viewport.min.x + 6.0, sy - 16.0),
+                        Vec2::new((lbl.len() as f32) * 6.2 + 10.0, 15.0),
+                    );
+                    painter.rect_filled(chip, 3.0, pal.bg_surface);
+                    painter.rect_stroke(chip, 3.0, Stroke::new(1.0, pal.gold_primary), egui::StrokeKind::Inside);
+                    painter.text(chip.center(), egui::Align2::CENTER_CENTER, lbl, egui::FontId::monospace(9.5), pal.gold_hover);
+                }
             }
         } else {
             let sx = ui_state.camera.world_to_screen(Point2::new(pos_mm, 0.0), viewport).x;
@@ -541,6 +555,16 @@ fn draw_guides(
                     5.0,
                     4.0,
                 ));
+                if is_sel {
+                    let lbl = format!("X: {:.1} {u}", pos_mm * f);
+                    let chip = Rect::from_min_size(
+                        Pos2::new(sx + 6.0, viewport.min.y + 6.0),
+                        Vec2::new((lbl.len() as f32) * 6.2 + 10.0, 15.0),
+                    );
+                    painter.rect_filled(chip, 3.0, pal.bg_surface);
+                    painter.rect_stroke(chip, 3.0, Stroke::new(1.0, pal.gold_primary), egui::StrokeKind::Inside);
+                    painter.text(chip.center(), egui::Align2::CENTER_CENTER, lbl, egui::FontId::monospace(9.5), pal.gold_hover);
+                }
             }
         }
     }
@@ -596,8 +620,17 @@ fn draw_measure_overlay(
     );
 }
 
-fn find_hovered_guide(pos: Pos2, viewport: Rect, ui_state: &UiState) -> Option<usize> {
-    if !ui_state.camera.show_guides {
+fn find_hovered_guide(
+    pos: Pos2,
+    viewport: Rect,
+    app: &AppState,
+    ui_state: &UiState,
+) -> Option<usize> {
+    // Only interactive in Select tool so guides act cleanly as non-blocking snap references when drawing.
+    if ui_state.active_tool != ToolKind::Select || !ui_state.camera.show_guides {
+        return None;
+    }
+    if pick::hover_cursor(pos, viewport, app, ui_state) != CursorIcon::Default {
         return None;
     }
     for (idx, g) in ui_state.camera.guides.iter().enumerate() {
@@ -653,7 +686,7 @@ fn handle_canvas_input(
     pick::poll_in_flight_modifiers(ui, ui_state);
 
     if let Some(hover_pos) = response.hover_pos() {
-        ui_state.hovered_guide_idx = find_hovered_guide(hover_pos, viewport, ui_state);
+        ui_state.hovered_guide_idx = find_hovered_guide(hover_pos, viewport, app, ui_state);
         let in_dim_pick = matches!(
             ui_state.interaction,
             CanvasInteraction::SmartDimPickedOne { .. }
@@ -682,7 +715,12 @@ fn handle_canvas_input(
         {
             ui_state.measure.p2 = Some(snapped);
         }
-        if let CanvasInteraction::DrawingBezier { cur_world, .. } = &mut ui_state.interaction {
+        if let CanvasInteraction::DrawingBezier {
+            cur_world,
+            dragging_handle: false,
+            ..
+        } = &mut ui_state.interaction
+        {
             *cur_world = snapped;
         }
         if let CanvasInteraction::Picking3Points { cur_world, .. } = &mut ui_state.interaction {
@@ -738,19 +776,26 @@ fn handle_canvas_input(
             ) && find_dim_at(pos, viewport, app, ui_state).is_some()
             {
                 if let Some((dim_id, _, off_pt)) = find_dim_at(pos, viewport, app, ui_state) {
-                    ui_state.selected_dim_id = Some(dim_id);
+                    ui_state.select_single_dim(Some(dim_id));
                     ui_state.selected_ids.clear();
+                    ui_state.selected_guide_idx = None;
                     ui_state.interaction = CanvasInteraction::MovingDim {
                         dim_id,
                         pos_mm: off_pt,
                     };
                 }
-            } else if let Some(g_idx) = find_hovered_guide(pos, viewport, ui_state) {
-                let g = &ui_state.camera.guides[g_idx];
+            } else if let Some(g_idx) = find_hovered_guide(pos, viewport, app, ui_state) {
+                let (g_axis, g_pos) = {
+                    let g = &ui_state.camera.guides[g_idx];
+                    (g.axis.clone(), g.position_mm)
+                };
+                ui_state.selected_guide_idx = Some(g_idx);
+                ui_state.selected_ids.clear();
+                ui_state.clear_dim_selection();
                 ui_state.interaction = CanvasInteraction::MovingGuide {
                     index: g_idx,
-                    axis: g.axis.clone(),
-                    pos_mm: g.position_mm,
+                    axis: g_axis,
+                    pos_mm: g_pos,
                 };
             } else {
                 let mut ctx = ToolInputCtx {
@@ -812,8 +857,10 @@ fn handle_canvas_input(
                     if end_pos.map(|p| !viewport.contains(p)).unwrap_or(false) {
                         ui_state.camera.guides.remove(index);
                         ui_state.hovered_guide_idx = None;
+                        ui_state.selected_guide_idx = None;
                     } else {
                         ui_state.camera.guides[index].position_mm = pos_mm;
+                        ui_state.selected_guide_idx = Some(index);
                     }
                 }
             }
@@ -844,14 +891,15 @@ fn handle_canvas_input(
         if let Some(pos) = response.interact_pointer_pos() {
             let raw_world = ui_state.camera.screen_to_world(pos, viewport);
             if let Some((dim_id, expr, _)) = find_dim_at(pos, viewport, app, ui_state) {
-                ui_state.selected_dim_id = Some(dim_id);
+                ui_state.select_single_dim(Some(dim_id));
                 ui_state.inline_dim_edit = Some((dim_id, expr, pos));
                 ui_state.inline_dim_focused = false;
                 return;
             }
-            if let Some(g_idx) = find_hovered_guide(pos, viewport, ui_state) {
+            if let Some(g_idx) = find_hovered_guide(pos, viewport, app, ui_state) {
                 ui_state.camera.guides.remove(g_idx);
                 ui_state.hovered_guide_idx = None;
+                ui_state.selected_guide_idx = None;
                 return;
             }
             let mut ctx = ToolInputCtx {
@@ -893,11 +941,27 @@ fn handle_canvas_input(
             );
             if !in_dim_pick {
                 if let Some((dim_id, _, _)) = find_dim_at(pos, viewport, app, ui_state) {
-                    ui_state.selected_dim_id = Some(dim_id);
+                    if shift_down {
+                        ui_state.toggle_dim_selected(dim_id);
+                    } else {
+                        ui_state.select_single_dim(Some(dim_id));
+                    }
                     ui_state.selected_ids.clear();
+                    ui_state.selected_guide_idx = None;
                     return;
                 }
-                ui_state.selected_dim_id = None;
+                if !shift_down {
+                    ui_state.clear_dim_selection();
+                }
+            }
+            if let Some(g_idx) = find_hovered_guide(pos, viewport, app, ui_state) {
+                ui_state.selected_guide_idx = Some(g_idx);
+                ui_state.selected_ids.clear();
+                ui_state.clear_dim_selection();
+                return;
+            }
+            if !shift_down {
+                ui_state.selected_guide_idx = None;
             }
             let raw_world = ui_state.camera.screen_to_world(pos, viewport);
             let snapped = apply_magnetic_snap(raw_world, app, ui_state, None);
@@ -1069,9 +1133,7 @@ fn show_inline_dim_editor(
         ui_state.inline_dim_edit = None;
     } else if delete_dim {
         app.delete_canvas_dimension(dim_id);
-        if ui_state.selected_dim_id == Some(dim_id) {
-            ui_state.selected_dim_id = None;
-        }
+        ui_state.clear_dim_selection();
         if ui_state.hovered_dim_id == Some(dim_id) {
             ui_state.hovered_dim_id = None;
         }
@@ -1191,12 +1253,16 @@ fn draw_rulers(
             std::mem::replace(&mut ui_state.interaction, CanvasInteraction::Idle)
         {
             if axis == "h" && pos_mm >= 0.0 {
+                let new_idx = ui_state.camera.guides.len();
                 ui_state.camera.guides.push(bw_app::GuideLineDto {
-                    id: format!("g_{}", ui_state.camera.guides.len() + 1),
+                    id: format!("g_{}", new_idx + 1),
                     axis,
                     position_mm: pos_mm,
                 });
                 ui_state.camera.show_guides = true;
+                ui_state.selected_guide_idx = Some(new_idx);
+                ui_state.selected_ids.clear();
+                ui_state.clear_dim_selection();
             }
         }
     }
@@ -1213,12 +1279,16 @@ fn draw_rulers(
             std::mem::replace(&mut ui_state.interaction, CanvasInteraction::Idle)
         {
             if axis == "v" && pos_mm >= 0.0 {
+                let new_idx = ui_state.camera.guides.len();
                 ui_state.camera.guides.push(bw_app::GuideLineDto {
-                    id: format!("g_{}", ui_state.camera.guides.len() + 1),
+                    id: format!("g_{}", new_idx + 1),
                     axis,
                     position_mm: pos_mm,
                 });
                 ui_state.camera.show_guides = true;
+                ui_state.selected_guide_idx = Some(new_idx);
+                ui_state.selected_ids.clear();
+                ui_state.clear_dim_selection();
             }
         }
     }
