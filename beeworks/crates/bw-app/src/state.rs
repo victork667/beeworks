@@ -3334,6 +3334,38 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         Ok(self.snapshot())
     }
 
+    /// Replaces a single subpath of an existing entity atomically (used when resuming an open curve).
+    pub fn replace_entity_subpath(
+        &mut self,
+        entity_id: u64,
+        subpath_idx: usize,
+        subpath: SubPath,
+    ) -> Result<WorkspaceSnapshot, String> {
+        if subpath.nodes.len() < 2 {
+            return Err("Curva Bézier requer ao menos 2 nós".to_string());
+        }
+        let mut path = self
+            .active_tab()
+            .doc
+            .entity(entity_id)
+            .ok_or_else(|| format!("Entidade {entity_id} não encontrada"))?
+            .path
+            .clone();
+        let slot = path
+            .subpaths
+            .get_mut(subpath_idx)
+            .ok_or_else(|| "Subcaminho não encontrado".to_string())?;
+        *slot = subpath;
+
+        self.checkpoint_active();
+        if let Some(ent) = self.active_tab_mut().doc.entity_mut(entity_id) {
+            ent.path = path;
+            ent.corner_radii = None;
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
     pub fn add_freehand_path(&mut self, req: AddFreehandReq) -> Result<WorkspaceSnapshot, String> {
         let simplified = simplify_polyline_rdp(&req.points, req.simplify_tol_mm.max(0.05));
         let path = Path2D::polyline(&simplified, req.closed).map_err(|e| e.to_string())?;

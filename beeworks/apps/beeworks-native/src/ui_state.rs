@@ -418,6 +418,7 @@ pub enum CanvasInteraction {
         cur_world: Point2,
         dragging_handle: bool,
         close_on_release: bool,
+        continue_target: Option<(u64, usize)>,
     },
     Picking3Points {
         pts: Vec<Point2>,
@@ -640,6 +641,13 @@ pub struct FlattenCacheEntry {
     pub subpaths: Vec<(Vec<Point2>, bool)>,
 }
 
+#[derive(Debug, Clone)]
+pub struct PendingBezierCommit {
+    pub nodes: Vec<BezierNode>,
+    pub closed: bool,
+    pub continue_target: Option<(u64, usize)>,
+}
+
 pub struct UiState {
     pub active_tool: ToolKind,
     pub last_non_pick_tool: ToolKind,
@@ -683,6 +691,8 @@ pub struct UiState {
     pub snap: SnapSettingsUi,
     pub interaction: CanvasInteraction,
     pub suspended_interaction: Option<CanvasInteraction>,
+    pub pending_bezier_commit: Option<PendingBezierCommit>,
+    pub paused_bezier_anchor: Option<BezierNode>,
     pub measure: MeasureState,
     pub pointer_world_mm: Option<Point2>,
     pub hovered_snap: Option<SnapHit>,
@@ -762,6 +772,8 @@ impl Default for UiState {
             snap: SnapSettingsUi::default(),
             interaction: CanvasInteraction::Idle,
             suspended_interaction: None,
+            pending_bezier_commit: None,
+            paused_bezier_anchor: None,
             measure: MeasureState::default(),
             pointer_world_mm: None,
             hovered_snap: None,
@@ -799,9 +811,31 @@ impl Default for UiState {
 }
 
 impl UiState {
+    /// Preserves an in-progress open Bezier curve when switching tools so work is never lost.
+    pub fn preserve_active_bezier_draft(&mut self) {
+        if let CanvasInteraction::DrawingBezier {
+            nodes,
+            continue_target,
+            ..
+        } = std::mem::replace(&mut self.interaction, CanvasInteraction::Idle)
+        {
+            if nodes.len() >= 2 {
+                self.pending_bezier_commit = Some(PendingBezierCommit {
+                    nodes,
+                    closed: false,
+                    continue_target,
+                });
+                self.paused_bezier_anchor = None;
+            } else if nodes.len() == 1 && continue_target.is_none() {
+                self.paused_bezier_anchor = Some(nodes[0]);
+            }
+        }
+    }
+
     /// Alterna ferramenta registrando `last_non_pick_tool` para o toggle rápido via Barra de Espaço.
     pub fn set_active_tool(&mut self, tool: ToolKind) {
         if self.active_tool != tool {
+            self.preserve_active_bezier_draft();
             if !matches!(tool, ToolKind::Select | ToolKind::Zoom | ToolKind::Pan | ToolKind::Simulate) {
                 self.last_non_pick_tool = tool;
             }
@@ -858,6 +892,7 @@ impl UiState {
 
     /// Alterna `Pick Tool` <-> última ferramenta de criação/edição usada (padrão Corel).
     pub fn toggle_space_pick(&mut self) {
+        self.preserve_active_bezier_draft();
         if self.active_tool == ToolKind::Select {
             let target = if self.last_non_pick_tool == ToolKind::Select {
                 ToolKind::Rect
@@ -879,6 +914,7 @@ impl UiState {
 
     /// Salva estado atual antes de ativar ferramenta temporária (`F2` zoom 1x).
     pub fn push_tool_return(&mut self, trigger: ToolReturnTrigger, next: ToolKind) {
+        self.preserve_active_bezier_draft();
         self.tool_return_stack.push(ToolReturnEntry {
             prev_tool: self.active_tool,
             trigger,

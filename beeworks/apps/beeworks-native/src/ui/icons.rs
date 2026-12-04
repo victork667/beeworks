@@ -1064,6 +1064,22 @@ pub fn draw_std_icon(
     }
 }
 
+fn snap_px(v: f32) -> f32 {
+    v.round() + 0.5
+}
+
+fn eval_cubic_ui(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
+    let u = 1.0 - t;
+    let b0 = u * u * u;
+    let b1 = 3.0 * u * u * t;
+    let b2 = 3.0 * u * t * t;
+    let b3 = t * t * t;
+    Pos2::new(
+        b0 * p0.x + b1 * p1.x + b2 * p2.x + b3 * p3.x,
+        b0 * p0.y + b1 * p1.y + b2 * p2.y + b3 * p3.y,
+    )
+}
+
 pub fn draw_tool_icon(
     painter: &egui::Painter,
     rect: Rect,
@@ -1072,139 +1088,166 @@ pub fn draw_tool_icon(
     has_flyout: bool,
     pal: &BeePalette,
 ) {
-    let c = rect.center();
-    let s = rect.width().min(rect.height()) * 0.34;
-    let st = Stroke::new(1.4, col);
+    let c = Pos2::new(rect.center().x.round(), rect.center().y.round());
+    let s = (rect.width().min(rect.height()) * 0.32).round();
+    let st = Stroke::new(1.5, col);
     let accent_gold = if pal.dark { pal.gold_primary } else { pal.gold_pressed };
 
     match tool {
         ToolKind::Select => {
             let pts = vec![
-                Pos2::new(c.x - s * 0.45, c.y - s * 0.8),
-                Pos2::new(c.x - s * 0.45, c.y + s * 0.65),
-                Pos2::new(c.x - s * 0.05, c.y + s * 0.25),
-                Pos2::new(c.x + s * 0.4, c.y + s * 0.8),
-                Pos2::new(c.x + s * 0.6, c.y + s * 0.65),
-                Pos2::new(c.x + s * 0.15, c.y + s * 0.1),
-                Pos2::new(c.x + s * 0.65, c.y + s * 0.1),
-                Pos2::new(c.x - s * 0.45, c.y - s * 0.8),
+                Pos2::new(c.x - s * 0.42, c.y - s * 0.78),
+                Pos2::new(c.x - s * 0.42, c.y + s * 0.62),
+                Pos2::new(c.x - s * 0.04, c.y + s * 0.28),
+                Pos2::new(c.x + s * 0.28, c.y + s * 0.80),
+                Pos2::new(c.x + s * 0.50, c.y + s * 0.68),
+                Pos2::new(c.x + s * 0.18, c.y + s * 0.16),
+                Pos2::new(c.x + s * 0.62, c.y + s * 0.14),
+                Pos2::new(c.x - s * 0.42, c.y - s * 0.78),
             ];
-            painter.add(egui::Shape::line(pts, st));
+            painter.add(egui::Shape::line(pts, Stroke::new(1.45, col)));
         }
         ToolKind::NodeEdit => {
-            let pts = vec![
-                Pos2::new(c.x - s * 0.65, c.y + s * 0.55),
-                Pos2::new(c.x - s * 0.2, c.y - s * 0.25),
-                Pos2::new(c.x + s * 0.6, c.y - s * 0.55),
-            ];
-            painter.add(egui::Shape::line(pts, st));
-            painter.rect_filled(
-                Rect::from_center_size(Pos2::new(c.x - s * 0.65, c.y + s * 0.55), Vec2::splat(3.5)),
-                0.0,
-                col,
-            );
-            // Gold triangular node-pointer
+            // Smooth cubic curve passing through a clean node + detached compact pointer arrow
+            let p0 = Pos2::new(c.x - s * 0.72, c.y + s * 0.45);
+            let c1 = Pos2::new(c.x - s * 0.35, c.y - s * 0.55);
+            let c2 = Pos2::new(c.x + s * 0.25, c.y - s * 0.62);
+            let p3 = Pos2::new(c.x + s * 0.68, c.y - s * 0.42);
+            let mut curve = Vec::with_capacity(13);
+            for i in 0..=12 {
+                curve.push(eval_cubic_ui(p0, c1, c2, p3, i as f32 / 12.0));
+            }
+            painter.add(egui::Shape::line(curve, st));
+
+            // Center control node on curve
+            let node_pt = eval_cubic_ui(p0, c1, c2, p3, 0.35);
+            let nr = Rect::from_center_size(node_pt, Vec2::splat(4.5));
+            painter.rect_filled(nr, 0.5, pal.bg_canvas_bed);
+            painter.rect_stroke(nr, 0.5, Stroke::new(1.3, col), egui::StrokeKind::Outside);
+
+            // Clean pointer arrow at bottom-right
             let tri = vec![
-                Pos2::new(c.x + s * 0.1, c.y - s * 0.1),
-                Pos2::new(c.x + s * 0.72, c.y + s * 0.32),
-                Pos2::new(c.x + s * 0.2, c.y + s * 0.65),
-                Pos2::new(c.x + s * 0.1, c.y - s * 0.1),
+                Pos2::new(c.x + s * 0.08, c.y - s * 0.04),
+                Pos2::new(c.x + s * 0.12, c.y + s * 0.72),
+                Pos2::new(c.x + s * 0.34, c.y + s * 0.50),
+                Pos2::new(c.x + s * 0.68, c.y + s * 0.42),
             ];
-            painter.add(egui::Shape::line(tri, Stroke::new(1.3, accent_gold)));
+            painter.add(egui::Shape::convex_polygon(tri, accent_gold, Stroke::NONE));
         }
         ToolKind::Zoom => {
-            let cc = Pos2::new(c.x - s * 0.15, c.y - s * 0.15);
-            painter.circle_stroke(cc, s * 0.52, st);
+            let r = s * 0.50;
+            let cc = Pos2::new(c.x - s * 0.16, c.y - s * 0.16);
+            painter.circle_stroke(cc, r, st);
+            let k = r * std::f32::consts::FRAC_1_SQRT_2;
             painter.line_segment(
                 [
-                    Pos2::new(cc.x + s * 0.36, cc.y + s * 0.36),
-                    Pos2::new(c.x + s * 0.78, c.y + s * 0.78),
+                    Pos2::new(cc.x + k, cc.y + k),
+                    Pos2::new(c.x + s * 0.72, c.y + s * 0.72),
                 ],
-                Stroke::new(1.6, col),
+                Stroke::new(2.0, col),
             );
         }
         ToolKind::Pan => {
-            // Silhouette hand matching Desktop ICONS.pan
-            let palm = Rect::from_center_size(
-                Pos2::new(c.x, c.y + s * 0.22),
-                Vec2::new(s * 0.95, s * 0.9),
-            );
-            painter.rect_stroke(palm, 2.5, st, egui::StrokeKind::Middle);
-            for (fx, fh) in [(-0.36, -0.58), (-0.12, -0.78), (0.12, -0.72), (0.36, -0.52)] {
-                painter.line_segment(
-                    [
-                        Pos2::new(c.x + s * fx, c.y - s * 0.1),
-                        Pos2::new(c.x + s * fx, c.y + s * fh),
-                    ],
-                    st,
-                );
-            }
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - s * 0.45, c.y + s * 0.35),
-                    Pos2::new(c.x - s * 0.72, c.y - s * 0.05),
-                ],
-                st,
-            );
+            // Clean continuous ergonomic hand silhouette (no detached blocks)
+            let pts = vec![
+                Pos2::new(c.x - s * 0.42, c.y + s * 0.65),
+                Pos2::new(c.x - s * 0.55, c.y + s * 0.22),
+                Pos2::new(c.x - s * 0.72, c.y + s * 0.02),
+                Pos2::new(c.x - s * 0.55, c.y - s * 0.12),
+                Pos2::new(c.x - s * 0.38, c.y + s * 0.06),
+                Pos2::new(c.x - s * 0.36, c.y - s * 0.52),
+                Pos2::new(c.x - s * 0.20, c.y - s * 0.58),
+                Pos2::new(c.x - s * 0.14, c.y - s * 0.10),
+                Pos2::new(c.x - s * 0.08, c.y - s * 0.74),
+                Pos2::new(c.x + s * 0.10, c.y - s * 0.74),
+                Pos2::new(c.x + s * 0.14, c.y - s * 0.10),
+                Pos2::new(c.x + s * 0.24, c.y - s * 0.62),
+                Pos2::new(c.x + s * 0.40, c.y - s * 0.56),
+                Pos2::new(c.x + s * 0.40, c.y - s * 0.06),
+                Pos2::new(c.x + s * 0.52, c.y - s * 0.38),
+                Pos2::new(c.x + s * 0.66, c.y - s * 0.28),
+                Pos2::new(c.x + s * 0.56, c.y + s * 0.40),
+                Pos2::new(c.x + s * 0.38, c.y + s * 0.65),
+                Pos2::new(c.x - s * 0.42, c.y + s * 0.65),
+            ];
+            painter.add(egui::Shape::line(pts, Stroke::new(1.35, col)));
         }
         ToolKind::Bezier => {
-            let pts = vec![
-                Pos2::new(c.x - s * 0.7, c.y + s * 0.55),
-                Pos2::new(c.x - s * 0.2, c.y - s * 0.25),
-                Pos2::new(c.x + s * 0.65, c.y - s * 0.45),
+            // Classic Fountain Pen / Bezier Nib pointing top-left + central slit + tangent curve
+            let tip = Pos2::new(c.x - s * 0.62, c.y - s * 0.62);
+            let left_wing = Pos2::new(c.x - s * 0.26, c.y + s * 0.22);
+            let base_a = Pos2::new(c.x + s * 0.02, c.y + s * 0.32);
+            let base_b = Pos2::new(c.x + s * 0.32, c.y + s * 0.02);
+            let right_wing = Pos2::new(c.x + s * 0.22, c.y - s * 0.26);
+
+            let nib = vec![tip, left_wing, base_a, base_b, right_wing, tip];
+            painter.add(egui::Shape::line(nib, st));
+
+            // Cuff/collar at bottom-right
+            let cuff = vec![
+                base_a,
+                Pos2::new(c.x + s * 0.32, c.y + s * 0.62),
+                Pos2::new(c.x + s * 0.62, c.y + s * 0.32),
+                base_b,
             ];
-            painter.add(egui::Shape::line(pts, st));
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - s * 0.35, c.y - s * 0.25),
-                    Pos2::new(c.x + s * 0.35, c.y - s * 0.7),
-                ],
-                Stroke::new(1.2, pal.state_preview),
-            );
-            painter.circle_filled(Pos2::new(c.x + s * 0.35, c.y - s * 0.7), 1.9, accent_gold);
+            painter.add(egui::Shape::line(cuff, st));
+
+            // Nib slit + breather hole in gold
+            let hole = Pos2::new(c.x - s * 0.12, c.y - s * 0.12);
+            painter.line_segment([tip, hole], Stroke::new(1.2, accent_gold));
+            painter.circle_filled(hole, 2.0, accent_gold);
         }
         ToolKind::Freehand => {
-            let pts = vec![
-                Pos2::new(c.x - s * 0.75, c.y + s * 0.45),
-                Pos2::new(c.x - s * 0.35, c.y - s * 0.15),
-                Pos2::new(c.x + s * 0.0, c.y + s * 0.35),
-                Pos2::new(c.x + s * 0.35, c.y - s * 0.45),
-                Pos2::new(c.x + s * 0.75, c.y + s * 0.1),
-            ];
+            // Fluid S-curve via Bezier
+            let p0 = Pos2::new(c.x - s * 0.72, c.y + s * 0.48);
+            let c1 = Pos2::new(c.x - s * 0.40, c.y - s * 0.78);
+            let c2 = Pos2::new(c.x + s * 0.32, c.y + s * 0.78);
+            let p3 = Pos2::new(c.x + s * 0.72, c.y - s * 0.42);
+            let mut pts = Vec::with_capacity(19);
+            for i in 0..=18 {
+                pts.push(eval_cubic_ui(p0, c1, c2, p3, i as f32 / 18.0));
+            }
             painter.add(egui::Shape::line(pts, st));
+            painter.circle_filled(p3, 2.0, accent_gold);
         }
         ToolKind::Line => {
-            let a = Pos2::new(c.x - s * 0.65, c.y + s * 0.65);
-            let b = Pos2::new(c.x + s * 0.65, c.y - s * 0.65);
+            let a = Pos2::new(c.x - s * 0.58, c.y + s * 0.58);
+            let b = Pos2::new(c.x + s * 0.58, c.y - s * 0.58);
             painter.line_segment([a, b], st);
-            painter.rect_filled(Rect::from_center_size(a, Vec2::splat(3.2)), 0.0, col);
-            painter.rect_filled(Rect::from_center_size(b, Vec2::splat(3.2)), 0.0, col);
+            for p in [a, b] {
+                let nr = Rect::from_center_size(p, Vec2::splat(4.0));
+                painter.rect_filled(nr, 0.5, pal.bg_canvas_bed);
+                painter.rect_stroke(nr, 0.5, Stroke::new(1.25, col), egui::StrokeKind::Outside);
+            }
         }
         ToolKind::Rect | ToolKind::Rect3Pt => {
-            let r = Rect::from_center_size(c, Vec2::new(s * 1.45, s * 1.15));
-            painter.rect_stroke(r, 1.0, st, egui::StrokeKind::Middle);
+            let r = Rect::from_min_max(
+                Pos2::new(snap_px(c.x - s * 0.72), snap_px(c.y - s * 0.56)),
+                Pos2::new(snap_px(c.x + s * 0.72), snap_px(c.y + s * 0.56)),
+            );
+            painter.rect_stroke(r, 1.5, st, egui::StrokeKind::Middle);
             if tool == ToolKind::Rect3Pt {
-                painter.circle_filled(r.left_bottom(), 1.8, accent_gold);
-                painter.circle_filled(r.right_top(), 1.8, pal.state_preview);
+                painter.circle_filled(r.left_bottom(), 2.1, accent_gold);
+                painter.circle_filled(r.right_top(), 2.1, pal.state_preview);
             }
         }
         ToolKind::Ellipse | ToolKind::Ellipse3Pt => {
-            painter.circle_stroke(c, s * 0.7, st);
+            painter.circle_stroke(c, s * 0.70, st);
             if tool == ToolKind::Ellipse3Pt {
-                painter.circle_filled(Pos2::new(c.x - s * 0.6, c.y + s * 0.3), 1.8, accent_gold);
-                painter.circle_filled(Pos2::new(c.x + s * 0.6, c.y - s * 0.3), 1.8, accent_gold);
+                painter.circle_filled(Pos2::new(c.x - s * 0.62, c.y + s * 0.30), 2.1, accent_gold);
+                painter.circle_filled(Pos2::new(c.x + s * 0.62, c.y - s * 0.30), 2.1, pal.state_preview);
             }
         }
         ToolKind::Polygon
         | ToolKind::CommonShape
         | ToolKind::GraphPaper
         | ToolKind::Impact => {
-            draw_bee_hex(painter, c, s * 0.72, col, 1.4);
+            draw_bee_hex(painter, c, s * 0.70, col, 1.5);
         }
         ToolKind::Star => {
             let mut pts = Vec::with_capacity(11);
             for i in 0..10 {
-                let r = if i % 2 == 0 { s * 0.8 } else { s * 0.36 };
+                let r = if i % 2 == 0 { s * 0.78 } else { s * 0.34 };
                 let a = (i as f32) * TAU / 10.0 - std::f32::consts::FRAC_PI_2;
                 pts.push(Pos2::new(c.x + r * a.cos(), c.y + r * a.sin()));
             }
@@ -1212,85 +1255,91 @@ pub fn draw_tool_icon(
             painter.add(egui::Shape::line(pts, st));
         }
         ToolKind::Spiral => {
-            let mut pts = Vec::new();
-            for step in 0..28 {
-                let t = step as f32 / 27.0;
-                let ang = t * TAU * 2.2;
-                let r = t * s * 0.78;
+            let mut pts = Vec::with_capacity(36);
+            for step in 0..36 {
+                let t = step as f32 / 35.0;
+                let ang = t * TAU * 2.25;
+                let r = t * s * 0.76;
                 pts.push(Pos2::new(c.x + r * ang.cos(), c.y + r * ang.sin()));
             }
             painter.add(egui::Shape::line(pts, st));
         }
         ToolKind::Text => {
-            painter.text(
-                c,
-                egui::Align2::CENTER_CENTER,
-                "A",
-                egui::FontId::proportional(15.0),
-                col,
+            // Crisp geometric vector 'A' matching exact stroke weight of toolbar icons
+            let top = Pos2::new(c.x, c.y - s * 0.68);
+            let bl = Pos2::new(c.x - s * 0.56, c.y + s * 0.66);
+            let br = Pos2::new(c.x + s * 0.56, c.y + s * 0.66);
+            let bar_y = snap_px(c.y + s * 0.22);
+            painter.line_segment([bl, top], Stroke::new(1.6, col));
+            painter.line_segment([top, br], Stroke::new(1.6, col));
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.34, bar_y), Pos2::new(c.x + s * 0.34, bar_y)],
+                Stroke::new(1.5, col),
             );
+            // Crisp anchor serifs
+            for bx in [bl.x, br.x] {
+                painter.line_segment(
+                    [Pos2::new(bx - s * 0.14, snap_px(bl.y)), Pos2::new(bx + s * 0.14, snap_px(bl.y))],
+                    Stroke::new(1.3, accent_gold),
+                );
+            }
         }
         ToolKind::TableGrid => {
-            let r = Rect::from_center_size(c, Vec2::new(s * 1.45, s * 1.2));
-            painter.rect_stroke(r, 0.5, st, egui::StrokeKind::Middle);
-            painter.line_segment(
-                [Pos2::new(r.min.x, c.y - s * 0.15), Pos2::new(r.max.x, c.y - s * 0.15)],
-                Stroke::new(1.1, accent_gold),
+            let r = Rect::from_min_max(
+                Pos2::new(snap_px(c.x - s * 0.72), snap_px(c.y - s * 0.58)),
+                Pos2::new(snap_px(c.x + s * 0.72), snap_px(c.y + s * 0.58)),
             );
-            painter.line_segment(
-                [Pos2::new(c.x, r.min.y), Pos2::new(c.x, r.max.y)],
-                st,
-            );
+            painter.rect_stroke(r, 1.0, st, egui::StrokeKind::Middle);
+            let hy = snap_px(c.y - s * 0.12);
+            let vx = snap_px(c.x);
+            painter.line_segment([Pos2::new(r.min.x, hy), Pos2::new(r.max.x, hy)], Stroke::new(1.2, accent_gold));
+            painter.line_segment([Pos2::new(vx, r.min.y), Pos2::new(vx, r.max.y)], st);
         }
         ToolKind::SmartDim => {
-            let y = c.y;
-            painter.line_segment(
-                [Pos2::new(c.x - s * 0.7, y - s * 0.5), Pos2::new(c.x - s * 0.7, y + s * 0.5)],
-                st,
-            );
-            painter.line_segment(
-                [Pos2::new(c.x + s * 0.7, y - s * 0.5), Pos2::new(c.x + s * 0.7, y + s * 0.5)],
-                st,
-            );
-            painter.line_segment(
-                [Pos2::new(c.x - s * 0.65, y), Pos2::new(c.x + s * 0.65, y)],
-                Stroke::new(1.5, accent_gold),
-            );
+            let xl = snap_px(c.x - s * 0.68);
+            let xr = snap_px(c.x + s * 0.68);
+            let ym = snap_px(c.y);
+            painter.line_segment([Pos2::new(xl, c.y - s * 0.55), Pos2::new(xl, c.y + s * 0.55)], st);
+            painter.line_segment([Pos2::new(xr, c.y - s * 0.55), Pos2::new(xr, c.y + s * 0.55)], st);
+            painter.line_segment([Pos2::new(xl + 2.0, ym), Pos2::new(xr - 2.0, ym)], Stroke::new(1.5, accent_gold));
+            // Arrowheads
+            painter.line_segment([Pos2::new(xl + s * 0.28, ym - s * 0.20), Pos2::new(xl + 1.0, ym)], Stroke::new(1.3, accent_gold));
+            painter.line_segment([Pos2::new(xl + s * 0.28, ym + s * 0.20), Pos2::new(xl + 1.0, ym)], Stroke::new(1.3, accent_gold));
+            painter.line_segment([Pos2::new(xr - s * 0.28, ym - s * 0.20), Pos2::new(xr - 1.0, ym)], Stroke::new(1.3, accent_gold));
+            painter.line_segment([Pos2::new(xr - s * 0.28, ym + s * 0.20), Pos2::new(xr - 1.0, ym)], Stroke::new(1.3, accent_gold));
         }
         ToolKind::Measure => {
-            // Diagonal ruler + teal tick marks matching Desktop ICONS.measure
-            let p1 = Pos2::new(c.x - s * 0.72, c.y + s * 0.52);
-            let p2 = Pos2::new(c.x + s * 0.52, c.y - s * 0.72);
-            let p3 = Pos2::new(c.x + s * 0.76, c.y - s * 0.48);
-            let p4 = Pos2::new(c.x - s * 0.48, c.y + s * 0.76);
-            painter.add(egui::Shape::line(vec![p1, p2, p3, p4, p1], st));
-            for frac in [0.28, 0.52, 0.76] {
-                let q = Pos2::new(p1.x + (p2.x - p1.x) * frac, p1.y + (p2.y - p1.y) * frac);
+            // Crisp pixel-snapped horizontal ruler with sharp vertical scale ticks (no jagged diagonals)
+            let r = Rect::from_min_max(
+                Pos2::new(snap_px(c.x - s * 0.78), snap_px(c.y - s * 0.34)),
+                Pos2::new(snap_px(c.x + s * 0.78), snap_px(c.y + s * 0.34)),
+            );
+            painter.rect_stroke(r, 1.0, st, egui::StrokeKind::Middle);
+            for (idx, frac) in [0.20_f32, 0.40, 0.60, 0.80].iter().enumerate() {
+                let tx = snap_px(r.min.x + r.width() * frac);
+                let tick_h = if idx % 2 == 1 { r.height() * 0.58 } else { r.height() * 0.40 };
                 painter.line_segment(
-                    [q, Pos2::new(q.x + s * 0.2, q.y + s * 0.2)],
+                    [Pos2::new(tx, r.min.y), Pos2::new(tx, r.min.y + tick_h)],
                     Stroke::new(1.3, pal.state_ready),
                 );
             }
         }
         ToolKind::Simulate => {
-            painter.circle_stroke(c, s * 0.62, st);
-            painter.line_segment(
-                [Pos2::new(c.x, c.y - s * 0.85), Pos2::new(c.x, c.y + s * 0.85)],
-                st,
-            );
-            painter.line_segment(
-                [Pos2::new(c.x - s * 0.85, c.y), Pos2::new(c.x + s * 0.85, c.y)],
-                st,
-            );
+            painter.circle_stroke(c, s * 0.56, st);
+            let cx = snap_px(c.x);
+            let cy = snap_px(c.y);
+            painter.line_segment([Pos2::new(cx, c.y - s * 0.80), Pos2::new(cx, c.y + s * 0.80)], st);
+            painter.line_segment([Pos2::new(c.x - s * 0.80, cy), Pos2::new(c.x + s * 0.80, cy)], st);
+            painter.circle_filled(Pos2::new(cx, cy), 1.8, accent_gold);
         }
     }
 
     if has_flyout {
         let br = rect.right_bottom();
         let tri = vec![
-            Pos2::new(br.x - 2.0, br.y - 2.0),
-            Pos2::new(br.x - 6.5, br.y - 2.0),
-            Pos2::new(br.x - 2.0, br.y - 6.5),
+            Pos2::new(br.x - 2.5, br.y - 2.5),
+            Pos2::new(br.x - 6.8, br.y - 2.5),
+            Pos2::new(br.x - 2.5, br.y - 6.8),
         ];
         painter.add(egui::Shape::convex_polygon(tri, pal.ink_muted, Stroke::NONE));
     }

@@ -258,6 +258,12 @@ fn draw_entities(
     let preview = compute_preview_transform(&ui_state.interaction);
     let doc = app.active_tab().doc.clone();
     let camera = ui_state.camera.clone();
+    let resuming_target = match &ui_state.interaction {
+        CanvasInteraction::DrawingBezier {
+            continue_target, ..
+        } => *continue_target,
+        _ => None,
+    };
 
     for ent in &doc.entities {
         if !ent.visible {
@@ -287,7 +293,26 @@ fn draw_entities(
         {
             continue;
         }
-        let flat = &cached.subpaths;
+        let resuming_sp_idx = match resuming_target {
+            Some((c_ent, c_sp)) if c_ent == ent.id => Some(c_sp),
+            _ => None,
+        };
+        let filtered_flat: Vec<(Vec<Point2>, bool)>;
+        let flat: &[(Vec<Point2>, bool)] = if let Some(skip_sp) = resuming_sp_idx {
+            filtered_flat = cached
+                .subpaths
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| *idx != skip_sp)
+                .map(|(_, s)| s.clone())
+                .collect();
+            if filtered_flat.is_empty() {
+                continue;
+            }
+            &filtered_flat
+        } else {
+            &cached.subpaths
+        };
 
         if let Some((xform, keep_orig)) = preview {
             if is_selected {
@@ -738,10 +763,13 @@ fn handle_canvas_input(
     }
 
     if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        if let CanvasInteraction::DrawingBezier { nodes, .. } =
-            std::mem::replace(&mut ui_state.interaction, CanvasInteraction::Idle)
+        if let CanvasInteraction::DrawingBezier {
+            nodes,
+            continue_target,
+            ..
+        } = std::mem::replace(&mut ui_state.interaction, CanvasInteraction::Idle)
         {
-            creators::commit_bezier_nodes(app, ui_state, nodes, false);
+            creators::commit_bezier_with_target(app, ui_state, nodes, false, continue_target);
         }
     }
 

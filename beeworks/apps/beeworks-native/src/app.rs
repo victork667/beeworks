@@ -66,7 +66,13 @@ impl BeeWorksNativeApp {
                 return;
             }
             if !matches!(self.ui_state.interaction, CanvasInteraction::Idle) {
-                self.ui_state.interaction = CanvasInteraction::Idle;
+                if matches!(self.ui_state.interaction, CanvasInteraction::DrawingBezier { .. }) {
+                    self.ui_state.preserve_active_bezier_draft();
+                    crate::tools::creators::flush_pending_bezier(&mut self.app, &mut self.ui_state);
+                    self.ui_state.paused_bezier_anchor = None;
+                } else {
+                    self.ui_state.interaction = CanvasInteraction::Idle;
+                }
                 return;
             }
             if self.ui_state.pop_tool_return(ToolReturnTrigger::OneShotZoom) {
@@ -556,6 +562,12 @@ impl eframe::App for BeeWorksNativeApp {
         let pal = theme::palette(self.ui_state.dark_theme);
 
         self.drain_worker_events();
+        if self.ui_state.active_tool != ToolKind::Bezier
+            && matches!(self.ui_state.interaction, CanvasInteraction::DrawingBezier { .. })
+        {
+            self.ui_state.preserve_active_bezier_draft();
+        }
+        crate::tools::creators::flush_pending_bezier(&mut self.app, &mut self.ui_state);
         self.handle_shortcuts(&ctx);
 
         let bar_frame = egui::Frame::new()
@@ -982,6 +994,81 @@ mod tests {
             (bb.width() - 222.0).abs() < 0.2,
             "Enter no campo L da Barra de Propriedades deve aplicar largura 222.0 mm (obtido {})",
             bb.width()
+        );
+    }
+
+    #[test]
+    fn bezier_switch_tool_preserves_and_resumes_open_curve() {
+        let ctx = egui::Context::default();
+        let mut native = BeeWorksNativeApp {
+            app: AppState::new_demo(),
+            ui_state: UiState::default(),
+            worker: MachineWorkerHandle::spawn(),
+            theme_applied: true,
+        };
+        let vp = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        native.ui_state.last_viewport = Some(vp);
+
+        // Test: click/drag in Bezier tool, switch away mid-draw -> draft is auto-saved (never lost!),
+        // then switch back to Bezier, click open endpoint and extend the same curve seamlessly.
+        let before = native.app.active_tab().doc.entities.len();
+        native.ui_state.set_active_tool(ToolKind::Bezier);
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: false,
+                ctrl_down: false,
+                alt_down: false,
+                secondary_down: false,
+            };
+            crate::tools::creators::clicked(&mut tctx, bw_cad::Point2::new(10.0, 10.0));
+            crate::tools::creators::clicked(&mut tctx, bw_cad::Point2::new(50.0, 10.0));
+        });
+        assert_eq!(native.app.active_tab().doc.entities.len(), before);
+
+        // Switching to Pick tool preserves the 2-node open curve automatically!
+        native.ui_state.set_active_tool(ToolKind::Select);
+        crate::tools::creators::flush_pending_bezier(&mut native.app, &mut native.ui_state);
+        assert_eq!(native.app.active_tab().doc.entities.len(), before + 1);
+        let saved_id = native.app.active_tab().doc.entities.last().unwrap().id;
+        assert_eq!(
+            native.app.active_tab().doc.entity(saved_id).unwrap().path.subpaths[0]
+                .nodes
+                .len(),
+            2
+        );
+
+        // Switch back to Bezier, click the open endpoint (50, 10) and extend to (80, 40)
+        native.ui_state.set_active_tool(ToolKind::Bezier);
+        let end_screen = native
+            .ui_state
+            .camera
+            .world_to_screen(bw_cad::Point2::new(50.0, 10.0), vp);
+        let end_world = native.ui_state.camera.screen_to_world(end_screen, vp);
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: false,
+                ctrl_down: false,
+                alt_down: false,
+                secondary_down: false,
+            };
+            crate::tools::creators::clicked(&mut tctx, end_world);
+            crate::tools::creators::clicked(&mut tctx, bw_cad::Point2::new(80.0, 40.0));
+            assert!(crate::tools::creators::double_clicked(&mut tctx));
+        });
+        assert_eq!(native.app.active_tab().doc.entities.len(), before + 1);
+        assert_eq!(
+            native.app.active_tab().doc.entity(saved_id).unwrap().path.subpaths[0]
+                .nodes
+                .len(),
+            3
         );
     }
 

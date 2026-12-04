@@ -638,9 +638,10 @@ pub fn dispatch_drag_stopped(ctx: &mut ToolInputCtx<'_>, end_pos: Option<Pos2>) 
             nodes,
             cur_world,
             close_on_release,
+            continue_target,
             ..
         } => {
-            creators::finish_bezier_drag(ctx, nodes, cur_world, close_on_release);
+            creators::finish_bezier_drag(ctx, nodes, cur_world, close_on_release, continue_target);
         }
         _ => {}
     }
@@ -789,7 +790,9 @@ pub fn draw_tool_interaction_overlay(
             smart_dim::draw_overlay(ui, painter, viewport, app, ui_state, f, u);
         }
         _ => {
-            if ui_state.active_tool == ToolKind::SmartDim {
+            if ui_state.active_tool == ToolKind::Bezier {
+                creators::draw_interaction_overlay(ui, painter, viewport, app, ui_state, f, u);
+            } else if ui_state.active_tool == ToolKind::SmartDim {
                 smart_dim::draw_overlay(ui, painter, viewport, app, ui_state, f, u);
             }
         }
