@@ -419,8 +419,10 @@ export function App() {
           title: "Importar Vetor ou Imagem (Multi-Formato)",
           filters: [
             {
-              name: "Todos os Suportados (SVG, DXF, PLT, PDF, AI, EPS, CDR, Imagens)",
+              name: "Todos os Suportados (PWJ, SVG, DXF, PLT, PDF, AI, EPS, CDR, Imagens)",
               extensions: [
+                "pwj",
+                "pwjx",
                 "svg",
                 "dxf",
                 "plt",
@@ -439,6 +441,7 @@ export function App() {
                 "webp",
               ],
             },
+            { name: "Projetos LaserSoft (.pwj / .pwjx)", extensions: ["pwj", "pwjx"] },
             { name: "Vetores CAD (DXF, PLT, SVG, EPS, AI, PDF, CDR)", extensions: ["dxf", "plt", "hpgl", "svg", "eps", "ps", "ai", "pdf", "cdr"] },
             { name: "Imagens Raster (PNG, JPG, BMP, TIFF, WEBP)", extensions: ["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"] },
           ],
@@ -1119,7 +1122,7 @@ export function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".bw,.svg,.dxf,.plt,.hpgl,.pdf,.ai,.eps,.ps,.cdr,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp"
+        accept=".bw,.pwj,.pwjx,.svg,.dxf,.plt,.hpgl,.pdf,.ai,.eps,.ps,.cdr,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp"
         style={{ display: "none" }}
         onChange={(e) => {
           const file = e.target.files?.[0];

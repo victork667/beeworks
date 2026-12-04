@@ -54,7 +54,7 @@ enum Commands {
     CalPulse(CalPulseArgs),
     /// Calculates rotary pulses per round and optional rotary pulse unit (um/pulse)
     CalRotary(CalRotaryArgs),
-    /// Imports SVG, DXF, PLT, PDF, AI, EPS, CDR or raster image into canonical BeeWorks document
+    /// Imports SVG, DXF, PLT, PWJ/PWJX, PDF, AI, EPS, CDR or raster image into canonical BeeWorks document
     Import(ImportCmdArgs),
     /// Runs an offline Corel-style CAD demonstration (booleans, kerf offset, align, snap, undo/redo)
     CadDemo,

@@ -759,7 +759,7 @@ fn show_shortcuts_section(ui: &mut egui::Ui, pal: &BeePalette) {
 
     for (keys, desc) in [
         ("Ctrl+N / Ctrl+O / Ctrl+S", "Novo Documento / Abrir (.bw) / Salvar (.bw)"),
-        ("Ctrl+I / Ctrl+E", "Importar (SVG/DXF/PLT/PDF/AI/Img) / Exportar Multi-Formato"),
+        ("Ctrl+I / Ctrl+E", "Importar (PWJ/SVG/DXF/PLT/PDF/AI/Img) / Exportar Multi-Formato"),
         ("V / F10 (N) / Z / H", "Seleção / Forma-Nós / Zoom / Mão-Pan"),
         ("B / F5 / L / F6 / F7", "Caneta Bézier / Mão Livre / Linha / Retângulo / Elipse"),
         ("Y / A / G / F8 / D / M", "Polígono / Espiral / Papel Gráf. / Texto / Cota / Medição"),

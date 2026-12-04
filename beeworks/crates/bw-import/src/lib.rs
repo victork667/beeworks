@@ -7,6 +7,7 @@ pub mod options;
 pub mod pdf_ai;
 pub mod plt;
 pub mod preprocess;
+pub mod pwj;
 pub mod raster;
 pub mod svg;
 
@@ -32,6 +33,7 @@ pub fn import_bytes(
         FileFormat::Svg => svg::import_svg_bytes(bytes, name, opts)?,
         FileFormat::Dxf => dxf::import_dxf_bytes(bytes, name, opts)?,
         FileFormat::Plt => plt::import_plt_bytes(bytes, name, opts)?,
+        FileFormat::Pwj => pwj::import_pwj_bytes(bytes, name, opts)?,
         FileFormat::Pdf | FileFormat::Ai => pdf_ai::import_pdf_or_ai_bytes(bytes, format, name, opts)?,
         FileFormat::Raster => raster::import_raster_bytes(bytes, name, opts)?,
         FileFormat::Eps => eps::import_eps_bytes(bytes, name, opts)?,
@@ -47,7 +49,7 @@ pub fn import_bytes(
     Ok(res)
 }
 
-/// Imports any supported file from disk (`SVG`, `DXF`, `PLT`, `PDF`, `AI`, `EPS`, `CDR`, Raster).
+/// Imports any supported file from disk (`SVG`, `DXF`, `PLT`, `PWJ`, `PDF`, `AI`, `EPS`, `CDR`, Raster).
 pub fn import_file(path: &Path, opts: &ImportOptions) -> Result<ImportResult> {
     let format = FileFormat::from_path(path)?;
     let name = path

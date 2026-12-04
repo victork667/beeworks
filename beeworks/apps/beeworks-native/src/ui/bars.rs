@@ -72,9 +72,12 @@ pub fn save_bw_dialog(app: &mut AppState, ui_state: &mut UiState, save_as: bool)
 pub fn import_file_dialog(app: &mut AppState, ui_state: &mut UiState) {
     if let Some(path) = rfd::FileDialog::new()
         .add_filter(
-            "Vetores e Imagens",
-            &["svg", "dxf", "plt", "pdf", "ai", "png", "jpg", "jpeg", "bmp", "webp"],
+            "Projetos, Vetores e Imagens",
+            &[
+                "pwj", "pwjx", "svg", "dxf", "plt", "pdf", "ai", "png", "jpg", "jpeg", "bmp", "webp",
+            ],
         )
+        .add_filter("Projetos LaserSoft (.pwj / .pwjx)", &["pwj", "pwjx"])
         .pick_file()
     {
         let req = bw_app::ImportPathReq {

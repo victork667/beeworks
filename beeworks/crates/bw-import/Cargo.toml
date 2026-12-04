@@ -3,7 +3,7 @@ name = "bw-import"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-description = "BeeWorks multi-format importer pipeline (SVG, DXF, PLT, PDF/AI, EPS/CDR, Raster)"
+description = "BeeWorks multi-format importer pipeline (SVG, DXF, PLT, PWJ/PWJX, PDF/AI, EPS/CDR, Raster)"
 
 [dependencies]
 bw-cad = { path = "../bw-cad" }
