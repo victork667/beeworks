@@ -10,7 +10,7 @@ use super::{
     expand_group_selection, hit_test_edge_entities_stack, hit_test_entities_stack,
     hit_test_entity, marquee_matches_entity, ToolInputCtx, START_DRAG_DISTANCE_PX,
 };
-use crate::theme::{BG_OBSIDIAN, GOLD_HOVER, GOLD_PRIMARY, STATE_PREVIEW, STATE_READY};
+use crate::theme;
 use crate::ui::icons::draw_origin_reticle;
 use crate::ui_state::{CanvasInteraction, SelectionTransformMode, ToolKind, UiState};
 use bw_app::{
@@ -662,11 +662,12 @@ pub fn draw_selection_overlay(
     let br = ui_state
         .camera
         .world_to_screen(Point2::new(bb.max_x, bb.max_y), viewport);
+    let pal = theme::palette(ui_state.dark_theme);
     let r = Rect::from_two_pos(tl, br);
     painter.rect_stroke(
         r,
         0.0,
-        Stroke::new(1.0, STATE_PREVIEW),
+        Stroke::new(1.0, pal.state_preview),
         egui::StrokeKind::Outside,
     );
 
@@ -675,19 +676,19 @@ pub fn draw_selection_overlay(
             let c = r.center();
             painter.line_segment(
                 [Pos2::new(c.x - 4.0, c.y - 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)],
-                Stroke::new(1.1, STATE_PREVIEW),
+                Stroke::new(1.1, pal.state_preview),
             );
             painter.line_segment(
                 [Pos2::new(c.x + 4.0, c.y - 4.0), Pos2::new(c.x - 4.0, c.y + 4.0)],
-                Stroke::new(1.1, STATE_PREVIEW),
+                Stroke::new(1.1, pal.state_preview),
             );
             for (_, pt) in handle_positions(r) {
                 let h_rect = Rect::from_center_size(pt, Vec2::splat(7.0));
-                painter.rect_filled(h_rect, 1.0, BG_OBSIDIAN);
+                painter.rect_filled(h_rect, 1.0, pal.bg_canvas_bed);
                 painter.rect_stroke(
                     h_rect,
                     1.0,
-                    Stroke::new(1.3, GOLD_PRIMARY),
+                    Stroke::new(1.3, pal.gold_primary),
                     egui::StrokeKind::Outside,
                 );
             }
@@ -698,7 +699,7 @@ pub fn draw_selection_overlay(
                 _ => ui_state.rotate_pivot_mm.unwrap_or_else(|| bb.center()),
             };
             let pivot_s = ui_state.camera.world_to_screen(pivot_w, viewport);
-            draw_origin_reticle(painter, pivot_s);
+            draw_origin_reticle(painter, pivot_s, &pal);
 
             for (anchor, pt) in handle_positions(r) {
                 let is_corner = matches!(
@@ -709,16 +710,16 @@ pub fn draw_selection_overlay(
                         | Anchor9Dto::BottomRight
                 );
                 if is_corner {
-                    painter.circle_filled(pt, 4.5, BG_OBSIDIAN);
-                    painter.circle_stroke(pt, 4.5, Stroke::new(1.5, GOLD_PRIMARY));
-                    painter.circle_filled(pt, 1.5, GOLD_HOVER);
+                    painter.circle_filled(pt, 4.5, pal.bg_canvas_bed);
+                    painter.circle_stroke(pt, 4.5, Stroke::new(1.5, pal.gold_primary));
+                    painter.circle_filled(pt, 1.5, pal.gold_hover);
                 } else {
                     let skew_rect = Rect::from_center_size(pt, Vec2::new(8.0, 4.5));
-                    painter.rect_filled(skew_rect, 1.0, BG_OBSIDIAN);
+                    painter.rect_filled(skew_rect, 1.0, pal.bg_canvas_bed);
                     painter.rect_stroke(
                         skew_rect,
                         1.0,
-                        Stroke::new(1.3, STATE_READY),
+                        Stroke::new(1.3, pal.state_ready),
                         egui::StrokeKind::Outside,
                     );
                 }
@@ -735,6 +736,7 @@ pub fn draw_interaction_overlay(
     f: f64,
     u: &str,
 ) {
+    let pal = theme::from_ui(ui);
     match &ui_state.interaction {
         CanvasInteraction::MarqueeSelect {
             start_screen,
@@ -744,7 +746,7 @@ pub fn draw_interaction_overlay(
             let r = Rect::from_two_pos(*start_screen, *cur_screen);
             let is_crossing = cur_screen.x < start_screen.x || alt_down;
             if is_crossing {
-                painter.rect_filled(r, 0.0, STATE_READY.gamma_multiply(0.10));
+                painter.rect_filled(r, 0.0, pal.state_ready.gamma_multiply(0.10));
                 let pts = [
                     r.left_top(),
                     r.right_top(),
@@ -754,17 +756,17 @@ pub fn draw_interaction_overlay(
                 ];
                 painter.add(egui::Shape::dashed_line(
                     &pts,
-                    Stroke::new(1.2, STATE_READY),
+                    Stroke::new(1.2, pal.state_ready),
                     5.0,
                     4.0,
                 ));
                 draw_live_hud(ui, painter, "Cruzamento (Dir→Esq)");
             } else {
-                painter.rect_filled(r, 0.0, STATE_PREVIEW.gamma_multiply(0.12));
+                painter.rect_filled(r, 0.0, pal.state_preview.gamma_multiply(0.12));
                 painter.rect_stroke(
                     r,
                     0.0,
-                    Stroke::new(1.0, STATE_PREVIEW),
+                    Stroke::new(1.0, pal.state_preview),
                     egui::StrokeKind::Outside,
                 );
                 if r.width() > 6.0 || r.height() > 6.0 {

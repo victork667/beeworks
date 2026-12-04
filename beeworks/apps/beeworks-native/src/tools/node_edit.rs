@@ -1,7 +1,7 @@
 //! Ferramenta Forma / Editor de Nós Bézier (`F10`).
 
 use super::{apply_magnetic_snap, draw_live_hud, ToolInputCtx};
-use crate::theme::{BG_OBSIDIAN, GOLD_PRIMARY, STATE_PREVIEW, STATE_READY};
+use crate::theme;
 use crate::ui_state::{CanvasInteraction, UiState};
 use bw_app::{AppState, CommitNodeEditReq, MoveNodesBatchReq, NodeEditOp, NodeTopologyOp, NodeTopologyReq};
 use bw_cad::{BBox2, NodeType, Point2};
@@ -411,6 +411,7 @@ pub fn draw_node_edit_overlay(
         return;
     };
 
+    let pal = theme::palette(ui_state.dark_theme);
     if let Some((sid, sp_idx, seg_idx)) = ui_state.selected_seg {
         if sid == ent_id {
             if let Some(sp) = ent.path.subpaths.get(sp_idx) {
@@ -421,7 +422,7 @@ pub fn draw_node_edit_overlay(
                     let p2 = ui_state.camera.world_to_screen(b.pos, viewport);
                     painter.line_segment(
                         [p1, p2],
-                        Stroke::new(2.2, STATE_READY.gamma_multiply(0.55)),
+                        Stroke::new(2.2, pal.state_ready.gamma_multiply(0.55)),
                     );
                 }
             }
@@ -443,11 +444,11 @@ pub fn draw_node_edit_overlay(
             for p in pts {
                 let sp = ui_state.camera.world_to_screen(p, viewport);
                 let hr = Rect::from_center_size(sp, Vec2::splat(7.5));
-                painter.rect_filled(hr, 1.5, GOLD_PRIMARY);
+                painter.rect_filled(hr, 1.5, pal.gold_primary);
                 painter.rect_stroke(
                     hr,
                     1.5,
-                    Stroke::new(1.0, BG_OBSIDIAN),
+                    Stroke::new(1.0, pal.bg_canvas_bed),
                     egui::StrokeKind::Outside,
                 );
             }
@@ -459,29 +460,29 @@ pub fn draw_node_edit_overlay(
             let p_node = ui_state.camera.world_to_screen(node.pos, viewport);
             if let Some(h_in) = node.handle_in {
                 let p_in = ui_state.camera.world_to_screen(h_in, viewport);
-                painter.line_segment([p_node, p_in], Stroke::new(1.0, STATE_PREVIEW));
-                painter.circle_filled(p_in, 3.5, STATE_PREVIEW);
+                painter.line_segment([p_node, p_in], Stroke::new(1.0, pal.state_preview));
+                painter.circle_filled(p_in, 3.5, pal.state_preview);
             }
             if let Some(h_out) = node.handle_out {
                 let p_out = ui_state.camera.world_to_screen(h_out, viewport);
-                painter.line_segment([p_node, p_out], Stroke::new(1.0, STATE_READY));
-                painter.circle_filled(p_out, 3.5, STATE_READY);
+                painter.line_segment([p_node, p_out], Stroke::new(1.0, pal.state_ready));
+                painter.circle_filled(p_out, 3.5, pal.state_ready);
             }
 
             let is_sel = ui_state.selected_node == Some((ent_id, sp_idx, n_idx))
                 || ui_state.selected_nodes.contains(&(ent_id, sp_idx, n_idx));
             let is_start = n_idx == 0;
             let fill = if is_sel {
-                GOLD_PRIMARY
+                pal.gold_primary
             } else if is_start {
-                STATE_READY
+                pal.state_ready
             } else {
-                BG_OBSIDIAN
+                pal.bg_canvas_bed
             };
             let stroke_col = match node.node_type {
-                NodeType::Cusp => GOLD_PRIMARY,
-                NodeType::Smooth => STATE_PREVIEW,
-                NodeType::Symmetrical => STATE_READY,
+                NodeType::Cusp => pal.gold_primary,
+                NodeType::Smooth => pal.state_preview,
+                NodeType::Symmetrical => pal.state_ready,
             };
             let n_rect =
                 Rect::from_center_size(p_node, Vec2::splat(if is_sel { 8.5 } else { 6.5 }));
@@ -507,17 +508,18 @@ pub fn draw_interaction_overlay(
     f: f64,
     u: &str,
 ) {
+    let pal = theme::from_ui(ui);
     match &ui_state.interaction {
         CanvasInteraction::MarqueeNodes {
             start_screen,
             cur_screen,
         } => {
             let r = Rect::from_two_pos(*start_screen, *cur_screen);
-            painter.rect_filled(r, 0.0, STATE_PREVIEW.gamma_multiply(0.12));
+            painter.rect_filled(r, 0.0, pal.state_preview.gamma_multiply(0.12));
             painter.rect_stroke(
                 r,
                 0.0,
-                Stroke::new(1.0, STATE_PREVIEW),
+                Stroke::new(1.0, pal.state_preview),
                 egui::StrokeKind::Outside,
             );
         }
@@ -530,8 +532,13 @@ pub fn draw_interaction_overlay(
 
 pub fn context_menu(response: &egui::Response, app: &mut AppState, ui_state: &mut UiState) {
     response.context_menu(|ui| {
+        let pal = theme::from_ui(ui);
         if let Some((ent_id, sp_idx, n_idx)) = ui_state.selected_node {
-            ui.label(egui::RichText::new(format!("Nó #{n_idx} (subpath {sp_idx})")).color(GOLD_PRIMARY).size(11.5));
+            ui.label(
+                egui::RichText::new(format!("Nó #{n_idx} (subpath {sp_idx})"))
+                    .color(pal.gold_hover)
+                    .size(11.5),
+            );
             ui.separator();
             for (nt, lbl) in [
                 (NodeType::Cusp, "Cúspide (Corner)"),

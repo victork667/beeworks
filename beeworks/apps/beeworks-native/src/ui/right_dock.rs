@@ -1,8 +1,5 @@
 use crate::machine_worker::{MachineTask, MachineWorkerHandle};
-use crate::theme::{
-    color_from_hex, BG_ELEVATED, BG_OBSIDIAN, BG_SURFACE, BORDER_HAIR, GOLD_HOVER, GOLD_PRIMARY,
-    GOLD_TINT, INK_MUTED, INK_PRIMARY, INK_SECONDARY, STATE_READY,
-};
+use crate::theme::{self, color_from_hex, BeePalette};
 use crate::ui::bars::{open_array_modal, open_sketch_modal, run_cam_now};
 use crate::ui::icons::{draw_bee_hex, draw_honeycomb_watermark};
 use crate::ui_state::{ActiveModal, ArrayTab, DockTab, MachineTab, ToastLevel, UiState};
@@ -23,10 +20,13 @@ enum DockBtnTone {
     AmberSoft,
 }
 
-fn adwaita_group(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+fn adwaita_group(ui: &mut egui::Ui, pal: &BeePalette, add_contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(BG_SURFACE)
-        .stroke(Stroke::new(0.8, BORDER_HAIR.gamma_multiply(0.75)))
+        .fill(pal.bg_surface)
+        .stroke(Stroke::new(
+            0.8,
+            pal.border_hair.gamma_multiply(if pal.dark { 0.75 } else { 0.95 }),
+        ))
         .corner_radius(8.0)
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
@@ -37,6 +37,7 @@ fn adwaita_group(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
 
 fn dock_section_header(
     ui: &mut egui::Ui,
+    pal: &BeePalette,
     title: &str,
     right_hint: &str,
     right_color: Color32,
@@ -45,8 +46,8 @@ fn dock_section_header(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (hr, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
-        draw_bee_hex(ui.painter(), hr.center(), 4.5, GOLD_PRIMARY, 1.3);
-        ui.label(RichText::new(title).color(INK_PRIMARY).strong().size(11.5));
+        draw_bee_hex(ui.painter(), hr.center(), 4.5, pal.gold_primary, 1.3);
+        ui.label(RichText::new(title).color(pal.ink_primary).strong().size(11.5));
         if busy {
             ui.spinner();
         }
@@ -60,6 +61,7 @@ fn dock_section_header(
 
 fn linux_button(
     ui: &mut egui::Ui,
+    pal: &BeePalette,
     width: f32,
     height: f32,
     label: &str,
@@ -68,21 +70,39 @@ fn linux_button(
 ) -> egui::Response {
     let (fill, stroke, txt_col, bold) = match tone {
         DockBtnTone::Neutral => (
-            BG_ELEVATED,
-            Stroke::NONE,
-            if enabled { INK_PRIMARY } else { INK_MUTED.gamma_multiply(0.65) },
+            pal.bg_elevated,
+            if pal.dark {
+                Stroke::NONE
+            } else {
+                Stroke::new(0.8, pal.border_hair)
+            },
+            if enabled {
+                pal.ink_primary
+            } else {
+                pal.ink_muted.gamma_multiply(0.65)
+            },
             false,
         ),
-        DockBtnTone::PrimaryGold => (
-            GOLD_PRIMARY,
-            Stroke::NONE,
-            BG_OBSIDIAN,
-            true,
-        ),
+        DockBtnTone::PrimaryGold => (pal.gold_primary, Stroke::NONE, pal.gold_on_fill, true),
         DockBtnTone::AmberSoft => (
-            Color32::from_rgb(0x27, 0x20, 0x10),
-            Stroke::new(1.0, Color32::from_rgb(0x52, 0x3D, 0x14)),
-            if enabled { GOLD_HOVER } else { INK_MUTED },
+            if pal.dark {
+                Color32::from_rgb(0x27, 0x20, 0x10)
+            } else {
+                pal.gold_tint
+            },
+            Stroke::new(
+                1.0,
+                if pal.dark {
+                    Color32::from_rgb(0x52, 0x3D, 0x14)
+                } else {
+                    pal.gold_primary
+                },
+            ),
+            if enabled {
+                pal.gold_hover
+            } else {
+                pal.ink_muted
+            },
             true,
         ),
     };
@@ -162,9 +182,10 @@ pub fn show_right_dock(
     ui_state: &mut UiState,
     worker: &mut MachineWorkerHandle,
 ) {
+    let pal = theme::from_ui(ui);
     let ent_count = app.active_tab().doc.entities.len();
 
-    // GNOME/Adwaita ViewSwitcher: pílula única escura com aba ativa elevada
+    // GNOME/Adwaita ViewSwitcher: pílula única com aba ativa elevada
     ui.horizontal(|ui| {
         let gap_out = 5.0;
         let toggle_w = 26.0;
@@ -172,7 +193,12 @@ pub fn show_right_dock(
         let switcher_outer_w = (ui.available_width() - toggle_w - gap_out).max(160.0);
         let switcher_inner_w = (switcher_outer_w - 6.0).max(150.0);
         egui::Frame::new()
-            .fill(BG_OBSIDIAN)
+            .fill(pal.bg_obsidian)
+            .stroke(if pal.dark {
+                Stroke::NONE
+            } else {
+                Stroke::new(0.8, pal.border_hair)
+            })
             .corner_radius(7.0)
             .inner_margin(egui::Margin::same(3))
             .show(ui, |ui| {
@@ -187,14 +213,26 @@ pub fn show_right_dock(
                         (DockTab::Align, "Alinhar".to_string()),
                     ] {
                         let active = ui_state.dock_tab == tab;
-                        let fill = if active { BG_ELEVATED } else { Color32::TRANSPARENT };
-                        let txt = if active { GOLD_HOVER } else { INK_MUTED };
+                        let fill = if active {
+                            if pal.dark {
+                                pal.bg_elevated
+                            } else {
+                                pal.bg_surface
+                            }
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        let txt = if active { pal.gold_hover } else { pal.ink_muted };
                         if ui
                             .add_sized(
                                 Vec2::new(bw, 22.0),
                                 egui::Button::new(RichText::new(label).color(txt).size(10.5).strong())
                                     .fill(fill)
-                                    .stroke(Stroke::NONE)
+                                    .stroke(if active && !pal.dark {
+                                        Stroke::new(0.8, pal.border_hair)
+                                    } else {
+                                        Stroke::NONE
+                                    })
                                     .corner_radius(5.0),
                             )
                             .clicked()
@@ -208,9 +246,13 @@ pub fn show_right_dock(
         if ui
             .add_sized(
                 Vec2::new(toggle_w, 28.0),
-                egui::Button::new(RichText::new("»").color(INK_SECONDARY).size(11.5))
-                    .fill(BG_SURFACE)
-                    .stroke(Stroke::NONE)
+                egui::Button::new(RichText::new("»").color(pal.ink_secondary).size(11.5))
+                    .fill(pal.bg_surface)
+                    .stroke(if pal.dark {
+                        Stroke::NONE
+                    } else {
+                        Stroke::new(0.8, pal.border_hair)
+                    })
                     .corner_radius(6.0),
             )
             .on_hover_text("Recolher painel lateral (F9)")
@@ -222,14 +264,15 @@ pub fn show_right_dock(
     ui.add_space(6.0);
 
     match ui_state.dock_tab {
-        DockTab::Laser => show_laser_dock(ui, app, ui_state, worker),
-        DockTab::Objects => show_objects_dock(ui, app, ui_state),
-        DockTab::Align => show_align_dock(ui, app, ui_state),
+        DockTab::Laser => show_laser_dock(ui, &pal, app, ui_state, worker),
+        DockTab::Objects => show_objects_dock(ui, &pal, app, ui_state),
+        DockTab::Align => show_align_dock(ui, &pal, app, ui_state),
     }
 }
 
 fn show_laser_dock(
     ui: &mut egui::Ui,
+    pal: &BeePalette,
     app: &mut AppState,
     ui_state: &mut UiState,
     worker: &mut MachineWorkerHandle,
@@ -238,19 +281,29 @@ fn show_laser_dock(
     let layers_list_h = (avail_h * 0.25).clamp(108.0, 180.0);
 
     // Grupo 1: Camadas (Adwaita PreferencesGroup)
-    adwaita_group(ui, |ui| {
-        dock_section_header(ui, "Camadas", "Duplo clique edita", INK_MUTED, false);
+    adwaita_group(ui, pal, |ui| {
+        dock_section_header(ui, pal, "Camadas", "Duplo clique edita", pal.ink_muted, false);
         ui.add_space(5.0);
 
+        let list_bg = if pal.dark {
+            pal.bg_obsidian
+        } else {
+            Color32::from_rgb(0xF7, 0xF8, 0xFB)
+        };
         egui::Frame::new()
-            .fill(BG_OBSIDIAN)
+            .fill(list_bg)
+            .stroke(if pal.dark {
+                Stroke::NONE
+            } else {
+                Stroke::new(0.8, pal.border_hair)
+            })
             .corner_radius(6.0)
             .inner_margin(egui::Margin::same(5))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_min_height(layers_list_h);
                 ui.set_max_height(layers_list_h);
-                draw_honeycomb_watermark(ui.painter(), ui.max_rect());
+                draw_honeycomb_watermark(ui.painter(), ui.max_rect(), pal);
 
                 let table_w = ui.available_width();
                 let (hdr_rect, _) =
@@ -264,35 +317,35 @@ fn show_laser_dock(
                         egui::Align2::CENTER_CENTER,
                         "Cor",
                         hdr_font.clone(),
-                        INK_MUTED,
+                        pal.ink_muted,
                     );
                     p.text(
                         egui::pos2(hdr_cols.modo.min.x, hdr_cols.modo.center().y),
                         egui::Align2::LEFT_CENTER,
                         "Modo",
                         hdr_font.clone(),
-                        INK_MUTED,
+                        pal.ink_muted,
                     );
                     p.text(
                         egui::pos2(hdr_cols.vel.max.x, hdr_cols.vel.center().y),
                         egui::Align2::RIGHT_CENTER,
                         "Vel.",
                         hdr_font.clone(),
-                        INK_MUTED,
+                        pal.ink_muted,
                     );
                     p.text(
                         egui::pos2(hdr_cols.pot.max.x, hdr_cols.pot.center().y),
                         egui::Align2::RIGHT_CENTER,
                         "Pot.",
                         hdr_font.clone(),
-                        INK_MUTED,
+                        pal.ink_muted,
                     );
                     p.text(
                         hdr_cols.saida.center(),
                         egui::Align2::CENTER_CENTER,
                         "Saída",
                         hdr_font,
-                        INK_MUTED,
+                        pal.ink_muted,
                     );
                 }
                 ui.add_space(2.0);
@@ -331,17 +384,17 @@ fn show_laser_dock(
 
                             let hovered = row_resp.hovered() || sw_resp.hovered();
                             if selected {
-                                ui.painter().rect_filled(row_rect, 5.0, GOLD_TINT);
+                                ui.painter().rect_filled(row_rect, 5.0, pal.gold_tint);
                                 let bar = egui::Rect::from_min_size(
                                     egui::pos2(row_rect.min.x + 1.0, row_rect.min.y + 4.0),
                                     Vec2::new(2.5, row_rect.height() - 8.0),
                                 );
-                                ui.painter().rect_filled(bar, 1.2, GOLD_PRIMARY);
+                                ui.painter().rect_filled(bar, 1.2, pal.gold_primary);
                             } else if hovered {
                                 ui.painter().rect_filled(
                                     row_rect,
                                     5.0,
-                                    BG_ELEVATED.gamma_multiply(0.5),
+                                    pal.bg_elevated.gamma_multiply(0.65),
                                 );
                             }
 
@@ -350,6 +403,14 @@ fn show_laser_dock(
                                 Vec2::new(16.0, 11.0),
                             );
                             ui.painter().rect_filled(swatch, 3.0, col);
+                            if !pal.dark {
+                                ui.painter().rect_stroke(
+                                    swatch,
+                                    3.0,
+                                    Stroke::new(0.6, pal.border_hair),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
 
                             let mode_lbl = match p.work_mode {
                                 bw_protocol::WorkMode::Cut => "Cut",
@@ -364,21 +425,21 @@ fn show_laser_dock(
                                 egui::Align2::LEFT_CENTER,
                                 mode_lbl,
                                 egui::FontId::proportional(10.5),
-                                INK_PRIMARY,
+                                pal.ink_primary,
                             );
                             ui.painter().text(
                                 egui::pos2(cols.vel.max.x, text_y),
                                 egui::Align2::RIGHT_CENTER,
                                 format!("{:.1}", p.speed_mms),
                                 egui::FontId::monospace(10.5),
-                                INK_SECONDARY,
+                                pal.ink_secondary,
                             );
                             ui.painter().text(
                                 egui::pos2(cols.pot.max.x, text_y),
                                 egui::Align2::RIGHT_CENTER,
                                 format!("{:.0}%", p.laser1_work_power_pct),
                                 egui::FontId::monospace(10.5),
-                                GOLD_HOVER,
+                                pal.gold_hover,
                             );
 
                             // Switch estilo GTK4 / Libadwaita
@@ -387,9 +448,9 @@ fn show_laser_dock(
                                 Vec2::new(30.0, 16.0),
                             );
                             let track = if p.is_output {
-                                Color32::from_rgb(0x19, 0x6F, 0x66)
+                                pal.state_ready_track
                             } else {
-                                BG_ELEVATED
+                                pal.bg_elevated
                             };
                             ui.painter().rect_filled(sw_r, 8.0, track);
                             let knob_x = if p.is_output {
@@ -397,14 +458,15 @@ fn show_laser_dock(
                             } else {
                                 sw_r.min.x + 8.0
                             };
+                            let knob_col = if p.is_output {
+                                Color32::WHITE
+                            } else {
+                                pal.ink_muted
+                            };
                             ui.painter().circle_filled(
                                 egui::pos2(knob_x, sw_r.center().y),
                                 5.5,
-                                if p.is_output {
-                                    INK_PRIMARY
-                                } else {
-                                    INK_MUTED
-                                },
+                                knob_col,
                             );
 
                             if sw_resp.clicked() {
@@ -431,19 +493,19 @@ fn show_laser_dock(
             let gap = 4.0;
             ui.spacing_mut().item_spacing.x = gap;
             let bw = row_widths(ui.available_width(), 3, gap);
-            if linux_button(ui, bw, 23.0, "↑ Subir", true, DockBtnTone::Neutral).clicked() {
+            if linux_button(ui, pal, bw, 23.0, "↑ Subir", true, DockBtnTone::Neutral).clicked() {
                 let _ = app.move_layer_order(MoveLayerReq {
                     layer_id: sel_id,
                     delta: -1,
                 });
             }
-            if linux_button(ui, bw, 23.0, "↓ Descer", true, DockBtnTone::Neutral).clicked() {
+            if linux_button(ui, pal, bw, 23.0, "↓ Descer", true, DockBtnTone::Neutral).clicked() {
                 let _ = app.move_layer_order(MoveLayerReq {
                     layer_id: sel_id,
                     delta: 1,
                 });
             }
-            if linux_button(ui, bw, 23.0, "Editar", true, DockBtnTone::Neutral).clicked() {
+            if linux_button(ui, pal, bw, 23.0, "Editar", true, DockBtnTone::Neutral).clicked() {
                 ui_state.modal = Some(ActiveModal::LayerEdit(sel_id));
             }
         });
@@ -464,7 +526,7 @@ fn show_laser_dock(
                 .unwrap_or(false);
             let ctx = ui.ctx().clone();
 
-            adwaita_group(ui, |ui| {
+            adwaita_group(ui, pal, |ui| {
                 let st_txt = if is_connected {
                     format!(
                         "● {}",
@@ -473,8 +535,12 @@ fn show_laser_dock(
                 } else {
                     "● Modo Seguro".to_string()
                 };
-                let st_col = if is_connected { STATE_READY } else { INK_MUTED };
-                dock_section_header(ui, "Controladora", &st_txt, st_col, worker.busy);
+                let st_col = if is_connected {
+                    pal.state_ready
+                } else {
+                    pal.ink_muted
+                };
+                dock_section_header(ui, pal, "Controladora", &st_txt, st_col, worker.busy);
                 ui.add_space(5.0);
 
                 // Conexão: [Buscar] [Combo] [On/Off]
@@ -486,7 +552,7 @@ fn show_laser_dock(
                     let w_conn = 38.0;
                     let w_combo = (total_w - w_scan - w_conn - gap * 2.0).max(76.0);
 
-                    if linux_button(ui, w_scan, 23.0, "Buscar", true, DockBtnTone::Neutral)
+                    if linux_button(ui, pal, w_scan, 23.0, "Buscar", true, DockBtnTone::Neutral)
                         .on_hover_text("Buscar portas USB FTDI")
                         .clicked()
                     {
@@ -565,18 +631,26 @@ fn show_laser_dock(
 
                     let conn_lbl = if is_connected { "Off" } else { "On" };
                     let conn_fill = if is_connected {
-                        Color32::from_rgb(0x16, 0x45, 0x40)
+                        pal.conn_on_fill
                     } else {
-                        BG_ELEVATED
+                        pal.bg_elevated
                     };
                     let conn_btn = egui::Button::new(
                         RichText::new(conn_lbl)
-                            .color(if is_connected { STATE_READY } else { INK_PRIMARY })
+                            .color(if is_connected {
+                                pal.state_ready
+                            } else {
+                                pal.ink_primary
+                            })
                             .size(10.5)
                             .strong(),
                     )
                     .fill(conn_fill)
-                    .stroke(Stroke::NONE)
+                    .stroke(if pal.dark {
+                        Stroke::NONE
+                    } else {
+                        Stroke::new(0.8, pal.border_hair)
+                    })
                     .corner_radius(6.0);
                     if ui
                         .add_enabled_ui(!worker.busy, |ui| {
@@ -600,7 +674,7 @@ fn show_laser_dock(
                         Vec2::new(46.0, 20.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.label(RichText::new("Arquivo").color(INK_MUTED).size(10.5));
+                            ui.label(RichText::new("Arquivo").color(pal.ink_muted).size(10.5));
                         },
                     );
                     ui.add(
@@ -617,7 +691,7 @@ fn show_laser_dock(
                     ui.spacing_mut().item_spacing.x = gap;
                     let total_w = ui.available_width();
                     let half_w = row_widths(total_w, 2, gap);
-                    if linux_button(ui, half_w, 25.0, "Parâmetros", true, DockBtnTone::Neutral)
+                    if linux_button(ui, pal, half_w, 25.0, "Parâmetros", true, DockBtnTone::Neutral)
                         .clicked()
                     {
                         ui_state.modal = Some(ActiveModal::MachineSetup {
@@ -632,6 +706,7 @@ fn show_laser_dock(
                         ui.spacing_mut().item_spacing.x = 2.0;
                         if linux_button(
                             ui,
+                            pal,
                             dl_w,
                             25.0,
                             "⬇ Download",
@@ -647,17 +722,20 @@ fn show_laser_dock(
                             Layout::centered_and_justified(egui::Direction::LeftToRight),
                             |ui| {
                                 let s = ui.style_mut();
-                                s.visuals.widgets.inactive.bg_fill = GOLD_TINT;
-                                s.visuals.widgets.inactive.weak_bg_fill = GOLD_TINT;
-                                s.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-                                s.visuals.widgets.hovered.bg_fill =
-                                    Color32::from_rgb(0x42, 0x36, 0x10);
+                                s.visuals.widgets.inactive.bg_fill = pal.gold_tint;
+                                s.visuals.widgets.inactive.weak_bg_fill = pal.gold_tint;
+                                s.visuals.widgets.inactive.bg_stroke = if pal.dark {
+                                    Stroke::NONE
+                                } else {
+                                    Stroke::new(0.8, pal.gold_primary)
+                                };
+                                s.visuals.widgets.hovered.bg_fill = pal.gold_hover.gamma_multiply(0.25);
                                 s.visuals.widgets.hovered.weak_bg_fill =
-                                    Color32::from_rgb(0x42, 0x36, 0x10);
+                                    pal.gold_hover.gamma_multiply(0.25);
                                 s.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
                                 s.spacing.button_padding = Vec2::new(4.0, 4.0);
                                 ui.menu_button(
-                                    RichText::new("▾").color(GOLD_HOVER).strong().size(11.0),
+                                    RichText::new("▾").color(pal.gold_hover).strong().size(11.0),
                                     |ui| {
                                         if ui
                                             .button("Enviar para Controladora (COM5/UDP)")
@@ -695,6 +773,7 @@ fn show_laser_dock(
                     let bw = row_widths(ui.available_width(), 3, gap);
                     if linux_button(
                         ui,
+                        pal,
                         bw,
                         23.0,
                         "Iniciar",
@@ -714,6 +793,7 @@ fn show_laser_dock(
                     }
                     if linux_button(
                         ui,
+                        pal,
                         bw,
                         23.0,
                         if is_paused { "Continuar" } else { "Pausar" },
@@ -736,8 +816,16 @@ fn show_laser_dock(
                             None,
                         );
                     }
-                    if linux_button(ui, bw, 23.0, "Parar", !worker.busy, DockBtnTone::AmberSoft)
-                        .clicked()
+                    if linux_button(
+                        ui,
+                        pal,
+                        bw,
+                        23.0,
+                        "Parar",
+                        !worker.busy,
+                        DockBtnTone::AmberSoft,
+                    )
+                    .clicked()
                     {
                         send_stop_now(worker, &ctx);
                     }
@@ -749,7 +837,9 @@ fn show_laser_dock(
                     let gap = 4.0;
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 3, gap);
-                    if linux_button(ui, bw, 23.0, "Run Box", true, DockBtnTone::Neutral).clicked() {
+                    if linux_button(ui, pal, bw, 23.0, "Run Box", true, DockBtnTone::Neutral)
+                        .clicked()
+                    {
                         ui_state.camera.needs_initial_fit = true;
                         if is_connected {
                             ask_physical(
@@ -769,6 +859,7 @@ fn show_laser_dock(
                     }
                     if linux_button(
                         ui,
+                        pal,
                         bw,
                         23.0,
                         "Clip Box",
@@ -788,6 +879,7 @@ fn show_laser_dock(
                     }
                     if linux_button(
                         ui,
+                        pal,
                         bw,
                         23.0,
                         "Pulso",
@@ -819,7 +911,7 @@ fn show_laser_dock(
                     let gap = 4.0;
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 2, gap);
-                    if linux_button(ui, bw, 23.0, "Simular CAM", true, DockBtnTone::Neutral)
+                    if linux_button(ui, pal, bw, 23.0, "Simular CAM", true, DockBtnTone::Neutral)
                         .clicked()
                     {
                         run_cam_now(app, ui_state);
@@ -833,6 +925,7 @@ fn show_laser_dock(
                     };
                     if linux_button(
                         ui,
+                        pal,
                         bw,
                         23.0,
                         &format!("Defeitos ({issue_count})"),
@@ -853,7 +946,7 @@ fn show_laser_dock(
                         Vec2::new(46.0, 20.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.label(RichText::new("Origem").color(INK_MUTED).size(10.5));
+                            ui.label(RichText::new("Origem").color(pal.ink_muted).size(10.5));
                         },
                     );
                     egui::ComboBox::from_id_salt("cam_origin_combo")
@@ -904,7 +997,7 @@ fn show_laser_dock(
                                 } else {
                                     "--".to_string()
                                 },
-                                INK_PRIMARY,
+                                pal.ink_primary,
                             ),
                             (
                                 "PhSoft34",
@@ -913,16 +1006,16 @@ fn show_laser_dock(
                                 } else {
                                     "Pronto".to_string()
                                 },
-                                STATE_READY,
+                                pal.state_ready,
                             ),
                         ] {
                             egui::Frame::new()
-                                .fill(BG_OBSIDIAN)
+                                .fill(pal.bg_obsidian)
                                 .corner_radius(6.0)
                                 .inner_margin(egui::Margin::symmetric(7, 5))
                                 .show(ui, |ui| {
                                     ui.set_width((cw - 14.0).max(60.0));
-                                    ui.label(RichText::new(title).color(INK_MUTED).size(9.0));
+                                    ui.label(RichText::new(title).color(pal.ink_muted).size(9.0));
                                     ui.label(RichText::new(val).monospace().color(col).size(10.0));
                                 });
                         }
@@ -940,13 +1033,18 @@ fn show_laser_dock(
                         Vec2::new(46.0, 22.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.label(RichText::new("Jog").color(INK_MUTED).size(10.5));
+                            ui.label(RichText::new("Jog").color(pal.ink_muted).size(10.5));
                         },
                     );
                     let seg_outer_w = ui.available_width();
                     let seg_inner_w = (seg_outer_w - 4.0).max(100.0);
                     egui::Frame::new()
-                        .fill(BG_OBSIDIAN)
+                        .fill(pal.bg_obsidian)
+                        .stroke(if pal.dark {
+                            Stroke::NONE
+                        } else {
+                            Stroke::new(0.8, pal.border_hair)
+                        })
                         .corner_radius(6.0)
                         .inner_margin(egui::Margin::same(2))
                         .show(ui, |ui| {
@@ -960,11 +1058,23 @@ fn show_laser_dock(
                                     let btn = egui::Button::new(
                                         RichText::new(format!("{s:.0}mm"))
                                             .monospace()
-                                            .color(if act { GOLD_HOVER } else { INK_MUTED })
+                                            .color(if act { pal.gold_hover } else { pal.ink_muted })
                                             .size(9.5),
                                     )
-                                    .fill(if act { BG_ELEVATED } else { Color32::TRANSPARENT })
-                                    .stroke(Stroke::NONE)
+                                    .fill(if act {
+                                        if pal.dark {
+                                            pal.bg_elevated
+                                        } else {
+                                            pal.bg_surface
+                                        }
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .stroke(if act && !pal.dark {
+                                        Stroke::new(0.8, pal.border_hair)
+                                    } else {
+                                        Stroke::NONE
+                                    })
                                     .corner_radius(4.0);
                                     if ui.add_sized(Vec2::new(bw, 19.0), btn).clicked() {
                                         ui_state.machine_ui.jog_step_mm = s;
@@ -987,7 +1097,7 @@ fn show_laser_dock(
 
                     ui.horizontal(|ui| {
                         ui.allocate_exact_size(Vec2::new(col_w, btn_h), egui::Sense::hover());
-                        if linux_button(ui, col_w, btn_h, "▲ Y+", true, DockBtnTone::Neutral)
+                        if linux_button(ui, pal, col_w, btn_h, "▲ Y+", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -1000,11 +1110,11 @@ fn show_laser_dock(
                             );
                         }
                         ui.allocate_exact_size(Vec2::new(col_w, btn_h), egui::Sense::hover());
-                        linux_button(ui, col_w, btn_h, "Z+", false, DockBtnTone::Neutral);
+                        linux_button(ui, pal, col_w, btn_h, "Z+", false, DockBtnTone::Neutral);
                     });
 
                     ui.horizontal(|ui| {
-                        if linux_button(ui, col_w, btn_h, "◀ X-", true, DockBtnTone::Neutral)
+                        if linux_button(ui, pal, col_w, btn_h, "◀ X-", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -1016,8 +1126,16 @@ fn show_laser_dock(
                                 Some(-step),
                             );
                         }
-                        if linux_button(ui, col_w, btn_h, "Origem", true, DockBtnTone::Neutral)
-                            .clicked()
+                        if linux_button(
+                            ui,
+                            pal,
+                            col_w,
+                            btn_h,
+                            "Origem",
+                            true,
+                            DockBtnTone::Neutral,
+                        )
+                        .clicked()
                         {
                             ask_physical(
                                 ui_state,
@@ -1028,7 +1146,7 @@ fn show_laser_dock(
                                 None,
                             );
                         }
-                        if linux_button(ui, col_w, btn_h, "X+ ▶", true, DockBtnTone::Neutral)
+                        if linux_button(ui, pal, col_w, btn_h, "X+ ▶", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -1040,8 +1158,16 @@ fn show_laser_dock(
                                 Some(step),
                             );
                         }
-                        if linux_button(ui, col_w, btn_h, "Datum", true, DockBtnTone::Neutral)
-                            .clicked()
+                        if linux_button(
+                            ui,
+                            pal,
+                            col_w,
+                            btn_h,
+                            "Datum",
+                            true,
+                            DockBtnTone::Neutral,
+                        )
+                        .clicked()
                         {
                             ask_physical(
                                 ui_state,
@@ -1056,7 +1182,7 @@ fn show_laser_dock(
 
                     ui.horizontal(|ui| {
                         ui.allocate_exact_size(Vec2::new(col_w, btn_h), egui::Sense::hover());
-                        if linux_button(ui, col_w, btn_h, "▼ Y-", true, DockBtnTone::Neutral)
+                        if linux_button(ui, pal, col_w, btn_h, "▼ Y-", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -1069,13 +1195,14 @@ fn show_laser_dock(
                             );
                         }
                         ui.allocate_exact_size(Vec2::new(col_w, btn_h), egui::Sense::hover());
-                        linux_button(ui, col_w, btn_h, "Z-", false, DockBtnTone::Neutral);
+                        linux_button(ui, pal, col_w, btn_h, "Z-", false, DockBtnTone::Neutral);
                     });
                 });
 
                 ui.add_space(6.0);
                 if linux_button(
                     ui,
+                    pal,
                     ui.available_width(),
                     26.0,
                     "Parada de Segurança (Esc)",
@@ -1205,7 +1332,12 @@ fn send_stop_now(worker: &mut MachineWorkerHandle, ctx: &egui::Context) {
     );
 }
 
-fn show_objects_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
+fn show_objects_dock(
+    ui: &mut egui::Ui,
+    pal: &BeePalette,
+    app: &mut AppState,
+    ui_state: &mut UiState,
+) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         let layers = app.active_tab().doc.layers.clone();
         let entities = app.active_tab().doc.entities.clone();
@@ -1216,7 +1348,7 @@ fn show_objects_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
             if items.is_empty() {
                 continue;
             }
-            adwaita_group(ui, |ui| {
+            adwaita_group(ui, pal, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
                     ui.painter()
@@ -1225,7 +1357,7 @@ fn show_objects_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!("{} obj", items.len()))
-                                .color(INK_MUTED)
+                                .color(pal.ink_muted)
                                 .size(9.5),
                         );
                     });
@@ -1327,10 +1459,10 @@ fn show_objects_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
         }
 
         if !rasters.is_empty() {
-            adwaita_group(ui, |ui| {
+            adwaita_group(ui, pal, |ui| {
                 ui.label(
                     RichText::new(format!("Imagens Raster ({})", rasters.len()))
-                        .color(GOLD_PRIMARY)
+                        .color(pal.gold_hover)
                         .strong()
                         .size(11.0),
                 );
@@ -1343,20 +1475,20 @@ fn show_objects_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
                                 r.id, r.pixel_width, r.pixel_height
                             ))
                             .monospace()
-                            .color(GOLD_HOVER)
+                            .color(pal.gold_hover)
                             .size(10.0),
                         );
                         ui.label(
                             RichText::new(format!("{:.1}×{:.1}mm", r.width_mm, r.height_mm))
                                 .monospace()
-                                .color(INK_MUTED)
+                                .color(pal.ink_muted)
                                 .size(9.5),
                         );
                     });
                     let mut p = r.pipeline.clone();
                     let mut changed = false;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Dither:").color(INK_MUTED).size(10.0));
+                        ui.label(RichText::new("Dither:").color(pal.ink_muted).size(10.0));
                         egui::ComboBox::from_id_salt(format!("dither_{}", r.id))
                             .selected_text(format!("{:?}", p.dither))
                             .width(ui.available_width())
@@ -1383,7 +1515,7 @@ fn show_objects_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
                         .changed();
                     ui.horizontal(|ui| {
                         changed |= ui.checkbox(&mut p.invert, "Inverter").changed();
-                        ui.label(RichText::new("Ponto:").color(INK_MUTED).size(10.0));
+                        ui.label(RichText::new("Ponto:").color(pal.ink_muted).size(10.0));
                         changed |= ui
                             .add(
                                 egui::DragValue::new(&mut p.dot_size_mm)
@@ -1410,6 +1542,7 @@ fn show_objects_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
 
         if linux_button(
             ui,
+            pal,
             ui.available_width(),
             25.0,
             "Parâmetros & Variáveis Globais (fx)...",
@@ -1423,18 +1556,24 @@ fn show_objects_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
     });
 }
 
-fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
+fn show_align_dock(
+    ui: &mut egui::Ui,
+    pal: &BeePalette,
+    app: &mut AppState,
+    ui_state: &mut UiState,
+) {
     let has_sel = !ui_state.selected_ids.is_empty();
     let has_two = ui_state.selected_ids.len() >= 2;
     let exact_two = ui_state.selected_ids.len() == 2;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
-        adwaita_group(ui, |ui| {
+        adwaita_group(ui, pal, |ui| {
             dock_section_header(
                 ui,
+                pal,
                 "Alinhamento",
                 &format!("{} sel.", ui_state.selected_ids.len()),
-                GOLD_HOVER,
+                pal.gold_hover,
                 false,
             );
             ui.add_space(5.0);
@@ -1456,7 +1595,8 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 3, gap);
                     for (op, lbl) in row {
-                        if linux_button(ui, bw, 23.0, lbl, has_two, DockBtnTone::Neutral).clicked()
+                        if linux_button(ui, pal, bw, 23.0, lbl, has_two, DockBtnTone::Neutral)
+                            .clicked()
                         {
                             let _ = app.align_selection(AlignReq {
                                 ids: ui_state.selected_ids.clone(),
@@ -1470,6 +1610,7 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
 
             if linux_button(
                 ui,
+                pal,
                 ui.available_width(),
                 24.0,
                 "Centralizar na Mesa (P)",
@@ -1487,7 +1628,12 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
             ui.add_space(5.0);
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Distribuir").color(GOLD_PRIMARY).strong().size(11.0));
+                ui.label(
+                    RichText::new("Distribuir")
+                        .color(pal.gold_hover)
+                        .strong()
+                        .size(11.0),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.checkbox(&mut ui_state.dist_to_bed, "Na Mesa");
                 });
@@ -1507,7 +1653,8 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 2, gap);
                     for (dop, lbl) in row {
-                        if linux_button(ui, bw, 23.0, lbl, has_two, DockBtnTone::Neutral).clicked()
+                        if linux_button(ui, pal, bw, 23.0, lbl, has_two, DockBtnTone::Neutral)
+                            .clicked()
                         {
                             let _ = app.distribute_selection(DistributeReq {
                                 ids: ui_state.selected_ids.clone(),
@@ -1523,8 +1670,8 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
 
         ui.add_space(6.0);
 
-        adwaita_group(ui, |ui| {
-            dock_section_header(ui, "Booleanos & Limite", "2 objetos", INK_MUTED, false);
+        adwaita_group(ui, pal, |ui| {
+            dock_section_header(ui, pal, "Booleanos & Limite", "2 objetos", pal.ink_muted, false);
             ui.add_space(5.0);
             for row in [
                 [(BooleanOpDto::Weld, "Soldar"), (BooleanOpDto::Trim, "Aparar")],
@@ -1542,7 +1689,7 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 2, gap);
                     for (op, lbl) in row {
-                        if linux_button(ui, bw, 23.0, lbl, exact_two, DockBtnTone::Neutral)
+                        if linux_button(ui, pal, bw, 23.0, lbl, exact_two, DockBtnTone::Neutral)
                             .clicked()
                         {
                             let _ = app.boolean_selection(BooleanReq {
@@ -1557,6 +1704,7 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
             }
             if linux_button(
                 ui,
+                pal,
                 ui.available_width(),
                 24.0,
                 "Gerar Limite Automático",
@@ -1571,11 +1719,12 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
 
         ui.add_space(6.0);
 
-        adwaita_group(ui, |ui| {
-            dock_section_header(ui, "Lote & Restrições", "", INK_MUTED, false);
+        adwaita_group(ui, pal, |ui| {
+            dock_section_header(ui, pal, "Lote & Restrições", "", pal.ink_muted, false);
             ui.add_space(5.0);
             if linux_button(
                 ui,
+                pal,
                 ui.available_width(),
                 24.0,
                 "Matriz Retangular / Circular...",
@@ -1589,6 +1738,7 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
             ui.add_space(3.0);
             if linux_button(
                 ui,
+                pal,
                 ui.available_width(),
                 24.0,
                 "Contorno Múltiplo (Kerf)...",
@@ -1615,7 +1765,8 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 2, gap);
                     for (op, lbl) in row {
-                        if linux_button(ui, bw, 23.0, lbl, has_two, DockBtnTone::Neutral).clicked()
+                        if linux_button(ui, pal, bw, 23.0, lbl, has_two, DockBtnTone::Neutral)
+                            .clicked()
                         {
                             let _ = app.apply_quick_constraint(QuickConstraintReq {
                                 op,

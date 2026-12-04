@@ -8,9 +8,7 @@
 //!   e clique-arrasta em objetos/arestas únicas (`Largura`, `Altura`, `Diâmetro`, `Aresta`).
 
 use super::{draw_live_hud, ToolInputCtx};
-use crate::theme::{
-    BG_OBSIDIAN, GOLD_HOVER, GOLD_PRIMARY, INK_PRIMARY, STATE_PREVIEW, STATE_READY,
-};
+use crate::theme::{self, BeePalette};
 use crate::ui_state::{
     CanvasCamera, CanvasInteraction, DimDraftTarget, DimEdgeOrient, ToastLevel, ToolKind, UiState,
 };
@@ -794,6 +792,7 @@ pub fn draw_technical_dimension(
     selected: bool,
     hovered: bool,
     preview: bool,
+    pal: &BeePalette,
 ) {
     let pa_w = resolve_dim_anchor_pt(doc, a);
     let pb_w = b.map(|bb| resolve_dim_anchor_pt(doc, bb)).unwrap_or(pa_w);
@@ -875,15 +874,15 @@ pub fn draw_technical_dimension(
     let pill_c = camera.world_to_screen(offset_pt, viewport);
 
     let main_col = if preview {
-        STATE_READY
+        pal.state_ready
     } else if selected {
-        GOLD_HOVER
+        pal.gold_hover
     } else if hovered {
-        GOLD_PRIMARY
+        pal.gold_primary
     } else if reference_only {
-        STATE_READY
+        pal.state_ready
     } else {
-        STATE_PREVIEW
+        pal.state_preview
     };
     let ext_col = main_col.gamma_multiply(0.55);
 
@@ -941,10 +940,10 @@ pub fn draw_technical_dimension(
         pill_pos,
         Vec2::new((label.len() as f32) * 6.2 + 12.0, 18.0),
     );
-    painter.rect_filled(pill_rect, 3.0, BG_OBSIDIAN);
+    painter.rect_filled(pill_rect, 4.0, pal.bg_surface);
     painter.rect_stroke(
         pill_rect,
-        3.0,
+        4.0,
         Stroke::new(if selected { 1.8 } else { 1.0 }, main_col),
         egui::StrokeKind::Inside,
     );
@@ -953,7 +952,7 @@ pub fn draw_technical_dimension(
         egui::Align2::CENTER_CENTER,
         label,
         egui::FontId::monospace(10.0),
-        if selected { INK_PRIMARY } else { main_col },
+        if selected { pal.ink_primary } else { main_col },
     );
 }
 
@@ -1025,6 +1024,7 @@ pub fn draw_overlay(
     u: &str,
 ) {
     let doc = &app.active_tab().doc;
+    let pal = theme::from_ui(ui);
     let shift_down = ui.input(|i| i.modifiers.shift);
 
     // Destaque do alvo sob hover antes do 1º clique ou durante escolha do 2º alvo
@@ -1036,7 +1036,7 @@ pub fn draw_overlay(
                 {
                     for pt in &target.highlight_pts {
                         let s = ui_state.camera.world_to_screen(*pt, viewport);
-                        painter.circle_filled(s, 4.0, STATE_READY);
+                        painter.circle_filled(s, 4.0, pal.state_ready);
                     }
                     if matches!(ui_state.interaction, CanvasInteraction::Idle) {
                         draw_live_hud(ui, painter, &target.label);
@@ -1054,7 +1054,7 @@ pub fn draw_overlay(
         } => {
             for pt in &target_a.highlight_pts {
                 let s = ui_state.camera.world_to_screen(*pt, viewport);
-                painter.circle_filled(s, 4.5, GOLD_PRIMARY);
+                painter.circle_filled(s, 4.5, pal.gold_primary);
             }
             if target_a.is_point_only {
                 let pa = resolve_dim_anchor_pt(doc, &target_a.anchor);
@@ -1062,7 +1062,7 @@ pub fn draw_overlay(
                 let sc = ui_state.camera.world_to_screen(*cur_world, viewport);
                 painter.add(egui::Shape::dashed_line(
                     &[sa, sc],
-                    Stroke::new(1.2, STATE_READY),
+                    Stroke::new(1.2, pal.state_ready),
                     4.0,
                     3.0,
                 ));
@@ -1085,6 +1085,7 @@ pub fn draw_overlay(
                     false,
                     false,
                     true,
+                    &pal,
                 );
                 draw_live_hud(ui, painter, "Clique para fixar cota (ou 2º alvo)");
             }
@@ -1097,7 +1098,7 @@ pub fn draw_overlay(
         } => {
             for pt in target_a.highlight_pts.iter().chain(&target_b.highlight_pts) {
                 let s = ui_state.camera.world_to_screen(*pt, viewport);
-                painter.circle_filled(s, 4.5, STATE_READY);
+                painter.circle_filled(s, 4.5, pal.state_ready);
             }
             let inf = infer_draft_dim(
                 doc,
@@ -1122,6 +1123,7 @@ pub fn draw_overlay(
                 false,
                 false,
                 true,
+                &pal,
             );
             draw_live_hud(ui, painter, "Posicione a cota (Shift = alinhada)");
         }

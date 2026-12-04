@@ -1,8 +1,5 @@
 use crate::machine_worker::{MachineTask, MachineWorkerHandle};
-use crate::theme::{
-    BG_ELEVATED, BG_OBSIDIAN, BORDER_HAIR, GOLD_HOVER, GOLD_PRIMARY, GOLD_TINT, INK_MUTED,
-    INK_PRIMARY, INK_SECONDARY, STATE_ALERT, STATE_PREVIEW, STATE_READY,
-};
+use crate::theme;
 use crate::ui::right_dock::connect_now;
 use crate::ui_state::{
     ActiveModal, ArrayTab, ExportTab, MachineTab, ToastLevel, UiState, UnitMode,
@@ -26,6 +23,7 @@ pub fn show_modals(
     let Some(modal) = ui_state.modal.clone() else {
         return;
     };
+    let pal = theme::from_ctx(ctx);
 
     let mut close_modal = false;
 
@@ -58,9 +56,9 @@ pub fn show_modals(
                             let c = ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Criar").color(BG_OBSIDIAN).strong(),
+                                        RichText::new("Criar").color(pal.gold_on_fill).strong(),
                                     )
-                                    .fill(GOLD_PRIMARY),
+                                    .fill(pal.gold_primary),
                                 )
                                 .clicked();
                             if ui.button("Cancelar").clicked() {
@@ -123,10 +121,17 @@ pub fn show_modals(
                             if cols[i]
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(lbl).color(if act { GOLD_PRIMARY } else { INK_PRIMARY }),
+                                        RichText::new(lbl).color(if act {
+                                            pal.gold_hover
+                                        } else {
+                                            pal.ink_primary
+                                        }),
                                     )
-                                    .fill(if act { GOLD_TINT } else { BG_ELEVATED })
-                                    .stroke(Stroke::new(1.0, if act { GOLD_PRIMARY } else { BORDER_HAIR }))
+                                    .fill(if act { pal.gold_tint } else { pal.bg_elevated })
+                                    .stroke(Stroke::new(
+                                        1.0,
+                                        if act { pal.gold_primary } else { pal.border_hair },
+                                    ))
                                     .min_size(Vec2::new(cols[i].available_width(), 24.0)),
                                 )
                                 .clicked()
@@ -164,10 +169,10 @@ pub fn show_modals(
                                     sel_cnt >= 1,
                                     egui::Button::new(
                                         RichText::new(format!("Gerar {} Peça(s) na Grade", count_x * count_y))
-                                            .color(BG_OBSIDIAN)
+                                            .color(pal.gold_on_fill)
                                             .strong(),
                                     )
-                                    .fill(GOLD_PRIMARY),
+                                    .fill(pal.gold_primary),
                                 )
                                 .clicked()
                             {
@@ -207,10 +212,10 @@ pub fn show_modals(
                                     sel_cnt >= 1,
                                     egui::Button::new(
                                         RichText::new(format!("Gerar Matriz Circular ({circ_count}×)"))
-                                            .color(BG_OBSIDIAN)
+                                            .color(pal.gold_on_fill)
                                             .strong(),
                                     )
-                                    .fill(GOLD_PRIMARY),
+                                    .fill(pal.gold_primary),
                                 )
                                 .clicked()
                             {
@@ -257,10 +262,10 @@ pub fn show_modals(
                                     sel_cnt >= 1,
                                     egui::Button::new(
                                         RichText::new(format!("Aplicar {off_copies} Contorno(s)"))
-                                            .color(BG_OBSIDIAN)
+                                            .color(pal.gold_on_fill)
                                             .strong(),
                                     )
-                                    .fill(GOLD_PRIMARY),
+                                    .fill(pal.gold_primary),
                                 )
                                 .clicked()
                             {
@@ -514,9 +519,9 @@ pub fn show_modals(
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Salvar Parâmetros").color(BG_OBSIDIAN).strong(),
+                                        RichText::new("Salvar Parâmetros").color(pal.gold_on_fill).strong(),
                                     )
-                                    .fill(GOLD_PRIMARY),
+                                    .fill(pal.gold_primary),
                                 )
                                 .clicked()
                             {
@@ -558,9 +563,11 @@ pub fn show_modals(
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(lbl).color(if act { BG_OBSIDIAN } else { INK_PRIMARY }).strong(),
+                                        RichText::new(lbl)
+                                            .color(if act { pal.gold_on_fill } else { pal.ink_primary })
+                                            .strong(),
                                     )
-                                    .fill(if act { GOLD_PRIMARY } else { BG_ELEVATED }),
+                                    .fill(if act { pal.gold_primary } else { pal.bg_elevated }),
                                 )
                                 .clicked()
                             {
@@ -598,7 +605,7 @@ pub fn show_modals(
 
                             if format == "eps" {
                                 ui.group(|ui| {
-                                    ui.label(RichText::new("Compatibilidade PostScript").color(GOLD_HOVER).size(11.0));
+                                    ui.label(RichText::new("Compatibilidade PostScript").color(pal.gold_hover).size(11.0));
                                     ui.horizontal(|ui| {
                                         ui.label("Nível:");
                                         ui.selectable_value(&mut ps_level, "level2".to_string(), "Nível 2");
@@ -614,7 +621,7 @@ pub fn show_modals(
                                 });
                             } else if matches!(format.as_str(), "png" | "jpg" | "bmp" | "webp") {
                                 ui.group(|ui| {
-                                    ui.label(RichText::new("Resolução da Imagem").color(GOLD_HOVER).size(11.0));
+                                    ui.label(RichText::new("Resolução da Imagem").color(pal.gold_hover).size(11.0));
                                     ui.horizontal(|ui| {
                                         ui.label("DPI:");
                                         for d in [96_u32, 150, 300, 600] {
@@ -628,7 +635,7 @@ pub fn show_modals(
                             }
 
                             ui.group(|ui| {
-                                ui.label(RichText::new("Limites & Seleção").color(GOLD_HOVER).size(11.0));
+                                ui.label(RichText::new("Limites & Seleção").color(pal.gold_hover).size(11.0));
                                 ui.horizontal(|ui| {
                                     ui.selectable_value(&mut bounds_mode, "objects".to_string(), "Limites pelos Objetos");
                                     ui.selectable_value(&mut bounds_mode, "page".to_string(), "Limites da Mesa (1:1)");
@@ -655,10 +662,10 @@ pub fn show_modals(
                             .add(
                                 egui::Button::new(
                                     RichText::new(format!("OK — Exportar {ext_upper}"))
-                                        .color(BG_OBSIDIAN)
+                                        .color(pal.gold_on_fill)
                                         .strong(),
                                 )
-                                .fill(GOLD_PRIMARY),
+                                .fill(pal.gold_primary),
                             )
                             .clicked()
                         {
@@ -731,13 +738,13 @@ pub fn show_modals(
                                 .add(
                                     egui::Button::new(
                                         RichText::new(lbl)
-                                            .color(if act { GOLD_PRIMARY } else { INK_PRIMARY })
+                                            .color(if act { pal.gold_hover } else { pal.ink_primary })
                                             .size(11.0),
                                     )
-                                    .fill(if act { GOLD_TINT } else { BG_ELEVATED })
+                                    .fill(if act { pal.gold_tint } else { pal.bg_elevated })
                                     .stroke(Stroke::new(
                                         1.0,
-                                        if act { GOLD_PRIMARY } else { BORDER_HAIR },
+                                        if act { pal.gold_primary } else { pal.border_hair },
                                     ))
                                     .min_size(Vec2::new(cols[i].available_width(), 24.0)),
                                 )
@@ -753,7 +760,7 @@ pub fn show_modals(
                         MachineTab::Status => {
                             ui.columns(2, |cols| {
                                 cols[0].group(|ui| {
-                                    ui.label(RichText::new("Estado / Chave da Placa").color(INK_MUTED).size(10.0));
+                                    ui.label(RichText::new("Estado / Chave da Placa").color(pal.ink_muted).size(10.0));
                                     ui.label(
                                         RichText::new(format!(
                                             "{:?} {}",
@@ -765,11 +772,11 @@ pub fn show_modals(
                                                 .unwrap_or_default()
                                         ))
                                         .monospace()
-                                        .color(if is_connected { STATE_READY } else { INK_MUTED }),
+                                        .color(if is_connected { pal.state_ready } else { pal.ink_muted }),
                                     );
                                 });
                                 cols[1].group(|ui| {
-                                    ui.label(RichText::new("Cabeçote / Endpoint").color(INK_MUTED).size(10.0));
+                                    ui.label(RichText::new("Cabeçote / Endpoint").color(pal.ink_muted).size(10.0));
                                     ui.label(
                                         RichText::new(
                                             app.machine_status
@@ -801,10 +808,10 @@ pub fn show_modals(
                                         !worker.busy,
                                         egui::Button::new(
                                             RichText::new("Conectar (Somente Leitura)")
-                                                .color(BG_OBSIDIAN)
+                                                .color(pal.gold_on_fill)
                                                 .strong(),
                                         )
-                                        .fill(GOLD_PRIMARY),
+                                        .fill(pal.gold_primary),
                                     )
                                     .clicked()
                                 {
@@ -815,18 +822,18 @@ pub fn show_modals(
                                 }
                             });
                             ui.separator();
-                            ui.label(RichText::new("Console WireTap (Últimos eventos TX/RX)").color(INK_MUTED).size(10.5));
-                            egui::Frame::new().fill(BG_OBSIDIAN).stroke(Stroke::new(1.0, BORDER_HAIR)).inner_margin(6).show(ui, |ui| {
+                            ui.label(RichText::new("Console WireTap (Últimos eventos TX/RX)").color(pal.ink_muted).size(10.5));
+                            egui::Frame::new().fill(pal.bg_obsidian).stroke(Stroke::new(1.0, pal.border_hair)).inner_margin(6).show(ui, |ui| {
                                 ui.set_min_height(110.0);
                                 egui::ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
                                     if app.machine_status.wire_log.is_empty() {
-                                        ui.label(RichText::new("Nenhum tráfego registrado nesta sessão.").color(INK_MUTED).size(10.5));
+                                        ui.label(RichText::new("Nenhum tráfego registrado nesta sessão.").color(pal.ink_muted).size(10.5));
                                     } else {
                                         for e in app.machine_status.wire_log.iter().rev().take(30) {
                                             ui.label(
                                                 RichText::new(format!("[{}] {}: {}", e.direction, e.command, e.detail))
                                                     .monospace()
-                                                    .color(STATE_READY)
+                                                    .color(pal.state_ready)
                                                     .size(10.0),
                                             );
                                         }
@@ -883,7 +890,7 @@ pub fn show_modals(
                                 ui.checkbox(
                                     &mut ui_state.machine_ui.write_confirmed,
                                     RichText::new("Confirmo gravação e leitura de verificação (ReadOnly será bloqueado)")
-                                        .color(STATE_ALERT)
+                                        .color(pal.state_alert)
                                         .size(10.5),
                                 );
                                 if ui
@@ -938,7 +945,7 @@ pub fn show_modals(
                                 }
                             });
                             if app.machine_backups.is_empty() {
-                                ui.label(RichText::new("Nenhum backup capturado. Conecte a placa e capture um snapshot.").color(INK_MUTED).size(11.0));
+                                ui.label(RichText::new("Nenhum backup capturado. Conecte a placa e capture um snapshot.").color(pal.ink_muted).size(11.0));
                             } else {
                                 for b in &app.machine_backups {
                                     ui.label(
@@ -976,7 +983,7 @@ pub fn show_modals(
                                     if let Some(rows) = &ui_state.machine_ui.diff_rows {
                                         egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
                                             if rows.is_empty() {
-                                                ui.label(RichText::new("Nenhuma divergência entre snapshots.").color(STATE_READY).size(10.5));
+                                                ui.label(RichText::new("Nenhuma divergência entre snapshots.").color(pal.state_ready).size(10.5));
                                             } else {
                                                 for d in rows {
                                                     ui.label(
@@ -1017,7 +1024,7 @@ pub fn show_modals(
                                 ui.label(
                                     RichText::new(format!("Novo pulso: {:.6} µm (erro {:+.2}%)", pr.new_um, pr.error_pct))
                                         .monospace()
-                                        .color(GOLD_HOVER)
+                                        .color(pal.gold_hover)
                                         .size(11.0),
                                 );
                             }
@@ -1053,7 +1060,7 @@ pub fn show_modals(
                                             .unwrap_or_default()
                                     ))
                                     .monospace()
-                                    .color(GOLD_HOVER)
+                                    .color(pal.gold_hover)
                                     .size(11.0),
                                 );
                             }
@@ -1111,11 +1118,11 @@ pub fn show_modals(
                     ui.set_width(560.0);
                     ui.label(
                         RichText::new("Defina variáveis (ex.: espessura, kerf) e use nas cotas diretas da ferramenta D.")
-                            .color(INK_SECONDARY)
+                            .color(pal.ink_secondary)
                             .size(11.0),
                     );
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Variáveis Globais").color(GOLD_HOVER).strong().size(12.0));
+                    ui.label(RichText::new("Variáveis Globais").color(pal.gold_hover).strong().size(12.0));
                     ui.horizontal(|ui| {
                         let enter_var = ui.input(|i| i.key_pressed(Key::Enter));
                         let rn = ui.add(egui::TextEdit::singleline(&mut var_name).desired_width(110.0).hint_text("nome"));
@@ -1128,8 +1135,8 @@ pub fn show_modals(
                         if var_enter
                             || ui
                                 .add(
-                                    egui::Button::new(RichText::new("+ Salvar").color(BG_OBSIDIAN).strong())
-                                        .fill(GOLD_PRIMARY),
+                                    egui::Button::new(RichText::new("+ Salvar").color(pal.gold_on_fill).strong())
+                                        .fill(pal.gold_primary),
                                 )
                                 .clicked()
                         {
@@ -1153,10 +1160,10 @@ pub fn show_modals(
                     let vars = app.active_tab().global_vars.clone();
                     for v in &vars {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&v.name).monospace().color(GOLD_HOVER).size(11.0));
+                            ui.label(RichText::new(&v.name).monospace().color(pal.gold_hover).size(11.0));
                             ui.label(RichText::new(format!("= {:.2} mm", v.value_mm)).monospace().size(11.0));
                             if let Some(d) = &v.description {
-                                ui.label(RichText::new(d).color(INK_MUTED).size(10.5));
+                                ui.label(RichText::new(d).color(pal.ink_muted).size(10.5));
                             }
                             if ui.small_button("Remover").clicked() {
                                 app.delete_global_var(&v.name);
@@ -1168,14 +1175,14 @@ pub fn show_modals(
                     let dims = app.active_tab().dimensions.clone();
                     ui.label(
                         RichText::new(format!("Cotas Ativas no Desenho ({})", dims.len()))
-                            .color(STATE_PREVIEW)
+                            .color(pal.state_preview)
                             .strong()
                             .size(12.0),
                     );
                     if dims.is_empty() {
                         ui.label(
                             RichText::new("Selecione a ferramenta Cota Inteligente (D) para criar medidas.")
-                                .color(INK_MUTED)
+                                .color(pal.ink_muted)
                                 .size(11.0),
                         );
                     } else {
@@ -1189,7 +1196,7 @@ pub fn show_modals(
                                     ui.label(
                                         RichText::new(format!("= {:.2} mm", d.value_mm))
                                             .monospace()
-                                            .color(if d.reference_only { INK_MUTED } else { STATE_READY })
+                                            .color(if d.reference_only { pal.ink_muted } else { pal.state_ready })
                                             .size(11.0),
                                     );
                                     if (enter_dim && (r_expr.has_focus() || r_expr.lost_focus()))
@@ -1251,11 +1258,11 @@ pub fn show_modals(
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.set_width(380.0);
-                    ui.label(RichText::new(&detail).color(INK_PRIMARY));
+                    ui.label(RichText::new(&detail).color(pal.ink_primary));
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("Ação física confirmada explicitamente pelo operador.")
-                            .color(STATE_ALERT)
+                            .color(pal.state_alert)
                             .size(10.5),
                     );
                     ui.separator();
@@ -1263,9 +1270,9 @@ pub fn show_modals(
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Confirmar e Executar").color(BG_OBSIDIAN).strong(),
+                                    RichText::new("Confirmar e Executar").color(pal.gold_on_fill).strong(),
                                 )
-                                .fill(GOLD_PRIMARY),
+                                .fill(pal.gold_primary),
                             )
                             .clicked()
                         {
@@ -1336,9 +1343,9 @@ pub fn show_modals(
                         ui.horizontal(|ui| {
                             ui.add_sized(
                                 [185.0, 18.0],
-                                egui::Label::new(RichText::new(k).monospace().color(GOLD_HOVER).size(11.0)),
+                                egui::Label::new(RichText::new(k).monospace().color(pal.gold_hover).size(11.0)),
                             );
-                            ui.label(RichText::new(d).color(INK_SECONDARY).size(11.0));
+                            ui.label(RichText::new(d).color(pal.ink_secondary).size(11.0));
                         });
                     }
                     ui.separator();
@@ -1354,15 +1361,15 @@ pub fn show_modals(
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.label(RichText::new("BeeWorks Native GPU").color(GOLD_PRIMARY).strong());
+                    ui.label(RichText::new("BeeWorks Native GPU").color(pal.gold_hover).strong());
                     ui.label(
                         RichText::new("Interface 100% nativa em Rust (eframe/egui) sobre bw-cad, bw-cam, bw-import, bw-comm e bw-protocol.")
-                            .color(INK_SECONDARY)
+                            .color(pal.ink_secondary)
                             .size(12.0),
                     );
                     ui.label(
                         RichText::new("Protocolo validado: FTDI / UDP PhSoft34 (LC-980S)")
-                            .color(INK_MUTED)
+                            .color(pal.ink_muted)
                             .size(11.0),
                     );
                     ui.add_space(6.0);

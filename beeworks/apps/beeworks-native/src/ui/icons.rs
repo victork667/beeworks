@@ -1,4 +1,4 @@
-use crate::theme::{GOLD_PRIMARY, INK_MUTED, STATE_PREVIEW, STATE_READY};
+use crate::theme::BeePalette;
 use crate::ui_state::ToolKind;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use std::f32::consts::TAU;
@@ -16,6 +16,15 @@ pub enum StdIcon {
     Paste,
     Duplicate,
     FitBed,
+    ZoomSelection,
+    RulerToggle,
+    GridToggle,
+    GuideToggle,
+    DimToggle,
+    BedSize,
+    NudgeArrows,
+    Sun,
+    Moon,
 }
 
 pub fn draw_bee_hex(
@@ -37,11 +46,11 @@ pub fn draw_bee_hex(
     painter.add(egui::Shape::line(pts, Stroke::new(width, stroke_col)));
 }
 
-pub fn draw_honeycomb_watermark(painter: &egui::Painter, rect: Rect) {
+pub fn draw_honeycomb_watermark(painter: &egui::Painter, rect: Rect, pal: &BeePalette) {
     if rect.height() < 60.0 || rect.width() < 60.0 {
         return;
     }
-    let col = Color32::from_rgba_unmultiplied(0xF5, 0xB8, 0x00, 18);
+    let col = pal.gold_primary.gamma_multiply(if pal.dark { 0.08 } else { 0.12 });
     let base = Pos2::new(rect.max.x - 36.0, rect.max.y - 32.0);
     let r = 13.0;
     let offsets = [
@@ -55,24 +64,32 @@ pub fn draw_honeycomb_watermark(painter: &egui::Painter, rect: Rect) {
     }
 }
 
-pub fn draw_origin_reticle(painter: &egui::Painter, pos: Pos2) {
+pub fn draw_origin_reticle(painter: &egui::Painter, pos: Pos2, pal: &BeePalette) {
     let r = 5.5;
-    painter.circle_stroke(pos, r, Stroke::new(1.3, GOLD_PRIMARY));
+    let col = if pal.dark { pal.gold_primary } else { pal.gold_pressed };
+    painter.circle_stroke(pos, r, Stroke::new(1.3, col));
     painter.line_segment(
         [Pos2::new(pos.x - r - 3.0, pos.y), Pos2::new(pos.x + r + 3.0, pos.y)],
-        Stroke::new(1.1, GOLD_PRIMARY),
+        Stroke::new(1.1, col),
     );
     painter.line_segment(
         [Pos2::new(pos.x, pos.y - r - 3.0), Pos2::new(pos.x, pos.y + r + 3.0)],
-        Stroke::new(1.1, GOLD_PRIMARY),
+        Stroke::new(1.1, col),
     );
-    painter.circle_filled(pos, 1.6, GOLD_PRIMARY);
+    painter.circle_filled(pos, 1.6, col);
 }
 
-pub fn draw_std_icon(painter: &egui::Painter, rect: Rect, icon: StdIcon, col: Color32) {
+pub fn draw_std_icon(
+    painter: &egui::Painter,
+    rect: Rect,
+    icon: StdIcon,
+    col: Color32,
+    pal: &BeePalette,
+) {
     let c = rect.center();
     let s = rect.width().min(rect.height()) * 0.38;
     let st = Stroke::new(1.35, col);
+    let accent_gold = if pal.dark { pal.gold_primary } else { pal.gold_pressed };
 
     match icon {
         StdIcon::NewDoc => {
@@ -80,11 +97,11 @@ pub fn draw_std_icon(painter: &egui::Painter, rect: Rect, icon: StdIcon, col: Co
             painter.rect_stroke(doc, 1.0, st, egui::StrokeKind::Middle);
             painter.line_segment(
                 [Pos2::new(c.x - s * 0.35, c.y), Pos2::new(c.x + s * 0.35, c.y)],
-                Stroke::new(1.3, GOLD_PRIMARY),
+                Stroke::new(1.3, accent_gold),
             );
             painter.line_segment(
                 [Pos2::new(c.x, c.y - s * 0.35), Pos2::new(c.x, c.y + s * 0.35)],
-                Stroke::new(1.3, GOLD_PRIMARY),
+                Stroke::new(1.3, accent_gold),
             );
         }
         StdIcon::OpenProject => {
@@ -118,7 +135,7 @@ pub fn draw_std_icon(painter: &egui::Painter, rect: Rect, icon: StdIcon, col: Co
             painter.rect_stroke(
                 inner,
                 0.5,
-                Stroke::new(1.0, GOLD_PRIMARY),
+                Stroke::new(1.0, accent_gold),
                 egui::StrokeKind::Middle,
             );
         }
@@ -129,15 +146,15 @@ pub fn draw_std_icon(painter: &egui::Painter, rect: Rect, icon: StdIcon, col: Co
             painter.line_segment([box_r.right_top(), box_r.right_bottom()], st);
             painter.line_segment(
                 [Pos2::new(c.x, box_r.min.y - 1.0), Pos2::new(c.x, c.y + s * 0.3)],
-                Stroke::new(1.4, GOLD_PRIMARY),
+                Stroke::new(1.4, accent_gold),
             );
             painter.line_segment(
                 [Pos2::new(c.x - s * 0.35, c.y - s * 0.05), Pos2::new(c.x, c.y + s * 0.35)],
-                Stroke::new(1.4, GOLD_PRIMARY),
+                Stroke::new(1.4, accent_gold),
             );
             painter.line_segment(
                 [Pos2::new(c.x + s * 0.35, c.y - s * 0.05), Pos2::new(c.x, c.y + s * 0.35)],
-                Stroke::new(1.4, GOLD_PRIMARY),
+                Stroke::new(1.4, accent_gold),
             );
         }
         StdIcon::Export => {
@@ -147,21 +164,21 @@ pub fn draw_std_icon(painter: &egui::Painter, rect: Rect, icon: StdIcon, col: Co
             painter.line_segment([box_r.right_top(), box_r.right_bottom()], st);
             painter.line_segment(
                 [Pos2::new(c.x, c.y + s * 0.3), Pos2::new(c.x, box_r.min.y - 1.0)],
-                Stroke::new(1.4, STATE_PREVIEW),
+                Stroke::new(1.4, pal.state_preview),
             );
             painter.line_segment(
                 [
                     Pos2::new(c.x - s * 0.35, box_r.min.y + s * 0.3),
                     Pos2::new(c.x, box_r.min.y - 1.0),
                 ],
-                Stroke::new(1.4, STATE_PREVIEW),
+                Stroke::new(1.4, pal.state_preview),
             );
             painter.line_segment(
                 [
                     Pos2::new(c.x + s * 0.35, box_r.min.y + s * 0.3),
                     Pos2::new(c.x, box_r.min.y - 1.0),
                 ],
-                Stroke::new(1.4, STATE_PREVIEW),
+                Stroke::new(1.4, pal.state_preview),
             );
         }
         StdIcon::Undo => {
@@ -235,7 +252,7 @@ pub fn draw_std_icon(painter: &egui::Painter, rect: Rect, icon: StdIcon, col: Co
                     Pos2::new(c.x - s * 0.35, r1.min.y),
                     Pos2::new(c.x + s * 0.35, r1.min.y),
                 ],
-                Stroke::new(2.0, GOLD_PRIMARY),
+                Stroke::new(2.0, accent_gold),
             );
         }
         StdIcon::Duplicate => {
@@ -251,7 +268,7 @@ pub fn draw_std_icon(painter: &egui::Painter, rect: Rect, icon: StdIcon, col: Co
             painter.rect_stroke(
                 r2,
                 1.0,
-                Stroke::new(1.3, GOLD_PRIMARY),
+                Stroke::new(1.3, accent_gold),
                 egui::StrokeKind::Middle,
             );
         }
@@ -267,7 +284,87 @@ pub fn draw_std_icon(painter: &egui::Painter, rect: Rect, icon: StdIcon, col: Co
                 painter.line_segment([corner, Pos2::new(corner.x + dx, corner.y)], st);
                 painter.line_segment([corner, Pos2::new(corner.x, corner.y + dy)], st);
             }
-            painter.circle_filled(c, 1.5, GOLD_PRIMARY);
+            painter.circle_filled(c, 1.5, accent_gold);
+        }
+        StdIcon::ZoomSelection => {
+            let r = Rect::from_center_size(c, Vec2::splat(s * 1.35));
+            painter.rect_stroke(r, 1.0, st, egui::StrokeKind::Middle);
+            let ir = Rect::from_center_size(c, Vec2::splat(s * 0.65));
+            painter.rect_filled(ir, 0.5, accent_gold);
+        }
+        StdIcon::RulerToggle => {
+            let r = Rect::from_center_size(c, Vec2::new(s * 1.6, s * 1.0));
+            painter.rect_stroke(r, 1.0, st, egui::StrokeKind::Middle);
+            for dx in [-0.45_f32, 0.0, 0.45] {
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x + s * dx, r.max.y),
+                        Pos2::new(c.x + s * dx, r.max.y - s * 0.42),
+                    ],
+                    st,
+                );
+            }
+        }
+        StdIcon::GridToggle => {
+            let r = Rect::from_center_size(c, Vec2::splat(s * 1.45));
+            painter.rect_stroke(r, 1.0, st, egui::StrokeKind::Middle);
+            painter.line_segment([Pos2::new(c.x, r.min.y), Pos2::new(c.x, r.max.y)], st);
+            painter.line_segment([Pos2::new(r.min.x, c.y), Pos2::new(r.max.x, c.y)], st);
+        }
+        StdIcon::GuideToggle => {
+            let st_g = Stroke::new(1.25, pal.state_preview);
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.75, c.y - s * 0.25), Pos2::new(c.x + s * 0.75, c.y - s * 0.25)],
+                st_g,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.25, c.y - s * 0.75), Pos2::new(c.x - s * 0.25, c.y + s * 0.75)],
+                st_g,
+            );
+            painter.circle_filled(Pos2::new(c.x - s * 0.25, c.y - s * 0.25), 1.8, col);
+        }
+        StdIcon::DimToggle => {
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.7, c.y - s * 0.45), Pos2::new(c.x - s * 0.7, c.y + s * 0.45)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + s * 0.7, c.y - s * 0.45), Pos2::new(c.x + s * 0.7, c.y + s * 0.45)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.65, c.y), Pos2::new(c.x + s * 0.65, c.y)],
+                Stroke::new(1.4, accent_gold),
+            );
+        }
+        StdIcon::BedSize => {
+            let r = Rect::from_center_size(c, Vec2::new(s * 1.55, s * 1.15));
+            painter.rect_stroke(r, 1.0, st, egui::StrokeKind::Middle);
+            painter.line_segment([r.left_top(), r.right_bottom()], Stroke::new(1.0, accent_gold));
+        }
+        StdIcon::NudgeArrows => {
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.7, c.y), Pos2::new(c.x + s * 0.7, c.y)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - s * 0.7), Pos2::new(c.x, c.y + s * 0.7)],
+                st,
+            );
+            painter.circle_filled(c, 1.7, accent_gold);
+        }
+        StdIcon::Sun => {
+            painter.circle_stroke(c, s * 0.44, Stroke::new(1.35, accent_gold));
+            for i in 0..8 {
+                let a = (i as f32) * (TAU / 8.0);
+                let p0 = Pos2::new(c.x + s * 0.62 * a.cos(), c.y + s * 0.62 * a.sin());
+                let p1 = Pos2::new(c.x + s * 0.85 * a.cos(), c.y + s * 0.85 * a.sin());
+                painter.line_segment([p0, p1], Stroke::new(1.2, accent_gold));
+            }
+        }
+        StdIcon::Moon => {
+            painter.circle_stroke(Pos2::new(c.x - s * 0.08, c.y), s * 0.58, st);
+            painter.circle_filled(Pos2::new(c.x + s * 0.25, c.y - s * 0.15), s * 0.42, pal.bg_graphite);
         }
     }
 }
@@ -278,10 +375,12 @@ pub fn draw_tool_icon(
     tool: ToolKind,
     col: Color32,
     has_flyout: bool,
+    pal: &BeePalette,
 ) {
     let c = rect.center();
     let s = rect.width().min(rect.height()) * 0.34;
     let st = Stroke::new(1.4, col);
+    let accent_gold = if pal.dark { pal.gold_primary } else { pal.gold_pressed };
 
     match tool {
         ToolKind::Select => {
@@ -316,7 +415,7 @@ pub fn draw_tool_icon(
                 Pos2::new(c.x + s * 0.2, c.y + s * 0.65),
                 Pos2::new(c.x + s * 0.1, c.y - s * 0.1),
             ];
-            painter.add(egui::Shape::line(tri, Stroke::new(1.3, GOLD_PRIMARY)));
+            painter.add(egui::Shape::line(tri, Stroke::new(1.3, accent_gold)));
         }
         ToolKind::Zoom => {
             let cc = Pos2::new(c.x - s * 0.15, c.y - s * 0.15);
@@ -365,9 +464,9 @@ pub fn draw_tool_icon(
                     Pos2::new(c.x - s * 0.35, c.y - s * 0.25),
                     Pos2::new(c.x + s * 0.35, c.y - s * 0.7),
                 ],
-                Stroke::new(1.2, STATE_PREVIEW),
+                Stroke::new(1.2, pal.state_preview),
             );
-            painter.circle_filled(Pos2::new(c.x + s * 0.35, c.y - s * 0.7), 1.9, GOLD_PRIMARY);
+            painter.circle_filled(Pos2::new(c.x + s * 0.35, c.y - s * 0.7), 1.9, accent_gold);
         }
         ToolKind::Freehand => {
             let pts = vec![
@@ -390,15 +489,15 @@ pub fn draw_tool_icon(
             let r = Rect::from_center_size(c, Vec2::new(s * 1.45, s * 1.15));
             painter.rect_stroke(r, 1.0, st, egui::StrokeKind::Middle);
             if tool == ToolKind::Rect3Pt {
-                painter.circle_filled(r.left_bottom(), 1.8, GOLD_PRIMARY);
-                painter.circle_filled(r.right_top(), 1.8, STATE_PREVIEW);
+                painter.circle_filled(r.left_bottom(), 1.8, accent_gold);
+                painter.circle_filled(r.right_top(), 1.8, pal.state_preview);
             }
         }
         ToolKind::Ellipse | ToolKind::Ellipse3Pt => {
             painter.circle_stroke(c, s * 0.7, st);
             if tool == ToolKind::Ellipse3Pt {
-                painter.circle_filled(Pos2::new(c.x - s * 0.6, c.y + s * 0.3), 1.8, GOLD_PRIMARY);
-                painter.circle_filled(Pos2::new(c.x + s * 0.6, c.y - s * 0.3), 1.8, GOLD_PRIMARY);
+                painter.circle_filled(Pos2::new(c.x - s * 0.6, c.y + s * 0.3), 1.8, accent_gold);
+                painter.circle_filled(Pos2::new(c.x + s * 0.6, c.y - s * 0.3), 1.8, accent_gold);
             }
         }
         ToolKind::Polygon
@@ -441,7 +540,7 @@ pub fn draw_tool_icon(
             painter.rect_stroke(r, 0.5, st, egui::StrokeKind::Middle);
             painter.line_segment(
                 [Pos2::new(r.min.x, c.y - s * 0.15), Pos2::new(r.max.x, c.y - s * 0.15)],
-                Stroke::new(1.1, GOLD_PRIMARY),
+                Stroke::new(1.1, accent_gold),
             );
             painter.line_segment(
                 [Pos2::new(c.x, r.min.y), Pos2::new(c.x, r.max.y)],
@@ -460,7 +559,7 @@ pub fn draw_tool_icon(
             );
             painter.line_segment(
                 [Pos2::new(c.x - s * 0.65, y), Pos2::new(c.x + s * 0.65, y)],
-                Stroke::new(1.5, GOLD_PRIMARY),
+                Stroke::new(1.5, accent_gold),
             );
         }
         ToolKind::Measure => {
@@ -474,7 +573,7 @@ pub fn draw_tool_icon(
                 let q = Pos2::new(p1.x + (p2.x - p1.x) * frac, p1.y + (p2.y - p1.y) * frac);
                 painter.line_segment(
                     [q, Pos2::new(q.x + s * 0.2, q.y + s * 0.2)],
-                    Stroke::new(1.3, STATE_READY),
+                    Stroke::new(1.3, pal.state_ready),
                 );
             }
         }
@@ -498,6 +597,6 @@ pub fn draw_tool_icon(
             Pos2::new(br.x - 6.5, br.y - 2.0),
             Pos2::new(br.x - 2.0, br.y - 6.5),
         ];
-        painter.add(egui::Shape::convex_polygon(tri, INK_MUTED, Stroke::NONE));
+        painter.add(egui::Shape::convex_polygon(tri, pal.ink_muted, Stroke::NONE));
     }
 }

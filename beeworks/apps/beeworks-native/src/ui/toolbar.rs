@@ -1,6 +1,4 @@
-use crate::theme::{
-    BG_ELEVATED, BG_GRAPHITE, BORDER_HAIR, GOLD_PRIMARY, GOLD_TINT, INK_MUTED, INK_PRIMARY,
-};
+use crate::theme;
 use crate::ui::icons::draw_tool_icon;
 use crate::ui_state::{ToolKind, UiState};
 use eframe::egui::{self, RichText, Stroke, Vec2};
@@ -79,6 +77,7 @@ const TOOL_GROUPS: &[ToolGroup] = &[
 ];
 
 pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
+    let pal = theme::from_ui(ui);
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         for (idx, group) in TOOL_GROUPS.iter().enumerate() {
@@ -90,7 +89,7 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
                         egui::Pos2::new(line_rect.min.x + 4.0, line_rect.min.y),
                         egui::Pos2::new(line_rect.max.x - 4.0, line_rect.min.y),
                     ],
-                    Stroke::new(1.0, BORDER_HAIR),
+                    Stroke::new(1.0, pal.border_hair),
                 );
                 ui.add_space(3.0);
             }
@@ -105,22 +104,25 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
             let is_selected = group.sub.contains(&ui_state.active_tool);
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
             let fill = if is_selected {
-                GOLD_TINT
+                pal.gold_tint
             } else if resp.hovered() {
-                BG_ELEVATED
+                pal.bg_elevated
             } else {
-                BG_GRAPHITE
+                pal.bg_graphite
             };
-            let icon_col = if is_selected { GOLD_PRIMARY } else { INK_PRIMARY };
+            let icon_col = if is_selected {
+                pal.gold_hover
+            } else {
+                pal.ink_primary
+            };
 
-            ui.painter()
-                .rect_filled(rect, 7.0, fill);
+            ui.painter().rect_filled(rect, 7.0, fill);
             if is_selected {
                 let pill_bar = egui::Rect::from_min_max(
                     egui::Pos2::new(rect.min.x + 1.5, rect.min.y + 6.0),
                     egui::Pos2::new(rect.min.x + 4.0, rect.max.y - 6.0),
                 );
-                ui.painter().rect_filled(pill_bar, 2.0, GOLD_PRIMARY);
+                ui.painter().rect_filled(pill_bar, 2.0, pal.gold_primary);
             }
             draw_tool_icon(
                 ui.painter(),
@@ -128,6 +130,7 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
                 active_in_group,
                 icon_col,
                 group.sub.len() > 1,
+                &pal,
             );
 
             let tip = if group.sub.len() > 1 {
@@ -164,7 +167,7 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
                         ui.set_min_width(175.0);
                         ui.label(
                             RichText::new("Sub-ferramentas")
-                                .color(INK_MUTED)
+                                .color(pal.ink_muted)
                                 .size(10.5),
                         );
                         ui.separator();
@@ -174,9 +177,9 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
                                 .selectable_label(
                                     sub_active,
                                     RichText::new(sub.label()).color(if sub_active {
-                                        GOLD_PRIMARY
+                                        pal.gold_hover
                                     } else {
-                                        INK_PRIMARY
+                                        pal.ink_primary
                                     }),
                                 )
                                 .clicked()

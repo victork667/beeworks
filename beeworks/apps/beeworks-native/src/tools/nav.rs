@@ -3,7 +3,7 @@
 //! e menu contextual de zoom.
 
 use super::{ToolInputCtx, ZOOM_DRAG_DISTANCE_PX};
-use crate::theme::GOLD_PRIMARY;
+use crate::theme;
 use crate::ui_state::{CanvasInteraction, ToolReturnTrigger, UiState};
 use bw_app::AppState;
 use bw_cad::{BBox2, Point2};
@@ -88,17 +88,18 @@ pub fn measure_click(ctx: &mut ToolInputCtx<'_>, snapped: Point2) {
 }
 
 pub fn draw_zoom_overlay(painter: &egui::Painter, ui_state: &UiState) {
+    let pal = theme::palette(ui_state.dark_theme);
     if let CanvasInteraction::ZoomBox {
         start_screen,
         cur_screen,
     } = ui_state.interaction
     {
         let r = Rect::from_two_pos(start_screen, cur_screen);
-        painter.rect_filled(r, 0.0, GOLD_PRIMARY.gamma_multiply(0.10));
+        painter.rect_filled(r, 0.0, pal.gold_primary.gamma_multiply(0.10));
         painter.rect_stroke(
             r,
             0.0,
-            Stroke::new(1.2, GOLD_PRIMARY),
+            Stroke::new(1.2, pal.gold_primary),
             egui::StrokeKind::Outside,
         );
     }

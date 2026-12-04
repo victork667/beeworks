@@ -1,7 +1,4 @@
-use crate::theme::{
-    BG_ELEVATED, BG_GRAPHITE, BG_OBSIDIAN, BORDER_HAIR, GOLD_HOVER, GOLD_PRIMARY, GOLD_TINT,
-    INK_MUTED, INK_PRIMARY, INK_SECONDARY, STATE_PREVIEW, STATE_READY,
-};
+use crate::theme::{self, BeePalette};
 use crate::ui::bars::open_bw_dialog;
 use crate::ui_state::{ToastLevel, UiState, WelcomeSection};
 use bw_app::{AppState, CreateTabReq, CreateTemplateReq, LoadProjectPathReq};
@@ -50,21 +47,22 @@ const LASER_TEMPLATES: &[(&str, &str, &str, &str, f64, f64)] = &[
 ];
 
 pub fn show_welcome(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
+    let pal = theme::from_ui(ui);
     ui_state.ensure_logo_texture(ui.ctx());
     let recents = app.list_recent_files();
     let tab_count = app.tabs.len();
     let (_, preset_w, preset_h) = BED_PRESETS[ui_state.welcome_bed_preset.min(BED_PRESETS.len() - 1)];
 
     let avail = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(avail, 0.0, BG_OBSIDIAN);
+    ui.painter().rect_filled(avail, 0.0, pal.bg_obsidian);
 
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
 
         // Left navigation sidebar (210 px) matching WelcomeView.tsx
         egui::Frame::new()
-            .fill(BG_GRAPHITE)
-            .stroke(Stroke::new(1.0, BORDER_HAIR))
+            .fill(pal.bg_graphite)
+            .stroke(Stroke::new(1.0, pal.border_hair))
             .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
                 ui.set_width(196.0);
@@ -77,10 +75,15 @@ pub fn show_welcome(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiStat
                     }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new("BeeWorks").color(INK_PRIMARY).strong().size(13.5));
+                        ui.label(
+                            RichText::new("BeeWorks")
+                                .color(pal.ink_primary)
+                                .strong()
+                                .size(13.5),
+                        );
                         ui.label(
                             RichText::new("LASER CAD / CAM SUITE")
-                                .color(INK_MUTED)
+                                .color(pal.ink_muted)
                                 .size(9.0),
                         );
                     });
@@ -100,17 +103,25 @@ pub fn show_welcome(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiStat
                     (WelcomeSection::Shortcuts, "Atalhos & Novidades", None),
                 ] {
                     let active = ui_state.welcome_section == sec;
-                    let fill = if active { GOLD_TINT } else { Color32::TRANSPARENT };
+                    let fill = if active {
+                        pal.gold_tint
+                    } else {
+                        Color32::TRANSPARENT
+                    };
                     let stroke = if active {
-                        Stroke::new(1.0, GOLD_PRIMARY)
+                        Stroke::new(1.0, pal.gold_primary)
                     } else {
                         Stroke::NONE
                     };
-                    let txt_col = if active { GOLD_HOVER } else { INK_SECONDARY };
+                    let txt_col = if active {
+                        pal.gold_hover
+                    } else {
+                        pal.ink_secondary
+                    };
                     let resp = egui::Frame::new()
                         .fill(fill)
                         .stroke(stroke)
-                        .corner_radius(3.0)
+                        .corner_radius(5.0)
                         .inner_margin(egui::Margin::symmetric(8, 5))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -123,7 +134,11 @@ pub fn show_welcome(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiStat
                                             ui.label(
                                                 RichText::new(n.to_string())
                                                     .monospace()
-                                                    .color(if active { GOLD_PRIMARY } else { INK_MUTED })
+                                                    .color(if active {
+                                                        pal.gold_hover
+                                                    } else {
+                                                        pal.ink_muted
+                                                    })
                                                     .size(10.5),
                                             );
                                         },
@@ -146,11 +161,11 @@ pub fn show_welcome(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiStat
                         [ui.available_width(), 28.0],
                         egui::Button::new(
                             RichText::new("+ Novo documento")
-                                .color(BG_OBSIDIAN)
+                                .color(pal.gold_on_fill)
                                 .strong()
                                 .size(11.5),
                         )
-                        .fill(GOLD_PRIMARY),
+                        .fill(pal.gold_primary),
                     )
                     .clicked()
                 {
@@ -161,10 +176,12 @@ pub fn show_welcome(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiStat
                     .add_sized(
                         [ui.available_width(), 26.0],
                         egui::Button::new(
-                            RichText::new("Abrir documento...").color(INK_PRIMARY).size(11.0),
+                            RichText::new("Abrir documento...")
+                                .color(pal.ink_primary)
+                                .size(11.0),
                         )
-                        .fill(BG_ELEVATED)
-                        .stroke(Stroke::new(1.0, BORDER_HAIR)),
+                        .fill(pal.bg_elevated)
+                        .stroke(Stroke::new(1.0, pal.border_hair)),
                     )
                     .clicked()
                 {
@@ -176,11 +193,11 @@ pub fn show_welcome(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiStat
                         [ui.available_width(), 26.0],
                         egui::Button::new(
                             RichText::new("Novo baseado em modelo...")
-                                .color(INK_PRIMARY)
+                                .color(pal.ink_primary)
                                 .size(11.0),
                         )
-                        .fill(BG_ELEVATED)
-                        .stroke(Stroke::new(1.0, BORDER_HAIR)),
+                        .fill(pal.bg_elevated)
+                        .stroke(Stroke::new(1.0, pal.border_hair)),
                     )
                     .clicked()
                 {
@@ -194,11 +211,11 @@ pub fn show_welcome(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiStat
                             [ui.available_width(), 26.0],
                             egui::Button::new(
                                 RichText::new("Voltar ao Canvas Ativo →")
-                                    .color(STATE_PREVIEW)
+                                    .color(pal.state_preview)
                                     .size(11.0),
                             )
-                            .fill(BG_GRAPHITE)
-                            .stroke(Stroke::new(1.0, STATE_PREVIEW)),
+                            .fill(pal.bg_surface)
+                            .stroke(Stroke::new(1.0, pal.state_preview)),
                         )
                         .clicked()
                     {
@@ -209,22 +226,22 @@ pub fn show_welcome(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiStat
 
         // Right main pane
         egui::Frame::new()
-            .fill(BG_OBSIDIAN)
+            .fill(pal.bg_obsidian)
             .inner_margin(egui::Margin::same(18))
             .show(ui, |ui| {
                 ui.set_min_height((avail.height() - 36.0).max(200.0));
                 egui::ScrollArea::vertical().show(ui, |ui| match ui_state.welcome_section {
                     WelcomeSection::Start => {
-                        show_start_section(ui, app, ui_state, &recents, preset_w, preset_h);
+                        show_start_section(ui, &pal, app, ui_state, &recents, preset_w, preset_h);
                     }
                     WelcomeSection::Workspace => {
-                        show_workspace_section(ui, app, ui_state, preset_w, preset_h);
+                        show_workspace_section(ui, &pal, app, ui_state, preset_w, preset_h);
                     }
                     WelcomeSection::Templates => {
-                        show_templates_section(ui, app, ui_state);
+                        show_templates_section(ui, &pal, app, ui_state);
                     }
                     WelcomeSection::Shortcuts => {
-                        show_shortcuts_section(ui);
+                        show_shortcuts_section(ui, &pal);
                     }
                 });
             });
@@ -246,6 +263,7 @@ fn create_blank_doc(app: &mut AppState, ui_state: &mut UiState, w: f64, h: f64) 
 
 fn show_start_section(
     ui: &mut egui::Ui,
+    pal: &BeePalette,
     app: &mut AppState,
     ui_state: &mut UiState,
     recents: &[bw_app::RecentFileEntry],
@@ -254,19 +272,19 @@ fn show_start_section(
 ) {
     ui.label(
         RichText::new("Começar no BeeWorks")
-            .color(INK_PRIMARY)
+            .color(pal.ink_primary)
             .strong()
             .size(17.0),
     );
     ui.label(
         RichText::new("Crie um projeto do zero, escolha a mesa da laser ou retome seus arquivos recentes .bw.")
-            .color(INK_MUTED)
+            .color(pal.ink_muted)
             .size(11.5),
     );
     ui.add_space(10.0);
 
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Mesa padrão:").color(INK_SECONDARY).size(11.5));
+        ui.label(RichText::new("Mesa padrão:").color(pal.ink_secondary).size(11.5));
         let cur_lbl = BED_PRESETS[ui_state.welcome_bed_preset.min(BED_PRESETS.len() - 1)].0;
         egui::ComboBox::from_id_salt("welcome_bed_preset_cb")
             .selected_text(cur_lbl)
@@ -299,13 +317,12 @@ fn show_start_section(
         // "+ Novo documento..." card with dashed-look gold border
         let (card_rect, card_resp) = ui.allocate_exact_size(Vec2::new(172.0, 146.0), egui::Sense::click());
         let bg = if card_resp.hovered() {
-            Color32::from_rgb(0x36, 0x2C, 0x0E)
+            pal.gold_tint.gamma_multiply(if pal.dark { 1.25 } else { 0.9 })
         } else {
-            GOLD_TINT
+            pal.gold_tint
         };
-        ui.painter().rect_filled(card_rect, 6.0, bg);
-        // Dashed border segments
-        let dash_col = GOLD_PRIMARY;
+        ui.painter().rect_filled(card_rect, 8.0, bg);
+        let dash_col = pal.gold_primary;
         let pts = [
             card_rect.left_top(),
             card_rect.right_top(),
@@ -319,27 +336,27 @@ fn show_start_section(
         }
 
         let circle_center = egui::Pos2::new(card_rect.center().x, card_rect.center().y - 18.0);
-        ui.painter().circle_filled(circle_center, 15.0, GOLD_PRIMARY);
+        ui.painter().circle_filled(circle_center, 15.0, pal.gold_primary);
         ui.painter().text(
             circle_center,
             egui::Align2::CENTER_CENTER,
             "+",
             egui::FontId::proportional(19.0),
-            BG_OBSIDIAN,
+            pal.gold_on_fill,
         );
         ui.painter().text(
             egui::Pos2::new(card_rect.center().x, card_rect.center().y + 14.0),
             egui::Align2::CENTER_CENTER,
             "Novo documento...",
             egui::FontId::proportional(12.0),
-            INK_PRIMARY,
+            pal.ink_primary,
         );
         ui.painter().text(
             egui::Pos2::new(card_rect.center().x, card_rect.center().y + 32.0),
             egui::Align2::CENTER_CENTER,
             format!("{preset_w:.0} × {preset_h:.0} mm"),
             egui::FontId::monospace(10.5),
-            STATE_READY,
+            pal.state_ready,
         );
         if card_resp.clicked() {
             create_blank_doc(app, ui_state, preset_w, preset_h);
@@ -351,12 +368,12 @@ fn show_start_section(
             let mut pin_this = false;
             let mut remove_this = false;
             egui::Frame::new()
-                .fill(BG_GRAPHITE)
+                .fill(pal.bg_surface)
                 .stroke(Stroke::new(
                     1.0,
-                    if item.pinned { GOLD_PRIMARY } else { BORDER_HAIR },
+                    if item.pinned { pal.gold_primary } else { pal.border_hair },
                 ))
-                .corner_radius(6.0)
+                .corner_radius(8.0)
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_width(172.0);
@@ -364,7 +381,7 @@ fn show_start_section(
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(&item.name)
-                                .color(INK_PRIMARY)
+                                .color(pal.ink_primary)
                                 .strong()
                                 .size(12.0),
                         );
@@ -388,12 +405,12 @@ fn show_start_section(
                             item.bed_width_mm, item.bed_height_mm, item.entity_count
                         ))
                         .monospace()
-                        .color(STATE_PREVIEW)
+                        .color(pal.state_preview)
                         .size(10.5),
                     );
                     ui.label(
                         RichText::new(&item.path)
-                            .color(INK_MUTED)
+                            .color(pal.ink_muted)
                             .size(9.5),
                     );
                     ui.add_space(6.0);
@@ -427,12 +444,13 @@ fn show_start_section(
         } else {
             "Nenhum projeto recente corresponde ao filtro digitado."
         };
-        ui.label(RichText::new(msg).color(INK_MUTED).size(11.5));
+        ui.label(RichText::new(msg).color(pal.ink_muted).size(11.5));
     }
 }
 
 fn show_workspace_section(
     ui: &mut egui::Ui,
+    pal: &BeePalette,
     app: &mut AppState,
     ui_state: &mut UiState,
     preset_w: f64,
@@ -442,13 +460,13 @@ fn show_workspace_section(
         ui.vertical(|ui| {
             ui.label(
                 RichText::new("Área de Trabalho e Abas Abertas")
-                    .color(INK_PRIMARY)
+                    .color(pal.ink_primary)
                     .strong()
                     .size(16.0),
             );
             ui.label(
                 RichText::new("Alterne rapidamente entre os documentos abertos nesta sessão ou inicie uma nova aba.")
-                    .color(INK_MUTED)
+                    .color(pal.ink_muted)
                     .size(11.5),
             );
         });
@@ -457,10 +475,10 @@ fn show_workspace_section(
                 .add(
                     egui::Button::new(
                         RichText::new("+ Nova Aba em Branco")
-                            .color(BG_OBSIDIAN)
+                            .color(pal.gold_on_fill)
                             .strong(),
                     )
-                    .fill(GOLD_PRIMARY),
+                    .fill(pal.gold_primary),
                 )
                 .clicked()
             {
@@ -478,23 +496,26 @@ fn show_workspace_section(
     for (id, name, dirty, bw, bh) in tabs {
         let is_act = id == app.active_tab_id;
         egui::Frame::new()
-            .fill(BG_GRAPHITE)
-            .stroke(Stroke::new(1.0, if is_act { GOLD_PRIMARY } else { BORDER_HAIR }))
-            .corner_radius(4.0)
+            .fill(pal.bg_surface)
+            .stroke(Stroke::new(
+                1.0,
+                if is_act { pal.gold_primary } else { pal.border_hair },
+            ))
+            .corner_radius(6.0)
             .inner_margin(10)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new(if dirty { format!("{name} • Alterado") } else { name })
-                                .color(INK_PRIMARY)
+                                .color(pal.ink_primary)
                                 .strong()
                                 .size(12.5),
                         );
                         ui.label(
                             RichText::new(format!("Aba #{id} · {bw:.0}×{bh:.0} mm"))
                                 .monospace()
-                                .color(INK_MUTED)
+                                .color(pal.ink_muted)
                                 .size(10.5),
                         );
                     });
@@ -512,16 +533,21 @@ fn show_workspace_section(
     }
 }
 
-fn show_templates_section(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
+fn show_templates_section(
+    ui: &mut egui::Ui,
+    pal: &BeePalette,
+    app: &mut AppState,
+    ui_state: &mut UiState,
+) {
     ui.label(
         RichText::new("Modelos Prontos para Corte & Gravação")
-            .color(INK_PRIMARY)
+            .color(pal.ink_primary)
             .strong()
             .size(16.0),
     );
     ui.label(
         RichText::new("Gere projetos parametrizados com camadas pré-configuradas para corte, gravação e calibração.")
-            .color(INK_MUTED)
+            .color(pal.ink_muted)
             .size(11.5),
     );
     ui.add_space(12.0);
@@ -530,26 +556,33 @@ fn show_templates_section(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut 
         ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
         for &(id, title, desc, badge, w, h) in LASER_TEMPLATES {
             egui::Frame::new()
-                .fill(BG_GRAPHITE)
-                .stroke(Stroke::new(1.0, BORDER_HAIR))
-                .corner_radius(5.0)
+                .fill(pal.bg_surface)
+                .stroke(Stroke::new(1.0, pal.border_hair))
+                .corner_radius(8.0)
                 .inner_margin(12)
                 .show(ui, |ui| {
                     ui.set_width(250.0);
-                    ui.label(RichText::new(badge).color(STATE_READY).size(10.0).strong());
-                    ui.label(RichText::new(title).color(INK_PRIMARY).strong().size(13.0));
+                    ui.label(RichText::new(badge).color(pal.state_ready).size(10.0).strong());
+                    ui.label(RichText::new(title).color(pal.ink_primary).strong().size(13.0));
                     ui.add_space(4.0);
-                    ui.label(RichText::new(desc).color(INK_SECONDARY).size(11.0));
+                    ui.label(RichText::new(desc).color(pal.ink_secondary).size(11.0));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{w:.0} × {h:.0} mm")).monospace().color(INK_MUTED).size(10.5));
+                        ui.label(
+                            RichText::new(format!("{w:.0} × {h:.0} mm"))
+                                .monospace()
+                                .color(pal.ink_muted)
+                                .size(10.5),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Usar Modelo").color(BG_OBSIDIAN).strong(),
+                                        RichText::new("Usar Modelo")
+                                            .color(pal.gold_on_fill)
+                                            .strong(),
                                     )
-                                    .fill(GOLD_PRIMARY),
+                                    .fill(pal.gold_primary),
                                 )
                                 .clicked()
                             {
@@ -575,16 +608,16 @@ fn show_templates_section(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut 
     });
 }
 
-fn show_shortcuts_section(ui: &mut egui::Ui) {
+fn show_shortcuts_section(ui: &mut egui::Ui, pal: &BeePalette) {
     ui.label(
         RichText::new("Fluxo BeeWorks — Atalhos CorelDRAW + LaserSoft")
-            .color(INK_PRIMARY)
+            .color(pal.ink_primary)
             .strong()
             .size(16.0),
     );
     ui.label(
         RichText::new("Principais atalhos de criação, edição, alinhamento e operação da controladora.")
-            .color(INK_MUTED)
+            .color(pal.ink_muted)
             .size(11.5),
     );
     ui.add_space(12.0);
@@ -601,13 +634,18 @@ fn show_shortcuts_section(ui: &mut egui::Ui) {
         "Enter no canvas : Abrir Deslocamento Rápido (Nudge) para mover com as setas",
     ] {
         egui::Frame::new()
-            .fill(BG_GRAPHITE)
-            .stroke(Stroke::new(1.0, BORDER_HAIR))
-            .corner_radius(3.0)
+            .fill(pal.bg_surface)
+            .stroke(Stroke::new(1.0, pal.border_hair))
+            .corner_radius(6.0)
             .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(line).monospace().color(INK_SECONDARY).size(11.0));
+                ui.label(
+                    RichText::new(line)
+                        .monospace()
+                        .color(pal.ink_secondary)
+                        .size(11.0),
+                );
             });
         ui.add_space(4.0);
     }

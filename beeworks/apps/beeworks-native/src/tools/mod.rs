@@ -9,7 +9,7 @@ pub mod node_edit;
 pub mod pick;
 pub mod smart_dim;
 
-use crate::theme::{BG_OBSIDIAN, GOLD_HOVER, GOLD_PRIMARY};
+use crate::theme;
 use crate::ui_state::{CanvasCamera, CanvasInteraction, ToolKind, UiState};
 use bw_app::{Anchor9Dto, AppState};
 use bw_cad::{BBox2, Document, Entity, Point2, SnapConfig, Transform2D};
@@ -539,16 +539,22 @@ pub fn draw_live_hud(ui: &egui::Ui, painter: &egui::Painter, text: &str) {
     let Some(pos) = ui.input(|i| i.pointer.latest_pos()) else {
         return;
     };
+    let pal = theme::from_ui(ui);
     let anchor = Pos2::new(pos.x + 34.0, pos.y + 18.0);
     let badge = Rect::from_min_size(anchor, Vec2::new((text.len() as f32) * 6.4 + 12.0, 19.0));
-    painter.rect_filled(badge, 3.0, BG_OBSIDIAN);
-    painter.rect_stroke(badge, 3.0, Stroke::new(1.0, GOLD_PRIMARY), egui::StrokeKind::Inside);
+    painter.rect_filled(badge, 4.0, pal.bg_surface);
+    painter.rect_stroke(
+        badge,
+        4.0,
+        Stroke::new(1.0, pal.gold_primary),
+        egui::StrokeKind::Inside,
+    );
     painter.text(
         badge.center(),
         egui::Align2::CENTER_CENTER,
         text,
         egui::FontId::monospace(10.5),
-        GOLD_HOVER,
+        pal.gold_hover,
     );
 }
 

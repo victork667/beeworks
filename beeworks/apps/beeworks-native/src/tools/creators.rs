@@ -1,7 +1,7 @@
 //! Ferramentas de criação rápida (Formas, Bézier, Mão Livre, Texto e Cotas).
 
 use super::{apply_magnetic_snap, draw_flat_polylines, draw_live_hud, ToolInputCtx};
-use crate::theme::{GOLD_PRIMARY, STATE_PREVIEW, STATE_READY};
+use crate::theme;
 use crate::ui_state::{CanvasInteraction, ToastLevel, ToolCreationSettings, ToolKind, UiState};
 use bw_app::{
     Add3PointsReq, AddBezierPathReq, AddCommonShapeReq, AddEllipseModeReq, AddEllipseReq,
@@ -484,6 +484,8 @@ pub fn draw_interaction_overlay(
             start_world,
             cur_world,
         } => {
+            let pal = theme::from_ui(ui);
+            let preview_col = if pal.dark { pal.gold_primary } else { pal.gold_hover };
             let (m1, m2) =
                 apply_creation_modifiers(*tool, *start_world, *cur_world, ctrl_down, shift_down);
             let p1 = ui_state.camera.world_to_screen(m1, viewport);
@@ -491,7 +493,7 @@ pub fn draw_interaction_overlay(
             let r = Rect::from_two_pos(p1, p2);
             match tool {
                 ToolKind::Line => {
-                    painter.line_segment([p1, p2], Stroke::new(1.5, GOLD_PRIMARY));
+                    painter.line_segment([p1, p2], Stroke::new(1.5, preview_col));
                     let dist = m1.distance_to(m2) * f;
                     let ang = (m2.y - m1.y).atan2(m2.x - m1.x).to_degrees();
                     draw_live_hud(ui, painter, &format!("{dist:.1} {u} · {ang:.1}°"));
@@ -500,7 +502,7 @@ pub fn draw_interaction_overlay(
                     painter.rect_stroke(
                         r,
                         0.0,
-                        Stroke::new(1.5, GOLD_PRIMARY),
+                        Stroke::new(1.5, preview_col),
                         egui::StrokeKind::Outside,
                     );
                     draw_live_hud(
@@ -519,7 +521,7 @@ pub fn draw_interaction_overlay(
                         painter.rect_stroke(
                             r,
                             0.0,
-                            Stroke::new(0.8, STATE_PREVIEW.gamma_multiply(0.35)),
+                            Stroke::new(0.8, pal.state_preview.gamma_multiply(0.35)),
                             egui::StrokeKind::Outside,
                         );
                         let flat = preview_path.flatten(0.35);
@@ -529,13 +531,13 @@ pub fn draw_interaction_overlay(
                             &ui_state.camera,
                             &flat,
                             None,
-                            Stroke::new(1.6, GOLD_PRIMARY),
+                            Stroke::new(1.6, preview_col),
                         );
                     } else {
                         painter.rect_stroke(
                             r,
                             0.0,
-                            Stroke::new(1.4, GOLD_PRIMARY),
+                            Stroke::new(1.4, preview_col),
                             egui::StrokeKind::Outside,
                         );
                     }
@@ -552,15 +554,19 @@ pub fn draw_interaction_overlay(
             }
         }
         CanvasInteraction::DrawingFreehand { points } => {
+            let pal = theme::from_ui(ui);
+            let preview_col = if pal.dark { pal.gold_primary } else { pal.gold_hover };
             if points.len() >= 2 {
                 let spts: Vec<Pos2> = points
                     .iter()
                     .map(|p| ui_state.camera.world_to_screen(*p, viewport))
                     .collect();
-                painter.add(egui::Shape::line(spts, Stroke::new(1.6, GOLD_PRIMARY)));
+                painter.add(egui::Shape::line(spts, Stroke::new(1.6, preview_col)));
             }
         }
         CanvasInteraction::DrawingBezier { nodes, cur_world } => {
+            let pal = theme::from_ui(ui);
+            let preview_col = if pal.dark { pal.gold_primary } else { pal.gold_hover };
             let mut spts: Vec<Pos2> = nodes
                 .iter()
                 .map(|n| ui_state.camera.world_to_screen(n.pos, viewport))
@@ -568,13 +574,15 @@ pub fn draw_interaction_overlay(
             let cur_s = ui_state.camera.world_to_screen(*cur_world, viewport);
             spts.push(cur_s);
             if spts.len() >= 2 {
-                painter.add(egui::Shape::line(spts.clone(), Stroke::new(1.4, GOLD_PRIMARY)));
+                painter.add(egui::Shape::line(spts.clone(), Stroke::new(1.4, preview_col)));
             }
             for pt in spts {
-                painter.circle_filled(pt, 3.0, STATE_READY);
+                painter.circle_filled(pt, 3.0, pal.state_ready);
             }
         }
         CanvasInteraction::Picking3Points { pts, cur_world } => {
+            let pal = theme::from_ui(ui);
+            let preview_col = if pal.dark { pal.gold_primary } else { pal.gold_hover };
             if pts.len() == 2 {
                 let path = match ui_state.active_tool {
                     ToolKind::Ellipse3Pt => create_ellipse_3_points(pts[0], pts[1], *cur_world).ok(),
@@ -588,7 +596,7 @@ pub fn draw_interaction_overlay(
                         &ui_state.camera,
                         &flat,
                         None,
-                        Stroke::new(1.6, GOLD_PRIMARY),
+                        Stroke::new(1.6, preview_col),
                     );
                 }
             }
@@ -598,10 +606,13 @@ pub fn draw_interaction_overlay(
                 .collect();
             spts.push(ui_state.camera.world_to_screen(*cur_world, viewport));
             if spts.len() >= 2 {
-                painter.add(egui::Shape::line(spts.clone(), Stroke::new(1.1, STATE_PREVIEW)));
+                painter.add(egui::Shape::line(
+                    spts.clone(),
+                    Stroke::new(1.1, pal.state_preview),
+                ));
             }
             for pt in spts {
-                painter.circle_filled(pt, 3.5, GOLD_PRIMARY);
+                painter.circle_filled(pt, 3.5, preview_col);
             }
         }
         _ => {}

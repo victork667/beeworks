@@ -1,7 +1,4 @@
-use crate::theme::{
-    BG_ELEVATED, BG_GRAPHITE, BG_OBSIDIAN, BORDER_HAIR, GOLD_HOVER, GOLD_PRIMARY, GOLD_TINT,
-    INK_MUTED, INK_PRIMARY, INK_SECONDARY, STATE_ALERT, STATE_PREVIEW, STATE_READY,
-};
+use crate::theme::{self, BeePalette};
 use crate::ui::icons::{draw_bee_hex, draw_std_icon, StdIcon};
 use crate::ui_state::{
     ActiveModal, ArrayTab, ExportTab, MachineTab, ToastLevel, ToolKind, UiState, UnitMode,
@@ -193,14 +190,15 @@ pub fn show_menu_bar(
     app: &mut AppState,
     ui_state: &mut UiState,
 ) {
+    let pal = theme::from_ui(ui);
     egui::MenuBar::new().ui(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (hex_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-        draw_bee_hex(ui.painter(), hex_r.center(), 6.0, GOLD_PRIMARY, 1.4);
+        draw_bee_hex(ui.painter(), hex_r.center(), 6.0, pal.gold_primary, 1.5);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.label(RichText::new("Bee").strong().color(GOLD_PRIMARY).size(12.5));
-            ui.label(RichText::new("Works").strong().color(INK_PRIMARY).size(12.5));
+            ui.label(RichText::new("Bee").strong().color(pal.gold_hover).size(12.5));
+            ui.label(RichText::new("Works").strong().color(pal.ink_primary).size(12.5));
         });
         ui.add_space(6.0);
 
@@ -343,6 +341,17 @@ pub fn show_menu_bar(
                 "Mostrar Cotas Técnicas",
             );
             ui.checkbox(&mut ui_state.snap.enabled, "Snap Magnético  (U)");
+            if ui
+                .button(if ui_state.dark_theme {
+                    "☀ Mudar para Tema Claro"
+                } else {
+                    "🌙 Mudar para Tema Escuro"
+                })
+                .clicked()
+            {
+                ui_state.dark_theme = !ui_state.dark_theme;
+                ui.close();
+            }
             if ui
                 .button(if ui_state.right_dock_collapsed {
                     "Expandir Painel Laser / Camadas  (F9)"
@@ -576,94 +585,182 @@ pub fn show_menu_bar(
         });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+
+            // Segmented Theme Switcher (Adwaita pill Claro / Escuro)
+            egui::Frame::new()
+                .fill(pal.bg_obsidian)
+                .stroke(Stroke::new(0.8, pal.border_hair))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::same(2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (is_dark_opt, icon, lbl, tip) in [
+                            (true, StdIcon::Moon, "Escuro", "Ativar Tema Escuro"),
+                            (false, StdIcon::Sun, "Claro", "Ativar Tema Claro"),
+                        ] {
+                            let active = ui_state.dark_theme == is_dark_opt;
+                            let fill = if active {
+                                pal.bg_surface
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let col = if active {
+                                pal.ink_primary
+                            } else {
+                                pal.ink_muted
+                            };
+                            let (r, resp) =
+                                ui.allocate_exact_size(Vec2::new(56.0, 18.0), egui::Sense::click());
+                            if fill != Color32::TRANSPARENT {
+                                ui.painter().rect_filled(r, 4.0, fill);
+                                if active {
+                                    ui.painter().rect_stroke(
+                                        r,
+                                        4.0,
+                                        Stroke::new(0.8, pal.border_hair),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                            }
+                            let icon_r = egui::Rect::from_min_size(
+                                egui::Pos2::new(r.min.x + 4.0, r.min.y + 2.0),
+                                Vec2::splat(14.0),
+                            );
+                            draw_std_icon(ui.painter(), icon_r, icon, col, &pal);
+                            ui.painter().text(
+                                egui::Pos2::new(r.min.x + 20.0, r.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                lbl,
+                                egui::FontId::proportional(10.0),
+                                col,
+                            );
+                            if resp.on_hover_text(tip).clicked() {
+                                ui_state.dark_theme = is_dark_opt;
+                            }
+                        }
+                    });
+                });
+
             let doc_name = &app.active_tab().doc.name;
-            ui.label(RichText::new("BeeWorks Native").color(GOLD_HOVER).size(11.0));
-            ui.label(RichText::new("·").color(INK_MUTED).size(11.0));
-            ui.label(RichText::new(doc_name).color(INK_SECONDARY).size(11.0));
+            ui.label(RichText::new("·").color(pal.ink_muted).size(11.0));
+            ui.add(
+                egui::Label::new(RichText::new(doc_name).color(pal.ink_secondary).size(11.0))
+                    .truncate(),
+            );
         });
     });
 }
 
 pub fn show_standard_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
+    let pal = theme::from_ui(ui);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing.x = 2.0;
 
-        capsule(ui, |ui| {
-            if icon_btn(ui, StdIcon::NewDoc, true, "Novo Documento (Ctrl+N)") {
-                ui_state.modal = Some(ActiveModal::NewDoc {
-                    name: format!("Projeto {}", app.tabs.len() + 1),
-                    bed_w: 1300.0,
-                    bed_h: 900.0,
-                });
-            }
-            if icon_btn(ui, StdIcon::OpenProject, true, "Abrir Projeto (.bw) (Ctrl+O)") {
-                open_bw_dialog(app, ui_state);
-            }
-            if icon_btn(ui, StdIcon::SaveProject, true, "Salvar Projeto (.bw) (Ctrl+S)") {
-                save_bw_dialog(app, ui_state, false);
-            }
-            if icon_btn(ui, StdIcon::Import, true, "Importar Vetor / Imagem (Ctrl+I)") {
-                import_file_dialog(app, ui_state);
-            }
-            if icon_btn(
-                ui,
-                StdIcon::Export,
-                true,
-                "Exportar Multi-Formato SVG/DXF/PLT/PDF/RD (Ctrl+E)",
-            ) {
-                open_export_modal(ui_state, "dxf");
-            }
-        });
+        // Grupo Arquivo
+        if icon_btn(ui, &pal, StdIcon::NewDoc, true, "Novo Documento (Ctrl+N)") {
+            ui_state.modal = Some(ActiveModal::NewDoc {
+                name: format!("Projeto {}", app.tabs.len() + 1),
+                bed_w: 1300.0,
+                bed_h: 900.0,
+            });
+        }
+        if icon_btn(
+            ui,
+            &pal,
+            StdIcon::OpenProject,
+            true,
+            "Abrir Projeto (.bw) (Ctrl+O)",
+        ) {
+            open_bw_dialog(app, ui_state);
+        }
+        if icon_btn(
+            ui,
+            &pal,
+            StdIcon::SaveProject,
+            true,
+            "Salvar Projeto (.bw) (Ctrl+S)",
+        ) {
+            save_bw_dialog(app, ui_state, false);
+        }
+        if icon_btn(
+            ui,
+            &pal,
+            StdIcon::Import,
+            true,
+            "Importar Vetor / Imagem (Ctrl+I)",
+        ) {
+            import_file_dialog(app, ui_state);
+        }
+        if icon_btn(
+            ui,
+            &pal,
+            StdIcon::Export,
+            true,
+            "Exportar Multi-Formato SVG/DXF/PLT/PDF/RD (Ctrl+E)",
+        ) {
+            open_export_modal(ui_state, "dxf");
+        }
 
-        capsule(ui, |ui| {
-            if icon_btn(
-                ui,
-                StdIcon::Undo,
-                app.active_tab().history.can_undo(),
-                "Desfazer (Ctrl+Z)",
-            ) {
-                let _ = app.undo();
-            }
-            if icon_btn(
-                ui,
-                StdIcon::Redo,
-                app.active_tab().history.can_redo(),
-                "Refazer (Ctrl+Y)",
-            ) {
-                let _ = app.redo();
-            }
-        });
+        v_divider(ui, &pal);
 
+        // Grupo Histórico
+        if icon_btn(
+            ui,
+            &pal,
+            StdIcon::Undo,
+            app.active_tab().history.can_undo(),
+            "Desfazer (Ctrl+Z)",
+        ) {
+            let _ = app.undo();
+        }
+        if icon_btn(
+            ui,
+            &pal,
+            StdIcon::Redo,
+            app.active_tab().history.can_redo(),
+            "Refazer (Ctrl+Y)",
+        ) {
+            let _ = app.redo();
+        }
+
+        v_divider(ui, &pal);
+
+        // Grupo Edição
         let has_sel = !ui_state.selected_ids.is_empty();
-        capsule(ui, |ui| {
-            if icon_btn(ui, StdIcon::Copy, has_sel, "Copiar (Ctrl+C)") {
-                let _ = app.copy_selection(&ui_state.selected_ids);
-            }
-            if icon_btn(
-                ui,
-                StdIcon::Paste,
-                !app.clipboard.is_empty(),
-                "Colar (Ctrl+V)",
-            ) {
-                let _ = app.paste_clipboard(PasteReq {
-                    dx: ui_state.tool_cfg.dup_dx_mm,
-                    dy: ui_state.tool_cfg.dup_dy_mm,
-                });
-            }
-            if icon_btn(ui, StdIcon::Duplicate, has_sel, "Duplicar (Ctrl+D)") {
-                let _ = app.duplicate_selection(bw_app::DuplicateReq {
-                    ids: ui_state.selected_ids.clone(),
-                    dx: ui_state.tool_cfg.dup_dx_mm,
-                    dy: ui_state.tool_cfg.dup_dy_mm,
-                });
-            }
-        });
+        if icon_btn(ui, &pal, StdIcon::Copy, has_sel, "Copiar (Ctrl+C)") {
+            let _ = app.copy_selection(&ui_state.selected_ids);
+        }
+        if icon_btn(
+            ui,
+            &pal,
+            StdIcon::Paste,
+            !app.clipboard.is_empty(),
+            "Colar (Ctrl+V)",
+        ) {
+            let _ = app.paste_clipboard(PasteReq {
+                dx: ui_state.tool_cfg.dup_dx_mm,
+                dy: ui_state.tool_cfg.dup_dy_mm,
+            });
+        }
+        if icon_btn(ui, &pal, StdIcon::Duplicate, has_sel, "Duplicar (Ctrl+D)") {
+            let _ = app.duplicate_selection(bw_app::DuplicateReq {
+                ids: ui_state.selected_ids.clone(),
+                dx: ui_state.tool_cfg.dup_dx_mm,
+                dy: ui_state.tool_cfg.dup_dy_mm,
+            });
+        }
 
-        capsule(ui, |ui| {
+        v_divider(ui, &pal);
+
+        // Grupo Zoom / Vista (estilo Corel limpo)
+        prop_input_scope(ui, &pal, |ui| {
             let zoom_pct = (ui_state.camera.px_per_mm * 100.0).round();
             egui::ComboBox::from_id_salt("std_zoom_combo")
                 .selected_text(RichText::new(format!("{zoom_pct:.0}%")).monospace().size(11.0))
-                .width(56.0)
+                .width(58.0)
+                .height(22.0)
                 .show_ui(ui, |ui| {
                     for pct in [25.0_f32, 50.0, 100.0, 200.0, 400.0] {
                         if ui
@@ -701,7 +798,7 @@ pub fn show_standard_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                         ui_state.zoom_selection_pending = true;
                     }
                     ui.separator();
-                    ui.label(RichText::new("Vistas Salvas").color(INK_MUTED).size(10.0));
+                    ui.label(RichText::new("Vistas Salvas").color(pal.ink_muted).size(10.0));
                     ui.horizontal(|ui| {
                         let enter_bm = ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let r_bm = ui.add(
@@ -748,50 +845,88 @@ pub fn show_standard_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                         ui_state.view_bookmarks.remove(idx);
                     }
                 });
-            if icon_btn(ui, StdIcon::FitBed, true, "Enquadrar Mesa (F4)") {
-                ui_state.camera.needs_initial_fit = true;
-            }
         });
+        if icon_btn(ui, &pal, StdIcon::FitBed, true, "Enquadrar Mesa (F4)") {
+            ui_state.camera.needs_initial_fit = true;
+        }
+        if icon_btn(
+            ui,
+            &pal,
+            StdIcon::ZoomSelection,
+            has_sel,
+            "Zoom na Seleção (Shift+F2)",
+        ) {
+            ui_state.zoom_selection_pending = true;
+        }
 
-        capsule(ui, |ui| {
-            dot_chip(ui, "Réguas", &mut ui_state.camera.show_rulers, STATE_READY);
-            dot_chip(ui, "Grade", &mut ui_state.camera.show_grid, STATE_READY);
-            dot_chip(ui, "Guias", &mut ui_state.camera.show_guides, STATE_PREVIEW);
-            dot_chip(
-                ui,
-                "Cotas",
-                &mut ui_state.camera.show_dimensions,
-                STATE_PREVIEW,
-            );
+        v_divider(ui, &pal);
 
-            // Snap dropdown button ("a janelinha do Snap")
-            let active = ui_state.snap.enabled;
-            let fill = if active || ui_state.snap.popup_open {
-                BG_ELEVATED
-            } else {
-                BG_GRAPHITE
-            };
-            let stroke = if active || ui_state.snap.popup_open {
-                Stroke::new(1.0, GOLD_PRIMARY)
-            } else {
-                Stroke::new(1.0, BORDER_HAIR)
-            };
-            let txt_col = if active { GOLD_PRIMARY } else { INK_MUTED };
-            let resp = ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("● Snap ▾").color(txt_col).size(11.0),
-                    )
+        // Grupo Auxílios de Desenho (ícones + texto limpo sem badges pesadas)
+        bar_toggle_chip(
+            ui,
+            &pal,
+            StdIcon::RulerToggle,
+            "Réguas",
+            &mut ui_state.camera.show_rulers,
+            "Alternar Réguas nas bordas",
+        );
+        bar_toggle_chip(
+            ui,
+            &pal,
+            StdIcon::GridToggle,
+            "Grade",
+            &mut ui_state.camera.show_grid,
+            "Alternar Grade Métrica",
+        );
+        bar_toggle_chip(
+            ui,
+            &pal,
+            StdIcon::GuideToggle,
+            "Guias",
+            &mut ui_state.camera.show_guides,
+            "Mostrar/Ocultar Linhas-Guia",
+        );
+        bar_toggle_chip(
+            ui,
+            &pal,
+            StdIcon::DimToggle,
+            "Cotas",
+            &mut ui_state.camera.show_dimensions,
+            "Mostrar Cotas Técnicas",
+        );
+
+        v_divider(ui, &pal);
+
+        // Snap dropdown button ("Alinhar a / Snap ▾")
+        let snap_on = ui_state.snap.enabled || ui_state.snap.popup_open;
+        let fill = if snap_on {
+            pal.gold_tint
+        } else {
+            Color32::TRANSPARENT
+        };
+        let stroke = if snap_on {
+            Stroke::new(1.0, pal.gold_primary)
+        } else {
+            Stroke::new(0.8, pal.border_hair)
+        };
+        let txt_col = if ui_state.snap.enabled {
+            pal.gold_hover
+        } else {
+            pal.ink_muted
+        };
+        let resp = ui
+            .add_sized(
+                Vec2::new(66.0, 22.0),
+                egui::Button::new(RichText::new("Alinhar ▾").color(txt_col).strong().size(11.0))
                     .fill(fill)
                     .stroke(stroke)
-                    .small(),
-                )
-                .on_hover_text("Alinhar a (Snap Magnético ponto-a-ponto e linha-a-linha · Tecla U)");
-            ui_state.snap.btn_rect = Some(resp.rect);
-            if resp.clicked() {
-                ui_state.snap.popup_open = !ui_state.snap.popup_open;
-            }
-        });
+                    .corner_radius(5.0),
+            )
+            .on_hover_text("Alinhar a (Snap Magnético ponto-a-ponto e linha-a-linha · Tecla U)");
+        ui_state.snap.btn_rect = Some(resp.rect);
+        if resp.clicked() {
+            ui_state.snap.popup_open = !ui_state.snap.popup_open;
+        }
     });
 }
 
@@ -800,6 +935,7 @@ pub fn show_snap_popover(ctx: &egui::Context, ui_state: &mut UiState) {
     if !ui_state.snap.popup_open {
         return;
     }
+    let pal = theme::from_ctx(ctx);
     let anchor = ui_state
         .snap
         .btn_rect
@@ -811,9 +947,9 @@ pub fn show_snap_popover(ctx: &egui::Context, ui_state: &mut UiState) {
         .fixed_pos(pos)
         .show(ctx, |ui| {
             egui::Frame::new()
-                .fill(BG_GRAPHITE)
-                .stroke(Stroke::new(1.0, GOLD_PRIMARY))
-                .corner_radius(4.0)
+                .fill(pal.bg_surface)
+                .stroke(Stroke::new(1.0, pal.border_hair))
+                .corner_radius(8.0)
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
                     ui.set_width(232.0);
@@ -831,14 +967,14 @@ pub fn show_snap_popover(ctx: &egui::Context, ui_state: &mut UiState) {
                     ] {
                         let on = *flag;
                         let row_resp = egui::Frame::new()
-                            .fill(if on { BG_ELEVATED } else { BG_OBSIDIAN })
-                            .stroke(Stroke::new(1.0, BORDER_HAIR))
-                            .corner_radius(3.0)
+                            .fill(if on { pal.bg_elevated } else { pal.bg_obsidian })
+                            .stroke(Stroke::new(0.8, pal.border_hair))
+                            .corner_radius(5.0)
                             .inner_margin(egui::Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(label).color(INK_PRIMARY).size(11.0));
+                                    ui.label(RichText::new(label).color(pal.ink_primary).size(11.0));
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -846,7 +982,11 @@ pub fn show_snap_popover(ctx: &egui::Context, ui_state: &mut UiState) {
                                                 RichText::new(if on { "ON" } else { "OFF" })
                                                     .monospace()
                                                     .strong()
-                                                    .color(if on { STATE_READY } else { INK_MUTED })
+                                                    .color(if on {
+                                                        pal.state_ready
+                                                    } else {
+                                                        pal.ink_muted
+                                                    })
                                                     .size(10.5),
                                             );
                                         },
@@ -862,19 +1002,19 @@ pub fn show_snap_popover(ctx: &egui::Context, ui_state: &mut UiState) {
 
                     ui.separator();
                     let close_resp = egui::Frame::new()
-                        .corner_radius(3.0)
+                        .corner_radius(5.0)
                         .inner_margin(egui::Margin::symmetric(8, 3))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Fechar").color(INK_MUTED).size(10.5));
+                                ui.label(RichText::new("Fechar").color(pal.ink_muted).size(10.5));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.label(
                                             RichText::new("U / Esc")
                                                 .monospace()
-                                                .color(INK_MUTED)
+                                                .color(pal.ink_muted)
                                                 .size(10.0),
                                         );
                                     },
@@ -902,24 +1042,39 @@ pub fn show_snap_popover(ctx: &egui::Context, ui_state: &mut UiState) {
 }
 
 pub fn show_doc_tabs(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
+    let pal = theme::from_ui(ui);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
         let home_active = ui_state.show_welcome;
         let home_btn = egui::Button::new(
             RichText::new("⌂ Início")
-                .color(if home_active { GOLD_PRIMARY } else { INK_SECONDARY })
+                .color(if home_active {
+                    pal.gold_hover
+                } else {
+                    pal.ink_secondary
+                })
                 .size(11.0),
         )
-        .fill(if home_active { GOLD_TINT } else { BG_ELEVATED })
-        .corner_radius(6.0)
-        .small();
+        .fill(if home_active {
+            pal.gold_tint
+        } else {
+            pal.bg_elevated
+        })
+        .stroke(if home_active {
+            Stroke::new(1.0, pal.gold_primary)
+        } else {
+            Stroke::NONE
+        })
+        .corner_radius(5.0);
         if ui
-            .add(home_btn)
+            .add_sized(Vec2::new(66.0, 22.0), home_btn)
             .on_hover_text("Tela Inicial BeeWorks (Arquivos Recentes e Modelos)")
             .clicked()
         {
             ui_state.show_welcome = true;
         }
+
+        v_divider(ui, &pal);
 
         let tabs_snapshot: Vec<(u64, String, bool)> = app
             .tabs
@@ -932,20 +1087,29 @@ pub fn show_doc_tabs(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
         for (id, name, dirty) in tabs_snapshot {
             let is_active = id == active_id && !ui_state.show_welcome;
             let title = if dirty { format!("• {name}") } else { name };
-            let fill = if is_active { BG_GRAPHITE } else { BG_OBSIDIAN };
-            let stroke = if is_active {
-                Stroke::new(1.0, GOLD_PRIMARY)
+            let fill = if is_active {
+                pal.bg_surface
             } else {
-                Stroke::new(1.0, BORDER_HAIR)
+                pal.bg_obsidian.gamma_multiply(0.6)
             };
-            egui::Frame::new()
+            let stroke = if is_active {
+                Stroke::new(1.0, pal.border_hair)
+            } else {
+                Stroke::NONE
+            };
+            let frame_resp = egui::Frame::new()
                 .fill(fill)
                 .stroke(stroke)
-                .corner_radius(3.0)
-                .inner_margin(egui::Margin::symmetric(8, 2))
+                .corner_radius(5.0)
+                .inner_margin(egui::Margin::symmetric(9, 3))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let txt_col = if is_active { INK_PRIMARY } else { INK_MUTED };
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let txt_col = if is_active {
+                            pal.ink_primary
+                        } else {
+                            pal.ink_muted
+                        };
                         if ui
                             .add(
                                 egui::Button::new(RichText::new(title).color(txt_col).size(11.0))
@@ -966,7 +1130,7 @@ pub fn show_doc_tabs(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
                             && ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("×").color(INK_MUTED).size(11.0),
+                                        RichText::new("×").color(pal.ink_muted).size(11.0),
                                     )
                                     .frame(false),
                                 )
@@ -977,9 +1141,29 @@ pub fn show_doc_tabs(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
                         }
                     });
                 });
+            if is_active {
+                let r = frame_resp.response.rect;
+                ui.painter().line_segment(
+                    [
+                        egui::Pos2::new(r.min.x + 6.0, r.max.y - 1.0),
+                        egui::Pos2::new(r.max.x - 6.0, r.max.y - 1.0),
+                    ],
+                    Stroke::new(2.0, pal.gold_primary),
+                );
+            }
         }
 
-        if ui.small_button("+").on_hover_text("Nova Aba (Ctrl+N)").clicked() {
+        if ui
+            .add_sized(
+                Vec2::splat(22.0),
+                egui::Button::new(RichText::new("+").color(pal.ink_secondary).strong().size(12.0))
+                    .fill(pal.bg_elevated)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(5.0),
+            )
+            .on_hover_text("Nova Aba (Ctrl+N)")
+            .clicked()
+        {
             app.create_tab(CreateTabReq {
                 name: None,
                 bed_width_mm: Some(1300.0),
@@ -995,6 +1179,7 @@ pub fn show_doc_tabs(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
 }
 
 pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
+    let pal = theme::from_ui(ui);
     ui_state.sync_prop_buffers(&app.active_tab().doc);
     let factor = ui_state.unit_mode.factor();
     let unit_lbl = ui_state.unit_mode.label();
@@ -1004,24 +1189,25 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
 
         // 1. NodeEdit tool mode
         if ui_state.active_tool == ToolKind::NodeEdit {
-            show_node_edit_props(ui, app, ui_state);
+            show_node_edit_props(ui, &pal, app, ui_state);
             return;
         }
 
-        // 2. Specific tool creation modes (matching PropertyBar.tsx)
+        // 2. Specific tool creation modes
         match ui_state.active_tool {
             ToolKind::Polygon | ToolKind::Star => {
                 let is_star = ui_state.active_tool == ToolKind::Star || ui_state.tool_cfg.poly_is_star;
                 ui.label(
                     RichText::new(if ui_state.active_tool == ToolKind::Star {
-                        "Estrela:"
+                        "Estrela"
                     } else {
-                        "Polígono / Estrela (Y):"
+                        "Polígono / Estrela (Y)"
                     })
-                    .color(GOLD_HOVER)
+                    .color(pal.gold_hover)
                     .strong()
                     .size(11.0),
                 );
+                v_divider(ui, &pal);
                 if ui.selectable_label(!is_star, "Polígono").clicked() {
                     ui_state.tool_cfg.poly_is_star = false;
                     ui_state.active_tool = ToolKind::Polygon;
@@ -1030,23 +1216,31 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                     ui_state.tool_cfg.poly_is_star = true;
                     ui_state.active_tool = ToolKind::Star;
                 }
-                ui.separator();
-                ui.label(RichText::new("Pontas/Lados:").color(INK_MUTED).size(11.0));
-                ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.polygon_sides).range(3..=24));
-                if is_star {
-                    ui.label(RichText::new("Nitidez:").color(INK_MUTED).size(11.0));
-                    let mut pct = (ui_state.tool_cfg.star_inner_ratio * 100.0).round() as u32;
-                    if ui.add(egui::DragValue::new(&mut pct).range(15..=90).suffix("%")).changed() {
-                        ui_state.tool_cfg.star_inner_ratio = (pct as f64) / 100.0;
+                v_divider(ui, &pal);
+                ui.label(RichText::new("Pontas/Lados:").color(pal.ink_muted).size(11.0));
+                prop_input_scope(ui, &pal, |ui| {
+                    ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.polygon_sides).range(3..=24));
+                    if is_star {
+                        ui.label(RichText::new("Nitidez:").color(pal.ink_muted).size(11.0));
+                        let mut pct = (ui_state.tool_cfg.star_inner_ratio * 100.0).round() as u32;
+                        if ui
+                            .add(egui::DragValue::new(&mut pct).range(15..=90).suffix("%"))
+                            .changed()
+                        {
+                            ui_state.tool_cfg.star_inner_ratio = (pct as f64) / 100.0;
+                        }
                     }
-                }
-                ui.label(RichText::new("Arraste na mesa para criar").color(INK_MUTED).size(10.5));
+                });
+                ui.label(RichText::new("Arraste na mesa para criar").color(pal.ink_muted).size(10.5));
                 return;
             }
             ToolKind::Spiral => {
-                ui.label(RichText::new("Espiral (A):").color(GOLD_HOVER).strong().size(11.0));
-                ui.label(RichText::new("Voltas:").color(INK_MUTED).size(11.0));
-                ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.spiral_turns).range(1..=30));
+                ui.label(RichText::new("Espiral (A)").color(pal.gold_hover).strong().size(11.0));
+                v_divider(ui, &pal);
+                ui.label(RichText::new("Voltas:").color(pal.ink_muted).size(11.0));
+                prop_input_scope(ui, &pal, |ui| {
+                    ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.spiral_turns).range(1..=30));
+                });
                 if ui.selectable_label(!ui_state.tool_cfg.spiral_log, "Simétrica").clicked() {
                     ui_state.tool_cfg.spiral_log = false;
                 }
@@ -1056,65 +1250,99 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                 return;
             }
             ToolKind::CommonShape => {
-                ui.label(RichText::new("Formas Comuns:").color(GOLD_HOVER).strong().size(11.0));
-                egui::ComboBox::from_id_salt("common_shape_sel")
-                    .selected_text(common_shape_label(ui_state.tool_cfg.common_shape))
-                    .show_ui(ui, |ui| {
-                        for k in [
-                            bw_cad::CommonShapeKind::Arrow,
-                            bw_cad::CommonShapeKind::Heart,
-                            bw_cad::CommonShapeKind::Badge,
-                            bw_cad::CommonShapeKind::Cross,
-                            bw_cad::CommonShapeKind::HexBolt,
-                            bw_cad::CommonShapeKind::Banner,
-                        ] {
-                            ui.selectable_value(&mut ui_state.tool_cfg.common_shape, k, common_shape_label(k));
-                        }
-                    });
+                ui.label(RichText::new("Formas Comuns").color(pal.gold_hover).strong().size(11.0));
+                v_divider(ui, &pal);
+                prop_input_scope(ui, &pal, |ui| {
+                    egui::ComboBox::from_id_salt("common_shape_sel")
+                        .selected_text(common_shape_label(ui_state.tool_cfg.common_shape))
+                        .height(22.0)
+                        .show_ui(ui, |ui| {
+                            for k in [
+                                bw_cad::CommonShapeKind::Arrow,
+                                bw_cad::CommonShapeKind::Heart,
+                                bw_cad::CommonShapeKind::Badge,
+                                bw_cad::CommonShapeKind::Cross,
+                                bw_cad::CommonShapeKind::HexBolt,
+                                bw_cad::CommonShapeKind::Banner,
+                            ] {
+                                ui.selectable_value(
+                                    &mut ui_state.tool_cfg.common_shape,
+                                    k,
+                                    common_shape_label(k),
+                                );
+                            }
+                        });
+                });
                 return;
             }
             ToolKind::GraphPaper | ToolKind::TableGrid => {
                 let lbl = if ui_state.active_tool == ToolKind::TableGrid {
-                    "Tabela:"
+                    "Tabela"
                 } else {
-                    "Papel Gráfico (G):"
+                    "Papel Gráfico (G)"
                 };
-                ui.label(RichText::new(lbl).color(GOLD_HOVER).strong().size(11.0));
-                ui.label(RichText::new("Colunas:").color(INK_MUTED).size(11.0));
-                ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.grid_cols).range(1..=40));
-                ui.label(RichText::new("Linhas:").color(INK_MUTED).size(11.0));
-                ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.grid_rows).range(1..=40));
-                ui.label(RichText::new("Sem linhas sobrepostas (ideal para laser)").color(STATE_READY).size(10.5));
+                ui.label(RichText::new(lbl).color(pal.gold_hover).strong().size(11.0));
+                v_divider(ui, &pal);
+                prop_input_scope(ui, &pal, |ui| {
+                    ui.label(RichText::new("Colunas:").color(pal.ink_muted).size(11.0));
+                    ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.grid_cols).range(1..=40));
+                    ui.label(RichText::new("Linhas:").color(pal.ink_muted).size(11.0));
+                    ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.grid_rows).range(1..=40));
+                });
+                ui.label(
+                    RichText::new("Sem linhas sobrepostas (ideal para laser)")
+                        .color(pal.state_ready)
+                        .size(10.5),
+                );
                 return;
             }
             ToolKind::Impact => {
-                ui.label(RichText::new("Ferramenta de Impacto:").color(GOLD_HOVER).strong().size(11.0));
-                ui.label(RichText::new("Raios:").color(INK_MUTED).size(11.0));
-                ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.impact_rays).range(4..=120));
-                ui.label(RichText::new("Miolo:").color(INK_MUTED).size(11.0));
-                ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.impact_inner_pct).range(10.0..=80.0).suffix("%"));
+                ui.label(
+                    RichText::new("Ferramenta de Impacto")
+                        .color(pal.gold_hover)
+                        .strong()
+                        .size(11.0),
+                );
+                v_divider(ui, &pal);
+                prop_input_scope(ui, &pal, |ui| {
+                    ui.label(RichText::new("Raios:").color(pal.ink_muted).size(11.0));
+                    ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.impact_rays).range(4..=120));
+                    ui.label(RichText::new("Miolo:").color(pal.ink_muted).size(11.0));
+                    ui.add(
+                        egui::DragValue::new(&mut ui_state.tool_cfg.impact_inner_pct)
+                            .range(10.0..=80.0)
+                            .suffix("%"),
+                    );
+                });
                 return;
             }
             ToolKind::Rect3Pt | ToolKind::Ellipse3Pt => {
                 ui.label(
                     RichText::new(if ui_state.active_tool == ToolKind::Rect3Pt {
-                        "Retângulo de 3 Pontos:"
+                        "Retângulo de 3 Pontos"
                     } else {
-                        "Elipse de 3 Pontos:"
+                        "Elipse de 3 Pontos"
                     })
-                    .color(GOLD_HOVER)
+                    .color(pal.gold_hover)
                     .strong()
                     .size(11.0),
                 );
+                v_divider(ui, &pal);
                 ui.label(
                     RichText::new("1º Clique/Arraste a linha base inclinada · 2º Clique define altura perpendicular")
-                        .color(STATE_PREVIEW)
+                        .color(pal.state_preview)
                         .size(11.0),
                 );
                 return;
             }
             ToolKind::Ellipse => {
-                ui.label(RichText::new("Elipse / Arco (F7):").color(GOLD_HOVER).strong().size(11.0));
+                ui.label(
+                    RichText::new("Elipse / Arco (F7)")
+                        .color(pal.gold_hover)
+                        .strong()
+                        .size(11.0),
+                );
+                v_divider(ui, &pal);
                 for (m, lbl) in [
                     (EllipseMode::Full, "Elipse"),
                     (EllipseMode::Pie, "Setor"),
@@ -1125,35 +1353,61 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                     }
                 }
                 if ui_state.tool_cfg.ellipse_mode != EllipseMode::Full {
-                    ui.separator();
-                    ui.label(RichText::new("De:").color(INK_MUTED).size(11.0));
-                    ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.ellipse_start_deg).suffix("°"));
-                    ui.label(RichText::new("Até:").color(INK_MUTED).size(11.0));
-                    ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.ellipse_end_deg).suffix("°"));
+                    v_divider(ui, &pal);
+                    prop_input_scope(ui, &pal, |ui| {
+                        ui.label(RichText::new("De:").color(pal.ink_muted).size(11.0));
+                        ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.ellipse_start_deg).suffix("°"));
+                        ui.label(RichText::new("Até:").color(pal.ink_muted).size(11.0));
+                        ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.ellipse_end_deg).suffix("°"));
+                    });
                 }
                 return;
             }
             ToolKind::Text => {
-                ui.label(RichText::new("Texto Vetorial (F8):").color(GOLD_HOVER).strong().size(11.0));
-                ui.add(egui::TextEdit::singleline(&mut ui_state.tool_cfg.text_value).desired_width(120.0));
-                egui::ComboBox::from_id_salt("sys_font_sel")
-                    .selected_text(&ui_state.tool_cfg.text_font)
-                    .width(135.0)
-                    .show_ui(ui, |ui| {
-                        for font in ui_state.system_fonts.iter().take(40) {
-                            ui.selectable_value(&mut ui_state.tool_cfg.text_font, font.clone(), font);
-                        }
-                    });
-                ui.add(
-                    egui::DragValue::new(&mut ui_state.tool_cfg.text_height_mm)
-                        .range(2.0..=300.0)
-                        .speed(0.5)
-                        .suffix(" mm"),
+                ui.label(
+                    RichText::new("Texto Vetorial (F8)")
+                        .color(pal.gold_hover)
+                        .strong()
+                        .size(11.0),
                 );
+                v_divider(ui, &pal);
+                prop_input_scope(ui, &pal, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ui_state.tool_cfg.text_value)
+                            .desired_width(120.0),
+                    );
+                    egui::ComboBox::from_id_salt("sys_font_sel")
+                        .selected_text(&ui_state.tool_cfg.text_font)
+                        .width(135.0)
+                        .height(22.0)
+                        .show_ui(ui, |ui| {
+                            for font in ui_state.system_fonts.iter().take(40) {
+                                ui.selectable_value(
+                                    &mut ui_state.tool_cfg.text_font,
+                                    font.clone(),
+                                    font,
+                                );
+                            }
+                        });
+                    ui.add(
+                        egui::DragValue::new(&mut ui_state.tool_cfg.text_height_mm)
+                            .range(2.0..=300.0)
+                            .speed(0.5)
+                            .suffix(" mm"),
+                    );
+                });
                 if ui
-                    .add(
-                        egui::Button::new(RichText::new("Inserir Texto").color(BG_OBSIDIAN).strong())
-                            .fill(GOLD_PRIMARY),
+                    .add_sized(
+                        Vec2::new(92.0, 22.0),
+                        egui::Button::new(
+                            RichText::new("Inserir Texto")
+                                .color(pal.gold_on_fill)
+                                .strong()
+                                .size(11.0),
+                        )
+                        .fill(pal.gold_primary)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(5.0),
                     )
                     .clicked()
                 {
@@ -1175,44 +1429,81 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                         ui_state.active_tool = ToolKind::Select;
                     }
                 }
-                ui.label(RichText::new("ou clique no canvas").color(INK_MUTED).size(10.5));
+                ui.label(RichText::new("ou clique no canvas").color(pal.ink_muted).size(10.5));
                 return;
             }
             ToolKind::SmartDim => {
                 let (hr, _) = ui.allocate_exact_size(Vec2::splat(13.0), egui::Sense::hover());
-                draw_bee_hex(ui.painter(), hr.center(), 4.5, STATE_PREVIEW, 1.3);
-                ui.label(RichText::new("Cota Inteligente (D)").color(STATE_PREVIEW).strong().size(11.0));
-                ui.label(RichText::new("Arraste dois pontos p/ criar cota · Duplo clique edita").color(INK_SECONDARY).size(10.5));
-                ui.separator();
-                if ui.small_button("Variáveis (fx)").clicked() {
+                draw_bee_hex(ui.painter(), hr.center(), 4.5, pal.state_preview, 1.3);
+                ui.label(
+                    RichText::new("Cota Inteligente (D)")
+                        .color(pal.state_preview)
+                        .strong()
+                        .size(11.0),
+                );
+                v_divider(ui, &pal);
+                ui.label(
+                    RichText::new("Arraste dois pontos p/ criar cota · Duplo clique edita")
+                        .color(pal.ink_secondary)
+                        .size(10.5),
+                );
+                v_divider(ui, &pal);
+                if prop_flat_btn(ui, &pal, "Variáveis (fx)", "Editar variáveis globais") {
                     open_sketch_modal(ui_state);
                 }
                 return;
             }
             ToolKind::Measure => {
-                ui.label(RichText::new("Medição / Trena (M):").color(STATE_READY).strong().size(11.0));
+                ui.label(
+                    RichText::new("Medição / Trena (M)")
+                        .color(pal.state_ready)
+                        .strong()
+                        .size(11.0),
+                );
+                v_divider(ui, &pal);
                 if let (Some(p1), Some(p2)) = (ui_state.measure.p1, ui_state.measure.p2) {
                     let dx = (p2.x - p1.x).abs() * factor;
                     let dy = (p2.y - p1.y).abs() * factor;
                     let dist = p1.distance_to(p2) * factor;
                     let ang = (p2.y - p1.y).atan2(p2.x - p1.x).to_degrees();
                     ui.label(
-                        RichText::new(format!("Dist: {dist:.2} {unit_lbl} · ΔX: {dx:.2} · ΔY: {dy:.2} · {ang:.1}°"))
-                            .monospace()
-                            .color(GOLD_HOVER)
-                            .size(11.0),
+                        RichText::new(format!(
+                            "Dist: {dist:.2} {unit_lbl} · ΔX: {dx:.2} · ΔY: {dy:.2} · {ang:.1}°"
+                        ))
+                        .monospace()
+                        .color(pal.gold_hover)
+                        .size(11.0),
                     );
-                    if ui.small_button("Limpar").clicked() {
+                    if prop_flat_btn(ui, &pal, "Limpar", "Limpar medição atual") {
                         ui_state.measure = Default::default();
                     }
                 } else {
-                    ui.label(RichText::new("Clique em 2 pontos na mesa para medir").color(INK_MUTED).size(10.5));
+                    ui.label(
+                        RichText::new("Clique em 2 pontos na mesa para medir")
+                            .color(pal.ink_muted)
+                            .size(10.5),
+                    );
                 }
                 return;
             }
             ToolKind::Simulate => {
-                ui.label(RichText::new("Simulador CAM (S):").color(GOLD_HOVER).strong().size(11.0));
-                if ui.small_button(if ui_state.sim_playing { "⏸ Pausar" } else { "▶ Reproduzir" }).clicked() {
+                ui.label(
+                    RichText::new("Simulador CAM (S)")
+                        .color(pal.gold_hover)
+                        .strong()
+                        .size(11.0),
+                );
+                v_divider(ui, &pal);
+                if prop_flat_btn(
+                    ui,
+                    &pal,
+                    if ui_state.sim_playing {
+                        "⏸ Pausar"
+                    } else {
+                        "▶ Reproduzir"
+                    },
+                    "Reproduzir ou pausar simulação",
+                ) {
                     if app.active_tab().cam_plan.is_none() {
                         run_cam_now(app, ui_state);
                     }
@@ -1226,116 +1517,181 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
             _ => {}
         }
 
-        // 3. No selection: Mesa & Precisão (matching Screenshot 2 & PropertyBar.tsx)
+        // 3. No selection: Mesa & Precisão (estilo Corel organizado + inputs uniformes Adwaita)
         if ui_state.selected_ids.is_empty() {
-            let (hr, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-            draw_bee_hex(ui.painter(), hr.center(), 5.0, GOLD_PRIMARY, 1.3);
-            ui.label(RichText::new("Mesa & Precisão").color(GOLD_PRIMARY).strong().size(11.5));
-            ui.separator();
-
-            ui.label(RichText::new("Área:").color(INK_MUTED).size(11.0));
+            mini_icon(ui, &pal, StdIcon::BedSize, pal.ink_secondary);
+            ui.label(RichText::new("Mesa:").color(pal.ink_secondary).strong().size(11.0));
             let enter_bed = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let rw = ui.add(
-                egui::TextEdit::singleline(&mut ui_state.bed_w_buf)
-                    .desired_width(52.0)
-                    .font(egui::FontId::monospace(11.0)),
-            );
-            ui.label(RichText::new(format!("{unit_lbl}  ×")).color(INK_MUTED).size(11.0));
-            let rh = ui.add(
-                egui::TextEdit::singleline(&mut ui_state.bed_h_buf)
-                    .desired_width(52.0)
-                    .font(egui::FontId::monospace(11.0)),
-            );
-            ui.label(RichText::new(unit_lbl).color(INK_MUTED).size(11.0));
-            if text_field_committed(enter_bed, &[&rw, &rh], &mut ui_state.prop_buf.dirty_bed) {
-                if let (Some(bw), Some(bh)) = (
-                    parse_numeric_expr_mm(&ui_state.bed_w_buf, factor),
-                    parse_numeric_expr_mm(&ui_state.bed_h_buf, factor),
-                ) {
-                    let _ = app.set_bed_size(SetBedSizeReq {
-                        width_mm: bw,
-                        height_mm: bh,
-                        name: None,
-                    });
-                    ui_state.camera.needs_initial_fit = true;
+            let mut rw_opt = None;
+            let mut rh_opt = None;
+            prop_input_scope(ui, &pal, |ui| {
+                let rw = ui.add_sized(
+                    Vec2::new(64.0, 22.0),
+                    egui::TextEdit::singleline(&mut ui_state.bed_w_buf)
+                        .font(egui::FontId::monospace(11.0))
+                        .align(egui::Align2::LEFT_CENTER),
+                );
+                ui.label(RichText::new("×").color(pal.ink_muted).size(11.0));
+                let rh = ui.add_sized(
+                    Vec2::new(64.0, 22.0),
+                    egui::TextEdit::singleline(&mut ui_state.bed_h_buf)
+                        .font(egui::FontId::monospace(11.0))
+                        .align(egui::Align2::LEFT_CENTER),
+                );
+                ui.label(RichText::new(unit_lbl).color(pal.ink_muted).size(11.0));
+                rw_opt = Some(rw);
+                rh_opt = Some(rh);
+            });
+            if let (Some(rw), Some(rh)) = (rw_opt, rh_opt) {
+                if text_field_committed(enter_bed, &[&rw, &rh], &mut ui_state.prop_buf.dirty_bed) {
+                    if let (Some(bw), Some(bh)) = (
+                        parse_numeric_expr_mm(&ui_state.bed_w_buf, factor),
+                        parse_numeric_expr_mm(&ui_state.bed_h_buf, factor),
+                    ) {
+                        let _ = app.set_bed_size(SetBedSizeReq {
+                            width_mm: bw,
+                            height_mm: bh,
+                            name: None,
+                        });
+                        ui_state.camera.needs_initial_fit = true;
+                    }
                 }
             }
 
-            ui.separator();
-            ui.label(RichText::new("Unidade:").color(INK_MUTED).size(11.0));
-            egui::ComboBox::from_id_salt("prop_unit_cb")
-                .selected_text(unit_lbl)
-                .width(42.0)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_value(&mut ui_state.unit_mode, UnitMode::Mm, "mm").clicked()
-                        || ui.selectable_value(&mut ui_state.unit_mode, UnitMode::Cm, "cm").clicked()
-                    {
-                        let d = &app.active_tab().doc;
-                        let nf = ui_state.unit_mode.factor();
-                        ui_state.bed_w_buf = format!("{:.1}", d.bed_width_mm * nf);
-                        ui_state.bed_h_buf = format!("{:.1}", d.bed_height_mm * nf);
-                    }
-                });
+            v_divider(ui, &pal);
+            ui.label(RichText::new("Unidade:").color(pal.ink_muted).size(11.0));
+            prop_input_scope(ui, &pal, |ui| {
+                egui::ComboBox::from_id_salt("prop_unit_cb")
+                    .selected_text(RichText::new(unit_lbl).size(11.0))
+                    .width(50.0)
+                    .height(22.0)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_value(&mut ui_state.unit_mode, UnitMode::Mm, "mm").clicked()
+                            || ui.selectable_value(&mut ui_state.unit_mode, UnitMode::Cm, "cm").clicked()
+                        {
+                            let d = &app.active_tab().doc;
+                            let nf = ui_state.unit_mode.factor();
+                            ui_state.bed_w_buf = format!("{:.1}", d.bed_width_mm * nf);
+                            ui_state.bed_h_buf = format!("{:.1}", d.bed_height_mm * nf);
+                        }
+                    });
+            });
 
-            ui.separator();
-            ui.label(RichText::new("Desloc. (Enter):").color(INK_MUTED).size(11.0));
+            v_divider(ui, &pal);
+            mini_icon(ui, &pal, StdIcon::NudgeArrows, pal.ink_secondary);
+            ui.label(RichText::new("Desloc.:").color(pal.ink_muted).size(11.0));
             let mut disp_nudge = ui_state.tool_cfg.nudge_mm * factor;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut disp_nudge)
-                        .range(0.05..=200.0)
-                        .speed(0.1)
-                        .suffix(format!(" {unit_lbl}")),
-                )
-                .changed()
-            {
-                ui_state.tool_cfg.nudge_mm = (disp_nudge / factor).max(0.05);
-            }
+            prop_input_scope(ui, &pal, |ui| {
+                if ui
+                    .add_sized(
+                        Vec2::new(66.0, 22.0),
+                        egui::DragValue::new(&mut disp_nudge)
+                            .range(0.05..=200.0)
+                            .speed(0.1)
+                            .suffix(format!(" {unit_lbl}")),
+                    )
+                    .changed()
+                {
+                    ui_state.tool_cfg.nudge_mm = (disp_nudge / factor).max(0.05);
+                }
+            });
 
-            ui.separator();
-            ui.label(RichText::new("Duplicar:").color(INK_MUTED).size(11.0));
+            v_divider(ui, &pal);
+            mini_icon(ui, &pal, StdIcon::Duplicate, pal.ink_secondary);
+            ui.label(RichText::new("Duplicar:").color(pal.ink_muted).size(11.0));
             let mut dx = ui_state.tool_cfg.dup_dx_mm * factor;
             let mut dy = ui_state.tool_cfg.dup_dy_mm * factor;
-            if ui.add(egui::DragValue::new(&mut dx).speed(0.5).suffix(" X")).changed() {
-                ui_state.tool_cfg.dup_dx_mm = dx / factor;
-            }
-            if ui.add(egui::DragValue::new(&mut dy).speed(0.5).suffix(" Y")).changed() {
-                ui_state.tool_cfg.dup_dy_mm = dy / factor;
-            }
+            prop_input_scope(ui, &pal, |ui| {
+                if ui
+                    .add_sized(
+                        Vec2::new(56.0, 22.0),
+                        egui::DragValue::new(&mut dx).speed(0.5).suffix(" X"),
+                    )
+                    .changed()
+                {
+                    ui_state.tool_cfg.dup_dx_mm = dx / factor;
+                }
+                if ui
+                    .add_sized(
+                        Vec2::new(56.0, 22.0),
+                        egui::DragValue::new(&mut dy).speed(0.5).suffix(" Y"),
+                    )
+                    .changed()
+                {
+                    ui_state.tool_cfg.dup_dy_mm = dy / factor;
+                }
+            });
 
-            ui.separator();
-            ui.label(RichText::new("Grade:").color(INK_MUTED).size(11.0));
-            ui.add(
-                egui::DragValue::new(&mut ui_state.camera.grid_step_mm)
-                    .range(5.0..=500.0)
-                    .speed(5.0)
-                    .suffix(" mm"),
-            );
+            v_divider(ui, &pal);
+            mini_icon(ui, &pal, StdIcon::GridToggle, pal.ink_secondary);
+            ui.label(RichText::new("Grade:").color(pal.ink_muted).size(11.0));
+            prop_input_scope(ui, &pal, |ui| {
+                ui.add_sized(
+                    Vec2::new(62.0, 22.0),
+                    egui::DragValue::new(&mut ui_state.camera.grid_step_mm)
+                        .range(5.0..=500.0)
+                        .speed(5.0)
+                        .suffix(" mm"),
+                );
+            });
 
-            ui.separator();
-            if ui.small_button("Variáveis (fx)").clicked() {
+            v_divider(ui, &pal);
+            if prop_flat_btn(ui, &pal, "Variáveis (fx)", "Abrir parâmetros e variáveis globais") {
                 open_sketch_modal(ui_state);
             }
             return;
         }
 
-        // 4. Active selection properties (Anchor9 + Bounds + Aspect + Rot/Mirror + Corners + Group/Boolean/Align/Constraints/Kerf/Construction/fx)
-        show_anchor9_widget(ui, &mut ui_state.anchor9);
+        // 4. Active selection properties (uniform height 22px + Corel dividers)
+        show_anchor9_widget(ui, &pal, &mut ui_state.anchor9);
 
         let enter_prop = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        ui.label(RichText::new("X").color(INK_MUTED).size(11.0));
-        let rx = ui.add(egui::TextEdit::singleline(&mut ui_state.prop_buf.x_str).desired_width(48.0).font(egui::FontId::monospace(11.0)));
-        ui.label(RichText::new("Y").color(INK_MUTED).size(11.0));
-        let ry = ui.add(egui::TextEdit::singleline(&mut ui_state.prop_buf.y_str).desired_width(48.0).font(egui::FontId::monospace(11.0)));
-        ui.label(RichText::new("L").color(INK_MUTED).size(11.0));
-        let rw = ui.add(
-            egui::TextEdit::singleline(&mut ui_state.prop_buf.w_str)
-                .id(egui::Id::unique("prop_bar_w"))
-                .desired_width(48.0)
-                .font(egui::FontId::monospace(11.0)),
+        let (mut rx_o, mut ry_o, mut rw_o, mut rh_o) = (None, None, None, None);
+        prop_input_scope(ui, &pal, |ui| {
+            ui.label(RichText::new("X").color(pal.ink_muted).size(11.0));
+            rx_o = Some(
+                ui.add_sized(
+                    Vec2::new(54.0, 22.0),
+                    egui::TextEdit::singleline(&mut ui_state.prop_buf.x_str)
+                        .font(egui::FontId::monospace(11.0))
+                        .align(egui::Align2::LEFT_CENTER),
+                ),
+            );
+            ui.label(RichText::new("Y").color(pal.ink_muted).size(11.0));
+            ry_o = Some(
+                ui.add_sized(
+                    Vec2::new(54.0, 22.0),
+                    egui::TextEdit::singleline(&mut ui_state.prop_buf.y_str)
+                        .font(egui::FontId::monospace(11.0))
+                        .align(egui::Align2::LEFT_CENTER),
+                ),
+            );
+            ui.label(RichText::new("L").color(pal.ink_muted).size(11.0));
+            rw_o = Some(
+                ui.add_sized(
+                    Vec2::new(54.0, 22.0),
+                    egui::TextEdit::singleline(&mut ui_state.prop_buf.w_str)
+                        .id(egui::Id::unique("prop_bar_w"))
+                        .font(egui::FontId::monospace(11.0))
+                        .align(egui::Align2::LEFT_CENTER),
+                ),
+            );
+            ui.label(RichText::new("A").color(pal.ink_muted).size(11.0));
+            rh_o = Some(
+                ui.add_sized(
+                    Vec2::new(54.0, 22.0),
+                    egui::TextEdit::singleline(&mut ui_state.prop_buf.h_str)
+                        .font(egui::FontId::monospace(11.0))
+                        .align(egui::Align2::LEFT_CENTER),
+                ),
+            );
+        });
+        let (rx, ry, rw, rh) = (
+            rx_o.expect("rx"),
+            ry_o.expect("ry"),
+            rw_o.expect("rw"),
+            rh_o.expect("rh"),
         );
-        ui.label(RichText::new("A").color(INK_MUTED).size(11.0));
-        let rh = ui.add(egui::TextEdit::singleline(&mut ui_state.prop_buf.h_str).desired_width(48.0).font(egui::FontId::monospace(11.0)));
 
         if rx.changed() {
             ui_state.prop_buf.dirty_bounds_mask |= 1;
@@ -1380,14 +1736,31 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
             });
             ui_state.prop_buf.synced_hash = u64::MAX;
         }
-        if ui.selectable_label(ui_state.prop_buf.lock_aspect, "🔒").on_hover_text("Travar Proporção L×A").clicked() {
+        if ui
+            .selectable_label(ui_state.prop_buf.lock_aspect, "🔒")
+            .on_hover_text("Travar Proporção L×A")
+            .clicked()
+        {
             ui_state.prop_buf.lock_aspect = !ui_state.prop_buf.lock_aspect;
         }
 
-        ui.separator();
-        ui.label(RichText::new("Âng").color(INK_MUTED).size(11.0));
-        let ra = ui.add(egui::TextEdit::singleline(&mut ui_state.prop_buf.angle_str).desired_width(36.0).font(egui::FontId::monospace(11.0)));
-        if text_field_committed(enter_prop, &[&ra], &mut ui_state.prop_buf.dirty_angle) || ui.small_button("°").on_hover_text("Girar").clicked() {
+        v_divider(ui, &pal);
+        ui.label(RichText::new("Âng").color(pal.ink_muted).size(11.0));
+        let mut ra_o = None;
+        prop_input_scope(ui, &pal, |ui| {
+            ra_o = Some(
+                ui.add_sized(
+                    Vec2::new(40.0, 22.0),
+                    egui::TextEdit::singleline(&mut ui_state.prop_buf.angle_str)
+                        .font(egui::FontId::monospace(11.0))
+                        .align(egui::Align2::LEFT_CENTER),
+                ),
+            );
+        });
+        let ra = ra_o.expect("ra");
+        if text_field_committed(enter_prop, &[&ra], &mut ui_state.prop_buf.dirty_angle)
+            || ui.small_button("°").on_hover_text("Girar").clicked()
+        {
             if let Ok(deg) = ui_state.prop_buf.angle_str.replace(',', ".").parse::<f64>() {
                 if deg.abs() > 1e-4 {
                     let _ = app.transform_selection(bw_app::TransformReq {
@@ -1408,83 +1781,140 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
             }
         }
         if ui.small_button("↔").on_hover_text("Espelhar Horizontal").clicked() {
-            let _ = app.mirror_selection(bw_app::MirrorReq { ids: ui_state.selected_ids.clone(), horizontal: true });
+            let _ = app.mirror_selection(bw_app::MirrorReq {
+                ids: ui_state.selected_ids.clone(),
+                horizontal: true,
+            });
         }
         if ui.small_button("↕").on_hover_text("Espelhar Vertical").clicked() {
-            let _ = app.mirror_selection(bw_app::MirrorReq { ids: ui_state.selected_ids.clone(), horizontal: false });
+            let _ = app.mirror_selection(bw_app::MirrorReq {
+                ids: ui_state.selected_ids.clone(),
+                horizontal: false,
+            });
         }
 
         // Corners (synchronized or 4 independent; displays "—" for mixed multi-selection)
-        ui.separator();
-        ui.label(RichText::new("Cantos").color(INK_MUTED).size(11.0));
+        v_divider(ui, &pal);
+        ui.label(RichText::new("Cantos").color(pal.ink_muted).size(11.0));
         if ui_state.prop_buf.corners_ambiguous {
             ui.label(
                 RichText::new("—")
                     .monospace()
                     .strong()
-                    .color(GOLD_HOVER)
+                    .color(pal.gold_hover)
                     .size(11.5),
             )
             .on_hover_text("Valores de canto divergentes na seleção");
         }
         let single_has_cr = ui_state.selected_ids.len() == 1
-            && app.active_tab().doc.entities.iter().any(|e| e.id == ui_state.selected_ids[0] && e.corner_radii.is_some());
-        if single_has_cr && ui.small_button(if ui_state.prop_buf.lock_corners { "≡" } else { "4" }).clicked() {
+            && app
+                .active_tab()
+                .doc
+                .entities
+                .iter()
+                .any(|e| e.id == ui_state.selected_ids[0] && e.corner_radii.is_some());
+        if single_has_cr
+            && ui
+                .small_button(if ui_state.prop_buf.lock_corners { "≡" } else { "4" })
+                .clicked()
+        {
             ui_state.prop_buf.lock_corners = !ui_state.prop_buf.lock_corners;
         }
-        if ui_state.prop_buf.lock_corners || !single_has_cr {
-            let mut r0 = ui_state.prop_buf.radii4[0];
-            if ui.add(egui::DragValue::new(&mut r0).range(0.0..=500.0).speed(0.5).suffix(" mm")).changed() {
-                ui_state.prop_buf.radii4 = [r0; 4];
-                if single_has_cr {
-                    let _ = app.apply_corner_radii_4(bw_app::CornerRadii4Req {
-                        ids: ui_state.selected_ids.clone(),
-                        radii: [r0; 4],
-                    });
-                } else {
-                    for &ent_id in &ui_state.selected_ids {
-                        let _ = app.fillet_entity_corners(FilletCornersReq {
-                            entity_id: ent_id,
-                            radius_mm: r0,
-                            nodes: None,
+        prop_input_scope(ui, &pal, |ui| {
+            if ui_state.prop_buf.lock_corners || !single_has_cr {
+                let mut r0 = ui_state.prop_buf.radii4[0];
+                if ui
+                    .add_sized(
+                        Vec2::new(56.0, 22.0),
+                        egui::DragValue::new(&mut r0)
+                            .range(0.0..=500.0)
+                            .speed(0.5)
+                            .suffix(" mm"),
+                    )
+                    .changed()
+                {
+                    ui_state.prop_buf.radii4 = [r0; 4];
+                    if single_has_cr {
+                        let _ = app.apply_corner_radii_4(bw_app::CornerRadii4Req {
+                            ids: ui_state.selected_ids.clone(),
+                            radii: [r0; 4],
+                        });
+                    } else {
+                        for &ent_id in &ui_state.selected_ids {
+                            let _ = app.fillet_entity_corners(FilletCornersReq {
+                                entity_id: ent_id,
+                                radius_mm: r0,
+                                nodes: None,
+                            });
+                        }
+                    }
+                }
+            } else {
+                for idx in 0..4 {
+                    if ui
+                        .add_sized(
+                            Vec2::new(40.0, 22.0),
+                            egui::DragValue::new(&mut ui_state.prop_buf.radii4[idx])
+                                .range(0.0..=500.0)
+                                .speed(0.5),
+                        )
+                        .changed()
+                    {
+                        let _ = app.apply_corner_radii_4(bw_app::CornerRadii4Req {
+                            ids: ui_state.selected_ids.clone(),
+                            radii: ui_state.prop_buf.radii4,
                         });
                     }
                 }
             }
-        } else {
-            for idx in 0..4 {
-                if ui.add(egui::DragValue::new(&mut ui_state.prop_buf.radii4[idx]).range(0.0..=500.0).speed(0.5)).changed() {
-                    let _ = app.apply_corner_radii_4(bw_app::CornerRadii4Req {
-                        ids: ui_state.selected_ids.clone(),
-                        radii: ui_state.prop_buf.radii4,
-                    });
-                }
-            }
-        }
+        });
 
         // Group / Ungroup / Combine / Break / ToCurves
-        ui.separator();
+        v_divider(ui, &pal);
         let n_sel = ui_state.selected_ids.len();
-        if ui.add_enabled(n_sel >= 2, egui::Button::new("Grp").small()).on_hover_text("Agrupar (Ctrl+G)").clicked() {
+        if ui
+            .add_enabled(n_sel >= 2, egui::Button::new("Grp").small())
+            .on_hover_text("Agrupar (Ctrl+G)")
+            .clicked()
+        {
             let _ = app.group_selection(&ui_state.selected_ids);
         }
         if ui.small_button("Desg").on_hover_text("Desagrupar (Ctrl+U)").clicked() {
             app.ungroup_selection(&ui_state.selected_ids);
         }
-        if ui.add_enabled(n_sel >= 2, egui::Button::new("Comb").small()).on_hover_text("Combinar Curvas (Ctrl+L)").clicked() {
+        if ui
+            .add_enabled(n_sel >= 2, egui::Button::new("Comb").small())
+            .on_hover_text("Combinar Curvas (Ctrl+L)")
+            .clicked()
+        {
             let _ = app.combine_selection(&ui_state.selected_ids);
         }
-        if ui.add_enabled(n_sel == 1, egui::Button::new("Sep").small()).on_hover_text("Separar Curva (Ctrl+K)").clicked() {
+        if ui
+            .add_enabled(n_sel == 1, egui::Button::new("Sep").small())
+            .on_hover_text("Separar Curva (Ctrl+K)")
+            .clicked()
+        {
             let _ = app.break_apart_selection(ui_state.selected_ids[0]);
         }
-        if ui.small_button("Curv").on_hover_text("Converter em Curvas (Ctrl+Q)").clicked() {
+        if ui
+            .small_button("Curv")
+            .on_hover_text("Converter em Curvas (Ctrl+Q)")
+            .clicked()
+        {
             app.convert_to_curves(&ui_state.selected_ids);
         }
 
         // Quick align + Constraints + Construction + fx
-        ui.separator();
-        if ui.small_button("P").on_hover_text("Centralizar na Mesa (P)").clicked() {
-            let _ = app.align_selection(AlignReq { ids: ui_state.selected_ids.clone(), op: AlignOpDto::CenterOnBed });
+        v_divider(ui, &pal);
+        if ui
+            .small_button("P")
+            .on_hover_text("Centralizar na Mesa (P)")
+            .clicked()
+        {
+            let _ = app.align_selection(AlignReq {
+                ids: ui_state.selected_ids.clone(),
+                op: AlignOpDto::CenterOnBed,
+            });
         }
         if n_sel >= 2 {
             ui.menu_button("◎ Restrições", |ui| {
@@ -1513,10 +1943,16 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
             }
         }
         if ui.small_button("+K").on_hover_text("Expandir Kerf").clicked() {
-            let _ = app.offset_selection(OffsetReq { ids: ui_state.selected_ids.clone(), delta_mm: ui_state.tool_cfg.kerf_offset_mm });
+            let _ = app.offset_selection(OffsetReq {
+                ids: ui_state.selected_ids.clone(),
+                delta_mm: ui_state.tool_cfg.kerf_offset_mm,
+            });
         }
         if ui.small_button("-K").on_hover_text("Contrair Kerf").clicked() {
-            let _ = app.offset_selection(OffsetReq { ids: ui_state.selected_ids.clone(), delta_mm: -ui_state.tool_cfg.kerf_offset_mm });
+            let _ = app.offset_selection(OffsetReq {
+                ids: ui_state.selected_ids.clone(),
+                delta_mm: -ui_state.tool_cfg.kerf_offset_mm,
+            });
         }
         let (constr_active, constr_lbl) = match ui_state.prop_buf.construction_state {
             crate::ui_state::PropValue::Uniform(true) => (true, "Constr (X)"),
@@ -1540,27 +1976,32 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
         ui.label(
             RichText::new(format!("Cam: {layer_badge}"))
                 .monospace()
-                .color(INK_MUTED)
+                .color(pal.ink_muted)
                 .size(10.5),
         )
         .on_hover_text("Camada da seleção atual ('—' indica seleção mista)");
-        if ui.small_button("fx").on_hover_text("Variáveis Globais (fx)").clicked() {
+        if prop_flat_btn(ui, &pal, "fx", "Variáveis Globais (fx)") {
             open_sketch_modal(ui_state);
         }
     });
 }
 
-fn show_node_edit_props(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
+fn show_node_edit_props(
+    ui: &mut egui::Ui,
+    pal: &BeePalette,
+    app: &mut AppState,
+    ui_state: &mut UiState,
+) {
     let (hr, _) = ui.allocate_exact_size(Vec2::splat(13.0), egui::Sense::hover());
-    draw_bee_hex(ui.painter(), hr.center(), 4.5, GOLD_PRIMARY, 1.3);
-    ui.label(RichText::new("Nós (F10)").color(GOLD_PRIMARY).strong().size(11.0));
-    ui.separator();
+    draw_bee_hex(ui.painter(), hr.center(), 4.5, pal.gold_primary, 1.3);
+    ui.label(RichText::new("Nós (F10)").color(pal.gold_hover).strong().size(11.0));
+    v_divider(ui, pal);
 
     let node_sel = ui_state.selected_node;
     let seg_sel = ui_state.selected_seg.or(node_sel);
     let has_ent = !ui_state.selected_ids.is_empty();
 
-    ui.label(RichText::new("Tipo:").color(INK_MUTED).size(10.5));
+    ui.label(RichText::new("Tipo:").color(pal.ink_muted).size(10.5));
     for (nt, lbl) in [
         (bw_cad::NodeType::Cusp, "Cúspide"),
         (bw_cad::NodeType::Smooth, "Suave"),
@@ -1580,8 +2021,8 @@ fn show_node_edit_props(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut Ui
         }
     }
 
-    ui.separator();
-    ui.label(RichText::new("Segmento:").color(INK_MUTED).size(10.5));
+    v_divider(ui, pal);
+    ui.label(RichText::new("Segmento:").color(pal.ink_muted).size(10.5));
     if ui.add_enabled(seg_sel.is_some(), egui::Button::new("Linha").small()).clicked() {
         if let Some((entity_id, subpath_idx, seg_idx)) = seg_sel {
             let _ = app.commit_node_edit(CommitNodeEditReq {
@@ -1620,8 +2061,8 @@ fn show_node_edit_props(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut Ui
         }
     }
 
-    ui.separator();
-    ui.label(RichText::new("Contorno:").color(INK_MUTED).size(10.5));
+    v_divider(ui, pal);
+    ui.label(RichText::new("Contorno:").color(pal.ink_muted).size(10.5));
     if ui.add_enabled(has_ent, egui::Button::new("Fechar").small()).clicked() {
         let ent_id = node_sel.map(|n| n.0).unwrap_or(ui_state.selected_ids[0]);
         let _ = app.node_topology_op(NodeTopologyReq {
@@ -1650,7 +2091,13 @@ fn show_node_edit_props(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut Ui
             op: NodeTopologyOp::Reverse,
         });
     }
-    if ui.add_enabled(node_sel.is_some(), egui::Button::new(RichText::new("★ Início").color(GOLD_HOVER)).small()).clicked() {
+    if ui
+        .add_enabled(
+            node_sel.is_some(),
+            egui::Button::new(RichText::new("★ Início").color(pal.gold_hover)).small(),
+        )
+        .clicked()
+    {
         if let Some((entity_id, subpath_idx, node_idx)) = node_sel {
             let _ = app.node_topology_op(NodeTopologyReq {
                 entity_id,
@@ -1662,7 +2109,7 @@ fn show_node_edit_props(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut Ui
     }
 }
 
-fn show_anchor9_widget(ui: &mut egui::Ui, anchor9: &mut Anchor9Dto) {
+fn show_anchor9_widget(ui: &mut egui::Ui, pal: &BeePalette, anchor9: &mut Anchor9Dto) {
     let order = [
         Anchor9Dto::TopLeft,
         Anchor9Dto::TopCenter,
@@ -1674,15 +2121,24 @@ fn show_anchor9_widget(ui: &mut egui::Ui, anchor9: &mut Anchor9Dto) {
         Anchor9Dto::BottomCenter,
         Anchor9Dto::BottomRight,
     ];
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
-    ui.painter()
-        .rect(rect, 2.0, BG_OBSIDIAN, Stroke::new(1.0, BORDER_HAIR), egui::StrokeKind::Inside);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
+    ui.painter().rect(
+        rect,
+        4.0,
+        pal.bg_input,
+        Stroke::new(1.0, pal.border_hair),
+        egui::StrokeKind::Inside,
+    );
     for (idx, &a) in order.iter().enumerate() {
         let col = (idx % 3) as f32;
         let row = (idx / 3) as f32;
-        let dot_pos = egui::Pos2::new(rect.min.x + 4.5 + col * 5.5, rect.min.y + 4.5 + row * 5.5);
-        let dot_r = egui::Rect::from_center_size(dot_pos, Vec2::splat(3.5));
-        let c = if *anchor9 == a { GOLD_PRIMARY } else { INK_MUTED };
+        let dot_pos = egui::Pos2::new(rect.min.x + 5.0 + col * 6.0, rect.min.y + 5.0 + row * 6.0);
+        let dot_r = egui::Rect::from_center_size(dot_pos, Vec2::splat(3.6));
+        let c = if *anchor9 == a {
+            pal.gold_primary
+        } else {
+            pal.ink_muted
+        };
         ui.painter().rect_filled(dot_r, 0.5, c);
     }
     if resp.clicked() {
@@ -1707,6 +2163,7 @@ fn common_shape_label(k: bw_cad::CommonShapeKind) -> &'static str {
 }
 
 pub fn show_status_bar(ui: &mut egui::Ui, app: &AppState, ui_state: &mut UiState) {
+    let pal = theme::from_ui(ui);
     let f = ui_state.unit_mode.factor();
     let u = ui_state.unit_mode.label();
     ui.horizontal(|ui| {
@@ -1730,31 +2187,31 @@ pub fn show_status_bar(ui: &mut egui::Ui, app: &AppState, ui_state: &mut UiState
         } else {
             format!("{} objeto(s)", ui_state.selected_ids.len())
         };
-        ui.label(RichText::new(sel_txt).color(INK_SECONDARY).size(11.0));
+        ui.label(RichText::new(sel_txt).color(pal.ink_secondary).size(11.0));
 
         let ptr_txt = match ui_state.pointer_world_mm {
             Some(p) => format!("X: {:.2} · Y: {:.2} {u}", p.x * f, p.y * f),
             None => format!("X: 0.00 · Y: 0.00 {u}"),
         };
-        ui.label(RichText::new(ptr_txt).monospace().color(INK_PRIMARY).size(11.0));
+        ui.label(RichText::new(ptr_txt).monospace().color(pal.ink_primary).size(11.0));
 
         if let Some(toast) = ui_state.active_toast() {
-            ui.separator();
+            v_divider(ui, &pal);
             let c = match toast.level {
-                ToastLevel::Info => STATE_PREVIEW,
-                ToastLevel::Success => STATE_READY,
-                ToastLevel::Warn => STATE_ALERT,
+                ToastLevel::Info => pal.state_preview,
+                ToastLevel::Success => pal.state_ready,
+                ToastLevel::Warn => pal.state_alert,
             };
             ui.label(RichText::new(&toast.message).color(c).size(11.0));
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let status_color = match app.machine_status.state {
-                bw_app::MachineLifecycleState::Disconnected => GOLD_PRIMARY,
-                bw_app::MachineLifecycleState::ConnectedReadOnly => STATE_READY,
+                bw_app::MachineLifecycleState::Disconnected => pal.gold_hover,
+                bw_app::MachineLifecycleState::ConnectedReadOnly => pal.state_ready,
                 bw_app::MachineLifecycleState::ArmedConfirmed
-                | bw_app::MachineLifecycleState::Executing => STATE_PREVIEW,
-                bw_app::MachineLifecycleState::Error => STATE_ALERT,
+                | bw_app::MachineLifecycleState::Executing => pal.state_preview,
+                bw_app::MachineLifecycleState::Error => pal.state_alert,
             };
             let ep = app
                 .machine_status
@@ -1766,7 +2223,7 @@ pub fn show_status_bar(ui: &mut egui::Ui, app: &AppState, ui_state: &mut UiState
             ui.label(
                 RichText::new(format!("Zoom: {:.0}%", ui_state.camera.px_per_mm * 100.0))
                     .monospace()
-                    .color(INK_SECONDARY)
+                    .color(pal.ink_secondary)
                     .size(11.0),
             );
             ui.label(
@@ -1775,22 +2232,36 @@ pub fn show_status_bar(ui: &mut egui::Ui, app: &AppState, ui_state: &mut UiState
                 } else {
                     "Snap: Desligado"
                 })
-                .color(if ui_state.snap.enabled { STATE_READY } else { INK_MUTED })
+                .color(if ui_state.snap.enabled {
+                    pal.state_ready
+                } else {
+                    pal.ink_muted
+                })
                 .size(11.0),
             );
             if ui
                 .add(
                     egui::Button::new(
-                        RichText::new(format!("Desloc.: {:.2} {u} (Enter)", ui_state.tool_cfg.nudge_mm * f))
-                            .monospace()
-                            .color(INK_SECONDARY)
-                            .size(10.5),
+                        RichText::new(format!(
+                            "Desloc.: {:.2} {u} (Enter)",
+                            ui_state.tool_cfg.nudge_mm * f
+                        ))
+                        .monospace()
+                        .color(pal.ink_secondary)
+                        .size(10.5),
                     )
-                    .fill(BG_ELEVATED)
-                    .corner_radius(6.0)
+                    .fill(pal.bg_elevated)
+                    .stroke(if pal.dark {
+                        Stroke::NONE
+                    } else {
+                        Stroke::new(0.8, pal.border_hair)
+                    })
+                    .corner_radius(5.0)
                     .small(),
                 )
-                .on_hover_text("Clique ou pressione Enter no canvas para editar o deslocamento pelas setas")
+                .on_hover_text(
+                    "Clique ou pressione Enter no canvas para editar o deslocamento pelas setas",
+                )
                 .clicked()
             {
                 open_quick_nudge_modal(ui_state);
@@ -1799,64 +2270,133 @@ pub fn show_status_bar(ui: &mut egui::Ui, app: &AppState, ui_state: &mut UiState
     });
 }
 
-fn capsule(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(crate::theme::BG_SURFACE)
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::symmetric(5, 2))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                add_contents(ui);
-            });
-        });
+fn v_divider(ui: &mut egui::Ui, pal: &BeePalette) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(7.0, 18.0), egui::Sense::hover());
+    ui.painter().line_segment(
+        [
+            egui::Pos2::new(r.center().x, r.min.y + 2.0),
+            egui::Pos2::new(r.center().x, r.max.y - 2.0),
+        ],
+        Stroke::new(1.0, pal.border_hair),
+    );
 }
 
-fn icon_btn(ui: &mut egui::Ui, icon: StdIcon, enabled: bool, tip: &str) -> bool {
+fn mini_icon(ui: &mut egui::Ui, pal: &BeePalette, icon: StdIcon, col: Color32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+    draw_std_icon(ui.painter(), r, icon, col, pal);
+}
+
+fn prop_input_scope(
+    ui: &mut egui::Ui,
+    pal: &BeePalette,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    ui.scope(|ui| {
+        let s = ui.style_mut();
+        s.spacing.interact_size.y = 22.0;
+        s.visuals.extreme_bg_color = pal.bg_input;
+        s.visuals.widgets.inactive.bg_fill = pal.bg_input;
+        s.visuals.widgets.inactive.weak_bg_fill = pal.bg_input;
+        s.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.border_hair);
+        s.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(5);
+        s.visuals.widgets.hovered.bg_fill = pal.bg_input;
+        s.visuals.widgets.hovered.weak_bg_fill = pal.bg_input;
+        s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.gold_primary);
+        s.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(5);
+        s.visuals.widgets.active.bg_fill = pal.bg_input;
+        s.visuals.widgets.active.bg_stroke = Stroke::new(1.0, pal.gold_primary);
+        s.visuals.widgets.active.corner_radius = egui::CornerRadius::same(5);
+        add_contents(ui);
+    });
+}
+
+fn prop_flat_btn(ui: &mut egui::Ui, pal: &BeePalette, label: &str, tip: &str) -> bool {
+    let stroke = if pal.dark {
+        Stroke::NONE
+    } else {
+        Stroke::new(0.8, pal.border_hair)
+    };
+    ui.add(
+        egui::Button::new(RichText::new(label).color(pal.ink_primary).size(11.0))
+            .fill(pal.bg_elevated)
+            .stroke(stroke)
+            .corner_radius(5.0)
+            .min_size(Vec2::new(24.0, 22.0)),
+    )
+    .on_hover_text(tip)
+    .clicked()
+}
+
+fn icon_btn(
+    ui: &mut egui::Ui,
+    pal: &BeePalette,
+    icon: StdIcon,
+    enabled: bool,
+    tip: &str,
+) -> bool {
     ui.add_enabled_ui(enabled, |ui| {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
-        let bg = if resp.hovered() && enabled {
-            BG_ELEVATED
-        } else {
-            Color32::TRANSPARENT
-        };
-        if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, 5.0, bg);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::click());
+        if resp.hovered() && enabled {
+            ui.painter().rect_filled(rect, 5.0, pal.bg_elevated);
         }
         let col = if !enabled {
-            INK_MUTED.gamma_multiply(0.45)
+            pal.ink_muted.gamma_multiply(0.45)
         } else if resp.hovered() {
-            GOLD_PRIMARY
+            pal.gold_hover
         } else {
-            INK_PRIMARY
+            pal.ink_primary
         };
-        draw_std_icon(ui.painter(), rect, icon, col);
+        draw_std_icon(ui.painter(), rect, icon, col, pal);
         resp.on_hover_text(tip).clicked()
     })
     .inner
 }
 
-fn dot_chip(ui: &mut egui::Ui, label: &str, value: &mut bool, dot_col: Color32) {
-    let txt_col = if *value { INK_PRIMARY } else { INK_MUTED };
-    let fill = if *value { BG_ELEVATED } else { BG_GRAPHITE };
-    let stroke = if *value {
-        Stroke::new(1.0, BORDER_HAIR)
+fn bar_toggle_chip(
+    ui: &mut egui::Ui,
+    pal: &BeePalette,
+    icon: StdIcon,
+    label: &str,
+    value: &mut bool,
+    tip: &str,
+) {
+    let on = *value;
+    let fill = if on {
+        pal.bg_elevated
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if on && !pal.dark {
+        Stroke::new(0.8, pal.border_hair)
     } else {
         Stroke::NONE
     };
-    let resp = ui.add(
-        egui::Button::new(
-            egui::widget_text::WidgetText::from(
-                RichText::new(format!("● {label}"))
-                    .color(if *value { dot_col } else { txt_col })
-                    .size(11.0),
-            ),
-        )
-        .fill(fill)
-        .stroke(stroke)
-        .small(),
+    let txt_col = if on { pal.ink_primary } else { pal.ink_muted };
+    let icon_col = if on { pal.state_ready } else { pal.ink_muted };
+    let w = (24.0 + label.chars().count() as f32 * 6.4).ceil();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), egui::Sense::click());
+    if fill != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, 5.0, fill);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 5.0, pal.bg_hover);
+    }
+    if stroke != Stroke::NONE {
+        ui.painter()
+            .rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
+    }
+    let icon_r = egui::Rect::from_min_size(
+        egui::Pos2::new(rect.min.x + 4.0, rect.min.y + 3.0),
+        Vec2::splat(16.0),
     );
-    if resp.clicked() {
+    draw_std_icon(ui.painter(), icon_r, icon, icon_col, pal);
+    ui.painter().text(
+        egui::Pos2::new(rect.min.x + 22.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(11.0),
+        txt_col,
+    );
+    if resp.on_hover_text(tip).clicked() {
         *value = !*value;
     }
 }

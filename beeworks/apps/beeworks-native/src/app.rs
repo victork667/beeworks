@@ -1,8 +1,5 @@
 use crate::machine_worker::MachineWorkerHandle;
-use crate::theme::{
-    apply_beeworks_theme, BG_ELEVATED, BG_GRAPHITE, BG_OBSIDIAN, BG_SURFACE, GOLD_PRIMARY,
-    INK_SECONDARY,
-};
+use crate::theme::{self, apply_beeworks_theme};
 use crate::ui::{bars, canvas, modals, palette, right_dock, toolbar, welcome};
 use crate::ui_state::{
     ActiveModal, CanvasInteraction, SelectionTransformMode, ToastLevel, ToolKind, ToolReturnTrigger,
@@ -507,16 +504,18 @@ fn detect_selection_group_shortcut(i: &mut egui::InputState) -> Option<(usize, b
 impl eframe::App for BeeWorksNativeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if !self.theme_applied {
-            apply_beeworks_theme(&ctx);
+        if !self.theme_applied || ctx.global_style().visuals.dark_mode != self.ui_state.dark_theme
+        {
+            apply_beeworks_theme(&ctx, self.ui_state.dark_theme);
             self.theme_applied = true;
         }
+        let pal = theme::palette(self.ui_state.dark_theme);
 
         self.drain_worker_events();
         self.handle_shortcuts(&ctx);
 
         let bar_frame = egui::Frame::new()
-            .fill(BG_GRAPHITE)
+            .fill(pal.bg_graphite)
             .inner_margin(egui::Margin::symmetric(10, 4));
 
         egui::Panel::top("menu_bar")
@@ -527,8 +526,12 @@ impl eframe::App for BeeWorksNativeApp {
             });
 
         egui::Panel::top("standard_bar")
-            .frame(bar_frame)
-            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.bg_graphite)
+                    .inner_margin(egui::Margin::symmetric(10, 3)),
+            )
+            .show_separator_line(!pal.dark)
             .show(ui, |ui| {
                 bars::show_standard_bar(ui, &mut self.app, &mut self.ui_state);
             });
@@ -536,7 +539,7 @@ impl eframe::App for BeeWorksNativeApp {
         egui::Panel::top("property_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(BG_SURFACE)
+                    .fill(pal.bg_surface)
                     .inner_margin(egui::Margin::symmetric(10, 4)),
             )
             .show(ui, |ui| {
@@ -546,7 +549,7 @@ impl eframe::App for BeeWorksNativeApp {
         egui::Panel::bottom("status_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(BG_GRAPHITE)
+                    .fill(pal.bg_graphite)
                     .inner_margin(egui::Margin::symmetric(10, 4)),
             )
             .show(ui, |ui| {
@@ -558,7 +561,7 @@ impl eframe::App for BeeWorksNativeApp {
             .exact_size(42.0)
             .frame(
                 egui::Frame::new()
-                    .fill(BG_GRAPHITE)
+                    .fill(pal.bg_graphite)
                     .inner_margin(egui::Margin::symmetric(5, 8)),
             )
             .show(ui, |ui| {
@@ -569,7 +572,7 @@ impl eframe::App for BeeWorksNativeApp {
             .exact_size(26.0)
             .frame(
                 egui::Frame::new()
-                    .fill(BG_GRAPHITE)
+                    .fill(pal.bg_graphite)
                     .inner_margin(egui::Margin::symmetric(4, 5)),
             )
             .show_separator_line(false)
@@ -582,17 +585,19 @@ impl eframe::App for BeeWorksNativeApp {
                 .exact_size(28.0)
                 .frame(
                     egui::Frame::new()
-                        .fill(BG_GRAPHITE)
+                        .fill(pal.bg_graphite)
                         .inner_margin(egui::Margin::symmetric(3, 8)),
                 )
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         if ui
                             .add(
-                                egui::Button::new(RichText::new("◀").color(GOLD_PRIMARY).size(12.0))
-                                    .fill(BG_ELEVATED)
-                                    .corner_radius(6.0)
-                                    .small(),
+                                egui::Button::new(
+                                    RichText::new("◀").color(pal.gold_primary).size(12.0),
+                                )
+                                .fill(pal.bg_elevated)
+                                .corner_radius(6.0)
+                                .small(),
                             )
                             .on_hover_text("Expandir painel Laser & Camadas (F9)")
                             .clicked()
@@ -603,7 +608,7 @@ impl eframe::App for BeeWorksNativeApp {
                         for ch in "LASER".chars() {
                             ui.label(
                                 RichText::new(ch.to_string())
-                                    .color(INK_SECONDARY)
+                                    .color(pal.ink_secondary)
                                     .size(9.5),
                             );
                         }
@@ -617,7 +622,7 @@ impl eframe::App for BeeWorksNativeApp {
                 .resizable(true)
                 .frame(
                     egui::Frame::new()
-                        .fill(BG_GRAPHITE)
+                        .fill(pal.bg_graphite)
                         .inner_margin(egui::Margin::symmetric(7, 6)),
                 )
                 .show(ui, |ui| {
@@ -631,12 +636,12 @@ impl eframe::App for BeeWorksNativeApp {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG_OBSIDIAN).inner_margin(0))
+            .frame(egui::Frame::new().fill(pal.bg_obsidian).inner_margin(0))
             .show(ui, |ui| {
                 egui::Panel::top("doc_tabs")
                     .frame(
                         egui::Frame::new()
-                            .fill(BG_GRAPHITE)
+                            .fill(pal.bg_graphite)
                             .inner_margin(egui::Margin::symmetric(8, 4)),
                     )
                     .show(ui, |ui| {

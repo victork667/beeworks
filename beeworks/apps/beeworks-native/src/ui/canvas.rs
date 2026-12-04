@@ -1,7 +1,4 @@
-use crate::theme::{
-    color_from_hex, BG_ELEVATED, BG_GRAPHITE, BG_OBSIDIAN, BORDER_HAIR, GOLD_HOVER, GOLD_PRIMARY,
-    INK_MUTED, INK_PRIMARY, INK_SECONDARY, STATE_ALERT, STATE_PREVIEW, STATE_READY,
-};
+use crate::theme::{self, color_from_hex, BeePalette};
 use crate::tools::{
     self, apply_magnetic_snap, compute_preview_transform, creators, draw_flat_polylines,
     draw_tool_interaction_overlay, node_edit, pick, resolve_tool_cursor, smart_dim, ToolInputCtx,
@@ -57,34 +54,39 @@ pub fn show_canvas(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
         }
     }
 
+    let pal = theme::from_ui(ui);
     let response = ui.allocate_rect(viewport, egui::Sense::click_and_drag());
     let painter = ui.painter_at(viewport);
-    painter.rect_filled(viewport, 0.0, BG_OBSIDIAN);
+    painter.rect_filled(viewport, 0.0, pal.bg_obsidian);
 
     let bed_tl = ui_state.camera.world_to_screen(Point2::new(0.0, 0.0), viewport);
     let bed_br = ui_state.camera.world_to_screen(Point2::new(bed_w, bed_h), viewport);
     let bed_rect = Rect::from_two_pos(bed_tl, bed_br);
-    painter.rect_filled(bed_rect, 0.0, Color32::from_rgb(0x11, 0x13, 0x17));
+    if !pal.dark {
+        let shadow_r = bed_rect.translate(Vec2::new(3.0, 3.0));
+        painter.rect_filled(shadow_r, 0.0, Color32::from_black_alpha(18));
+    }
+    painter.rect_filled(bed_rect, 0.0, pal.bg_canvas_bed);
 
     if ui_state.camera.show_grid {
-        draw_metric_grid(&painter, viewport, bed_rect, bed_w, bed_h, ui_state);
+        draw_metric_grid(&painter, viewport, bed_rect, bed_w, bed_h, ui_state, &pal);
     }
     if ui_state.camera.show_guides {
-        draw_guides(&painter, viewport, ui_state);
+        draw_guides(&painter, viewport, ui_state, &pal);
     }
     painter.rect_stroke(
         bed_rect,
         0.0,
-        Stroke::new(1.0, BORDER_HAIR),
+        Stroke::new(1.0, pal.border_hair),
         egui::StrokeKind::Outside,
     );
-    draw_origin_reticle(&painter, bed_tl);
+    draw_origin_reticle(&painter, bed_tl, &pal);
 
-    draw_rasters(ui.ctx(), &painter, viewport, app, ui_state);
-    draw_entities(&painter, viewport, app, ui_state);
+    draw_rasters(ui.ctx(), &painter, viewport, app, ui_state, &pal);
+    draw_entities(&painter, viewport, app, ui_state, &pal);
 
     if ui_state.camera.show_dimensions {
-        draw_canvas_dimensions(&painter, viewport, app, ui_state);
+        draw_canvas_dimensions(&painter, viewport, app, ui_state, &pal);
     }
 
     if ui_state.active_tool == ToolKind::NodeEdit {
@@ -98,19 +100,19 @@ pub fn show_canvas(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
         ui_state.sim_progress = (ui_state.sim_progress + dt * 0.14 * ui_state.sim_speed) % 1.0;
         ui.ctx().request_repaint();
     }
-    draw_cam_overlay(&painter, viewport, app, ui_state);
+    draw_cam_overlay(&painter, viewport, app, ui_state, &pal);
 
     handle_canvas_input(ui, &response, viewport, app, ui_state);
     draw_tool_interaction_overlay(ui, &painter, viewport, app, ui_state);
-    draw_measure_overlay(&painter, viewport, ui_state);
-    draw_snap_indicator(&painter, viewport, ui_state);
-    draw_cursor_tool_badge(&painter, &response, viewport, ui_state);
+    draw_measure_overlay(&painter, viewport, ui_state, &pal);
+    draw_snap_indicator(&painter, viewport, ui_state, &pal);
+    draw_cursor_tool_badge(&painter, &response, viewport, ui_state, &pal);
     update_canvas_cursor(ui, &response, viewport, app, ui_state);
 
     if ui_state.camera.show_rulers {
-        draw_rulers(ui, available, viewport, ui_state);
+        draw_rulers(ui, available, viewport, ui_state, &pal);
     }
-    show_inline_dim_editor(ui.ctx(), app, ui_state);
+    show_inline_dim_editor(ui.ctx(), app, ui_state, &pal);
 }
 
 fn draw_metric_grid(
@@ -120,6 +122,7 @@ fn draw_metric_grid(
     bed_w: f64,
     bed_h: f64,
     ui_state: &UiState,
+    pal: &BeePalette,
 ) {
     let base = ui_state.camera.grid_step_mm.max(5.0);
     let px_per_mm = ui_state.camera.px_per_mm;
@@ -133,8 +136,8 @@ fn draw_metric_grid(
         return;
     }
 
-    let minor_stroke = Stroke::new(1.0, Color32::from_rgb(0x1B, 0x1E, 0x24));
-    let major_stroke = Stroke::new(1.0, Color32::from_rgb(0x23, 0x27, 0x30));
+    let minor_stroke = Stroke::new(1.0, pal.grid_minor);
+    let major_stroke = Stroke::new(1.0, pal.grid_major);
 
     let mut x = 0.0;
     let mut idx = 0;
@@ -185,6 +188,7 @@ fn draw_rasters(
     viewport: Rect,
     app: &AppState,
     ui_state: &mut UiState,
+    pal: &BeePalette,
 ) {
     let rasters = &app.active_tab().doc.rasters;
     for r in rasters {
@@ -224,7 +228,7 @@ fn draw_rasters(
                     painter.rect_stroke(
                         rect,
                         0.0,
-                        Stroke::new(1.4, STATE_PREVIEW),
+                        Stroke::new(1.4, pal.state_preview),
                         egui::StrokeKind::Outside,
                     );
                 }
@@ -238,6 +242,7 @@ fn draw_entities(
     viewport: Rect,
     app: &AppState,
     ui_state: &mut UiState,
+    pal: &BeePalette,
 ) {
     let view_min = ui_state.camera.screen_to_world(viewport.min, viewport);
     let view_max = ui_state.camera.screen_to_world(viewport.max, viewport);
@@ -265,14 +270,14 @@ fn draw_entities(
             .map(|l| l.color_hex.as_str())
             .unwrap_or("#F5B800");
         let base_color = if ent.is_construction {
-            STATE_PREVIEW.gamma_multiply(0.65)
+            pal.state_preview.gamma_multiply(0.65)
         } else {
-            color_from_hex(layer_hex)
+            theme::canvas_stroke_color(pal, color_from_hex(layer_hex))
         };
         let stroke = if is_selected {
-            Stroke::new(2.0, GOLD_HOVER)
+            Stroke::new(2.0, pal.gold_hover)
         } else {
-            Stroke::new(1.3, base_color)
+            Stroke::new(1.35, base_color)
         };
 
         let cached = ui_state.cached_entity(ent, flatten_tol);
@@ -301,7 +306,7 @@ fn draw_entities(
                     &camera,
                     flat,
                     Some(xform),
-                    Stroke::new(1.8, GOLD_PRIMARY),
+                    Stroke::new(1.8, pal.gold_primary),
                 );
                 continue;
             }
@@ -309,7 +314,7 @@ fn draw_entities(
         draw_flat_polylines(painter, viewport, &camera, flat, None, stroke);
     }
 
-    draw_transient_node_preview(painter, viewport, &doc, ui_state, flatten_tol);
+    draw_transient_node_preview(painter, viewport, &doc, ui_state, flatten_tol, pal);
 }
 
 fn draw_transient_node_preview(
@@ -318,6 +323,7 @@ fn draw_transient_node_preview(
     doc: &bw_cad::Document,
     ui_state: &UiState,
     tol: f64,
+    pal: &BeePalette,
 ) {
     let preview_path: Option<bw_cad::Path2D> = match &ui_state.interaction {
         CanvasInteraction::DraggingNode {
@@ -374,7 +380,7 @@ fn draw_transient_node_preview(
             &ui_state.camera,
             &flat,
             None,
-            Stroke::new(1.8, STATE_READY),
+            Stroke::new(1.8, pal.state_ready),
         );
     }
 }
@@ -384,6 +390,7 @@ fn draw_canvas_dimensions(
     viewport: Rect,
     app: &AppState,
     ui_state: &UiState,
+    pal: &BeePalette,
 ) {
     let tab = app.active_tab();
     let f = ui_state.unit_mode.factor();
@@ -414,11 +421,18 @@ fn draw_canvas_dimensions(
             ui_state.selected_dim_id == Some(dim.id),
             ui_state.hovered_dim_id == Some(dim.id),
             false,
+            pal,
         );
     }
 }
 
-fn draw_cam_overlay(painter: &egui::Painter, viewport: Rect, app: &AppState, ui_state: &UiState) {
+fn draw_cam_overlay(
+    painter: &egui::Painter,
+    viewport: Rect,
+    app: &AppState,
+    ui_state: &UiState,
+    pal: &BeePalette,
+) {
     let Some(plan) = &app.active_tab().cam_plan else {
         return;
     };
@@ -436,9 +450,15 @@ fn draw_cam_overlay(painter: &egui::Painter, viewport: Rect, app: &AppState, ui_
             let p1 = ui_state.camera.world_to_screen(seg.start, viewport);
             let p2 = ui_state.camera.world_to_screen(seg.end, viewport);
             if matches!(seg.kind, bw_cam::MoveKind::Rapid) {
-                painter.line_segment([p1, p2], Stroke::new(0.9, STATE_ALERT.gamma_multiply(0.5)));
+                painter.line_segment(
+                    [p1, p2],
+                    Stroke::new(0.9, pal.state_alert.gamma_multiply(0.55)),
+                );
             } else {
-                painter.line_segment([p1, p2], Stroke::new(1.1, STATE_PREVIEW.gamma_multiply(0.45)));
+                painter.line_segment(
+                    [p1, p2],
+                    Stroke::new(1.1, pal.state_preview.gamma_multiply(0.55)),
+                );
             }
         }
     }
@@ -450,22 +470,27 @@ fn draw_cam_overlay(painter: &egui::Painter, viewport: Rect, app: &AppState, ui_
             if !matches!(seg.kind, bw_cam::MoveKind::Rapid) {
                 let p1 = ui_state.camera.world_to_screen(seg.start, viewport);
                 let p2 = ui_state.camera.world_to_screen(seg.end, viewport);
-                painter.line_segment([p1, p2], Stroke::new(2.2, STATE_READY));
+                painter.line_segment([p1, p2], Stroke::new(2.2, pal.state_ready));
             }
         }
         let head = ui_state.camera.world_to_screen(segs[cur_idx].end, viewport);
-        painter.circle_filled(head, 5.0, GOLD_PRIMARY);
-        painter.circle_stroke(head, 8.0, Stroke::new(1.2, STATE_READY));
+        painter.circle_filled(head, 5.0, pal.gold_primary);
+        painter.circle_stroke(head, 8.0, Stroke::new(1.2, pal.state_ready));
     }
 }
 
-fn draw_guides(painter: &egui::Painter, viewport: Rect, ui_state: &UiState) {
+fn draw_guides(
+    painter: &egui::Painter,
+    viewport: Rect,
+    ui_state: &UiState,
+    pal: &BeePalette,
+) {
     for (idx, g) in ui_state.camera.guides.iter().enumerate() {
         let is_hov = ui_state.hovered_guide_idx == Some(idx);
         let col = if is_hov {
-            GOLD_PRIMARY
+            pal.gold_primary
         } else {
-            STATE_PREVIEW.gamma_multiply(0.65)
+            pal.state_preview.gamma_multiply(0.65)
         };
         let width = if is_hov { 1.6 } else { 1.0 };
         let pos_mm = match &ui_state.interaction {
@@ -496,7 +521,12 @@ fn draw_guides(painter: &egui::Painter, viewport: Rect, ui_state: &UiState) {
     }
 }
 
-fn draw_measure_overlay(painter: &egui::Painter, viewport: Rect, ui_state: &UiState) {
+fn draw_measure_overlay(
+    painter: &egui::Painter,
+    viewport: Rect,
+    ui_state: &UiState,
+    pal: &BeePalette,
+) {
     if ui_state.active_tool != ToolKind::Measure {
         return;
     }
@@ -508,13 +538,13 @@ fn draw_measure_overlay(painter: &egui::Painter, viewport: Rect, ui_state: &UiSt
     let corner = Pos2::new(s2.x, s1.y);
     painter.add(egui::Shape::dashed_line(
         &[s1, corner, s2],
-        Stroke::new(1.0, STATE_READY.gamma_multiply(0.45)),
+        Stroke::new(1.0, pal.state_ready.gamma_multiply(0.55)),
         3.0,
         3.0,
     ));
-    painter.line_segment([s1, s2], Stroke::new(1.8, STATE_READY));
-    painter.circle_filled(s1, 3.5, GOLD_PRIMARY);
-    painter.circle_filled(s2, 3.5, STATE_READY);
+    painter.line_segment([s1, s2], Stroke::new(1.8, pal.state_ready));
+    painter.circle_filled(s1, 3.5, pal.gold_primary);
+    painter.circle_filled(s2, 3.5, pal.state_ready);
 
     let f = ui_state.unit_mode.factor();
     let u = ui_state.unit_mode.label();
@@ -525,14 +555,19 @@ fn draw_measure_overlay(painter: &egui::Painter, viewport: Rect, ui_state: &UiSt
     let txt = format!("{dist:.2} {u}  (ΔX:{dx:.2} ΔY:{dy:.2} · {ang:.1}°)");
     let mid = Pos2::new((s1.x + s2.x) * 0.5, (s1.y + s2.y) * 0.5 - 14.0);
     let badge = Rect::from_center_size(mid, Vec2::new((txt.len() as f32) * 6.3 + 12.0, 20.0));
-    painter.rect_filled(badge, 3.0, BG_OBSIDIAN);
-    painter.rect_stroke(badge, 3.0, Stroke::new(1.0, STATE_READY), egui::StrokeKind::Inside);
+    painter.rect_filled(badge, 4.0, pal.bg_surface);
+    painter.rect_stroke(
+        badge,
+        4.0,
+        Stroke::new(1.0, pal.state_ready),
+        egui::StrokeKind::Inside,
+    );
     painter.text(
         mid,
         egui::Align2::CENTER_CENTER,
         txt,
         egui::FontId::monospace(10.5),
-        STATE_READY,
+        pal.state_ready,
     );
 }
 
@@ -906,6 +941,7 @@ fn draw_cursor_tool_badge(
     response: &egui::Response,
     viewport: Rect,
     ui_state: &UiState,
+    pal: &BeePalette,
 ) {
     if ui_state.active_tool == ToolKind::Select || ui_state.inline_dim_edit.is_some() {
         return;
@@ -917,23 +953,29 @@ fn draw_cursor_tool_badge(
         return;
     }
     let badge_rect = Rect::from_min_size(pos + Vec2::new(12.0, 12.0), Vec2::splat(18.0));
-    painter.rect_filled(badge_rect, 3.0, BG_OBSIDIAN.gamma_multiply(0.92));
+    painter.rect_filled(badge_rect, 4.0, pal.bg_surface.gamma_multiply(0.96));
     painter.rect_stroke(
         badge_rect,
-        3.0,
-        Stroke::new(1.0, GOLD_PRIMARY.gamma_multiply(0.75)),
+        4.0,
+        Stroke::new(1.0, pal.gold_primary.gamma_multiply(0.85)),
         egui::StrokeKind::Inside,
     );
     draw_tool_icon(
         painter,
         badge_rect.shrink(1.5),
         ui_state.active_tool,
-        GOLD_HOVER,
+        pal.gold_hover,
         false,
+        pal,
     );
 }
 
-fn show_inline_dim_editor(ctx: &egui::Context, app: &mut AppState, ui_state: &mut UiState) {
+fn show_inline_dim_editor(
+    ctx: &egui::Context,
+    app: &mut AppState,
+    ui_state: &mut UiState,
+    pal: &BeePalette,
+) {
     let Some((dim_id, mut expr, pos)) = ui_state.inline_dim_edit.clone() else {
         return;
     };
@@ -954,9 +996,9 @@ fn show_inline_dim_editor(ctx: &egui::Context, app: &mut AppState, ui_state: &mu
         .fixed_pos(Pos2::new(pos.x - 50.0, pos.y - 14.0))
         .show(ctx, |ui| {
             egui::Frame::new()
-                .fill(BG_GRAPHITE)
-                .stroke(Stroke::new(1.2, GOLD_PRIMARY))
-                .corner_radius(3.0)
+                .fill(pal.bg_surface)
+                .stroke(Stroke::new(1.2, pal.gold_primary))
+                .corner_radius(6.0)
                 .inner_margin(egui::Margin::same(5))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1038,12 +1080,17 @@ fn show_inline_dim_editor(ctx: &egui::Context, app: &mut AppState, ui_state: &mu
     }
 }
 
-fn draw_snap_indicator(painter: &egui::Painter, viewport: Rect, ui_state: &UiState) {
+fn draw_snap_indicator(
+    painter: &egui::Painter,
+    viewport: Rect,
+    ui_state: &UiState,
+    pal: &BeePalette,
+) {
     if let Some(gx) = ui_state.snap_guide_x {
         let sx = ui_state.camera.world_to_screen(Point2::new(gx, 0.0), viewport).x;
         painter.add(egui::Shape::dashed_line(
             &[Pos2::new(sx, viewport.min.y), Pos2::new(sx, viewport.max.y)],
-            Stroke::new(1.0, STATE_READY.gamma_multiply(0.75)),
+            Stroke::new(1.0, pal.state_ready.gamma_multiply(0.75)),
             4.0,
             4.0,
         ));
@@ -1052,7 +1099,7 @@ fn draw_snap_indicator(painter: &egui::Painter, viewport: Rect, ui_state: &UiSta
         let sy = ui_state.camera.world_to_screen(Point2::new(0.0, gy), viewport).y;
         painter.add(egui::Shape::dashed_line(
             &[Pos2::new(viewport.min.x, sy), Pos2::new(viewport.max.x, sy)],
-            Stroke::new(1.0, STATE_READY.gamma_multiply(0.75)),
+            Stroke::new(1.0, pal.state_ready.gamma_multiply(0.75)),
             4.0,
             4.0,
         ));
@@ -1062,10 +1109,10 @@ fn draw_snap_indicator(painter: &egui::Painter, viewport: Rect, ui_state: &UiSta
     };
     let s = ui_state.camera.world_to_screen(hit.point, viewport);
     let col = match hit.kind {
-        SnapKind::Node | SnapKind::BBoxCorner => GOLD_PRIMARY,
-        SnapKind::BBoxCenter | SnapKind::Midpoint => STATE_PREVIEW,
-        SnapKind::Edge | SnapKind::BedOrigin => STATE_READY,
-        SnapKind::Grid => INK_PRIMARY,
+        SnapKind::Node | SnapKind::BBoxCorner => pal.gold_primary,
+        SnapKind::BBoxCenter | SnapKind::Midpoint => pal.state_preview,
+        SnapKind::Edge | SnapKind::BedOrigin => pal.state_ready,
+        SnapKind::Grid => pal.ink_primary,
     };
     painter.circle_stroke(s, 5.5, Stroke::new(1.4, col));
     let lbl = match hit.kind {
@@ -1086,7 +1133,13 @@ fn draw_snap_indicator(painter: &egui::Painter, viewport: Rect, ui_state: &UiSta
     );
 }
 
-fn draw_rulers(ui: &mut egui::Ui, outer: Rect, viewport: Rect, ui_state: &mut UiState) {
+fn draw_rulers(
+    ui: &mut egui::Ui,
+    outer: Rect,
+    viewport: Rect,
+    ui_state: &mut UiState,
+    pal: &BeePalette,
+) {
     let painter = ui.painter_at(outer);
     let top_bar = Rect::from_min_max(
         Pos2::new(viewport.min.x, outer.min.y),
@@ -1145,16 +1198,16 @@ fn draw_rulers(ui: &mut egui::Ui, outer: Rect, viewport: Rect, ui_state: &mut Ui
         }
     }
 
-    painter.rect_filled(top_bar, 0.0, BG_GRAPHITE);
-    painter.rect_filled(left_bar, 0.0, BG_GRAPHITE);
-    painter.rect_filled(corner, 0.0, BG_ELEVATED);
+    painter.rect_filled(top_bar, 0.0, pal.bg_graphite);
+    painter.rect_filled(left_bar, 0.0, pal.bg_graphite);
+    painter.rect_filled(corner, 0.0, pal.bg_elevated);
     painter.line_segment(
         [Pos2::new(outer.min.x, viewport.min.y), Pos2::new(outer.max.x, viewport.min.y)],
-        Stroke::new(1.0, BORDER_HAIR),
+        Stroke::new(1.0, pal.border_hair),
     );
     painter.line_segment(
         [Pos2::new(viewport.min.x, outer.min.y), Pos2::new(viewport.min.x, outer.max.y)],
-        Stroke::new(1.0, BORDER_HAIR),
+        Stroke::new(1.0, pal.border_hair),
     );
 
     let step = if ui_state.camera.px_per_mm >= 3.0 {
@@ -1174,14 +1227,14 @@ fn draw_rulers(ui: &mut egui::Ui, outer: Rect, viewport: Rect, ui_state: &mut Ui
         if sx >= top_bar.min.x && sx <= top_bar.max.x {
             painter.line_segment(
                 [Pos2::new(sx, top_bar.max.y - 6.0), Pos2::new(sx, top_bar.max.y)],
-                Stroke::new(1.0, INK_MUTED),
+                Stroke::new(1.0, pal.ink_muted),
             );
             painter.text(
                 Pos2::new(sx + 2.0, top_bar.min.y + 2.0),
                 egui::Align2::LEFT_TOP,
                 format!("{gx:.0}"),
                 egui::FontId::monospace(9.5),
-                INK_SECONDARY,
+                pal.ink_secondary,
             );
         }
         gx += step;
@@ -1193,14 +1246,14 @@ fn draw_rulers(ui: &mut egui::Ui, outer: Rect, viewport: Rect, ui_state: &mut Ui
         if sy >= left_bar.min.y && sy <= left_bar.max.y {
             painter.line_segment(
                 [Pos2::new(left_bar.max.x - 6.0, sy), Pos2::new(left_bar.max.x, sy)],
-                Stroke::new(1.0, INK_MUTED),
+                Stroke::new(1.0, pal.ink_muted),
             );
             painter.text(
                 Pos2::new(left_bar.min.x + 2.0, sy + 1.0),
                 egui::Align2::LEFT_TOP,
                 format!("{gy:.0}"),
                 egui::FontId::monospace(9.0),
-                INK_SECONDARY,
+                pal.ink_secondary,
             );
         }
         gy += step;

@@ -1,10 +1,11 @@
-use crate::theme::{BORDER_HAIR, GOLD_PRIMARY, INK_PRIMARY};
+use crate::theme;
 use crate::ui_state::{ToastLevel, UiState};
 use bw_app::{AppState, AssignLayerReq};
 use bw_cad::BEEWORKS_DEFAULT_PALETTE;
 use eframe::egui::{self, Color32, Stroke, Vec2};
 
 pub fn show_vertical_palette(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState) {
+    let pal = theme::from_ui(ui);
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.add_space(4.0);
@@ -18,21 +19,21 @@ pub fn show_vertical_palette(ui: &mut egui::Ui, app: &mut AppState, ui_state: &m
                 painter.rect_stroke(
                     rect.expand(1.5),
                     5.0,
-                    Stroke::new(1.5, GOLD_PRIMARY),
+                    Stroke::new(1.5, pal.gold_primary),
                     egui::StrokeKind::Outside,
                 );
             } else if resp.hovered() {
                 painter.rect_stroke(
                     rect.expand(1.0),
                     4.5,
-                    Stroke::new(1.0, INK_PRIMARY),
+                    Stroke::new(1.0, pal.ink_primary),
                     egui::StrokeKind::Outside,
                 );
             } else {
                 painter.rect_stroke(
                     rect,
                     4.0,
-                    Stroke::new(0.8, BORDER_HAIR),
+                    Stroke::new(0.8, pal.border_hair),
                     egui::StrokeKind::Inside,
                 );
             }
