@@ -764,7 +764,7 @@ impl Default for UiState {
             sim_playing: false,
             sim_progress: 0.0,
             sim_speed: 1.0,
-            dock_width: 326.0,
+            dock_width: 268.0,
             system_fonts: bw_cad::list_system_fonts(),
             bed_w_buf: "1300.0".to_string(),
             bed_h_buf: "900.0".to_string(),

@@ -604,14 +604,14 @@ impl eframe::App for BeeWorksNativeApp {
         } else {
             egui::Panel::right("right_dock")
                 .default_size(self.ui_state.dock_width)
-                .min_size(304.0)
-                .max_size(450.0)
+                .min_size(252.0)
+                .max_size(340.0)
                 .resizable(true)
                 .frame(
                     egui::Frame::new()
                         .fill(BG_GRAPHITE)
                         .stroke(Stroke::new(1.0, BORDER_HAIR))
-                        .inner_margin(egui::Margin::same(6)),
+                        .inner_margin(egui::Margin::same(5)),
                 )
                 .show(ui, |ui| {
                     right_dock::show_right_dock(
