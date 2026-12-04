@@ -343,9 +343,9 @@ pub fn show_menu_bar(
             ui.checkbox(&mut ui_state.snap.enabled, "Snap Magnético  (U)");
             if ui
                 .button(if ui_state.dark_theme {
-                    "☀ Mudar para Tema Claro"
+                    "Mudar para Tema Claro"
                 } else {
-                    "🌙 Mudar para Tema Escuro"
+                    "Mudar para Tema Escuro"
                 })
                 .clicked()
             {
@@ -1046,31 +1046,15 @@ pub fn show_doc_tabs(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let home_active = ui_state.show_welcome;
-        let home_btn = egui::Button::new(
-            RichText::new("⌂ Início")
-                .color(if home_active {
-                    pal.gold_hover
-                } else {
-                    pal.ink_secondary
-                })
-                .size(11.0),
-        )
-        .fill(if home_active {
-            pal.gold_tint
-        } else {
-            pal.bg_elevated
-        })
-        .stroke(if home_active {
-            Stroke::new(1.0, pal.gold_primary)
-        } else {
-            Stroke::NONE
-        })
-        .corner_radius(5.0);
-        if ui
-            .add_sized(Vec2::new(66.0, 22.0), home_btn)
-            .on_hover_text("Tela Inicial BeeWorks (Arquivos Recentes e Modelos)")
-            .clicked()
-        {
+        if icon_text_btn(
+            ui,
+            &pal,
+            StdIcon::HomeIcon,
+            "Início",
+            home_active,
+            true,
+            "Tela Inicial BeeWorks (Arquivos Recentes e Modelos)",
+        ) {
             ui_state.show_welcome = true;
         }
 
@@ -1494,14 +1478,21 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                         .size(11.0),
                 );
                 v_divider(ui, &pal);
-                if prop_flat_btn(
+                if icon_text_btn(
                     ui,
                     &pal,
                     if ui_state.sim_playing {
-                        "⏸ Pausar"
+                        StdIcon::PauseBars
                     } else {
-                        "▶ Reproduzir"
+                        StdIcon::PlayArrow
                     },
+                    if ui_state.sim_playing {
+                        "Pausar"
+                    } else {
+                        "Reproduzir"
+                    },
+                    ui_state.sim_playing,
+                    true,
                     "Reproduzir ou pausar simulação",
                 ) {
                     if app.active_tab().cam_plan.is_none() {
@@ -1736,21 +1727,32 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
             });
             ui_state.prop_buf.synced_hash = u64::MAX;
         }
-        if ui
-            .selectable_label(ui_state.prop_buf.lock_aspect, "🔒")
-            .on_hover_text("Travar Proporção L×A")
-            .clicked()
-        {
+        if icon_toggle_btn(
+            ui,
+            &pal,
+            if ui_state.prop_buf.lock_aspect {
+                StdIcon::LockClosed
+            } else {
+                StdIcon::LockOpen
+            },
+            ui_state.prop_buf.lock_aspect,
+            true,
+            if ui_state.prop_buf.lock_aspect {
+                "Proporção L×A travada (clique para destravar)"
+            } else {
+                "Proporção L×A livre (clique para travar)"
+            },
+        ) {
             ui_state.prop_buf.lock_aspect = !ui_state.prop_buf.lock_aspect;
         }
 
         v_divider(ui, &pal);
-        ui.label(RichText::new("Âng").color(pal.ink_muted).size(11.0));
+        ui.label(RichText::new("Âng:").color(pal.ink_muted).size(11.0));
         let mut ra_o = None;
         prop_input_scope(ui, &pal, |ui| {
             ra_o = Some(
                 ui.add_sized(
-                    Vec2::new(40.0, 22.0),
+                    Vec2::new(42.0, 22.0),
                     egui::TextEdit::singleline(&mut ui_state.prop_buf.angle_str)
                         .font(egui::FontId::monospace(11.0))
                         .align(egui::Align2::LEFT_CENTER),
@@ -1759,7 +1761,7 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
         });
         let ra = ra_o.expect("ra");
         if text_field_committed(enter_prop, &[&ra], &mut ui_state.prop_buf.dirty_angle)
-            || ui.small_button("°").on_hover_text("Girar").clicked()
+            || icon_btn(ui, &pal, StdIcon::RotateApply, true, "Aplicar Rotação (°)")
         {
             if let Ok(deg) = ui_state.prop_buf.angle_str.replace(',', ".").parse::<f64>() {
                 if deg.abs() > 1e-4 {
@@ -1780,13 +1782,13 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                 }
             }
         }
-        if ui.small_button("↔").on_hover_text("Espelhar Horizontal").clicked() {
+        if icon_btn(ui, &pal, StdIcon::MirrorH, true, "Espelhar Horizontal") {
             let _ = app.mirror_selection(bw_app::MirrorReq {
                 ids: ui_state.selected_ids.clone(),
                 horizontal: true,
             });
         }
-        if ui.small_button("↕").on_hover_text("Espelhar Vertical").clicked() {
+        if icon_btn(ui, &pal, StdIcon::MirrorV, true, "Espelhar Vertical") {
             let _ = app.mirror_selection(bw_app::MirrorReq {
                 ids: ui_state.selected_ids.clone(),
                 horizontal: false,
@@ -1795,7 +1797,7 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
 
         // Corners (synchronized or 4 independent; displays "—" for mixed multi-selection)
         v_divider(ui, &pal);
-        ui.label(RichText::new("Cantos").color(pal.ink_muted).size(11.0));
+        ui.label(RichText::new("Cantos:").color(pal.ink_muted).size(11.0));
         if ui_state.prop_buf.corners_ambiguous {
             ui.label(
                 RichText::new("—")
@@ -1814,9 +1816,22 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                 .iter()
                 .any(|e| e.id == ui_state.selected_ids[0] && e.corner_radii.is_some());
         if single_has_cr
-            && ui
-                .small_button(if ui_state.prop_buf.lock_corners { "≡" } else { "4" })
-                .clicked()
+            && icon_toggle_btn(
+                ui,
+                &pal,
+                if ui_state.prop_buf.lock_corners {
+                    StdIcon::CornerLock
+                } else {
+                    StdIcon::CornerSplit
+                },
+                ui_state.prop_buf.lock_corners,
+                true,
+                if ui_state.prop_buf.lock_corners {
+                    "Cantos sincronizados (clique para editar 4 cantos independentes)"
+                } else {
+                    "4 cantos independentes (clique para sincronizar)"
+                },
+            )
         {
             ui_state.prop_buf.lock_corners = !ui_state.prop_buf.lock_corners;
         }
@@ -1869,60 +1884,41 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
             }
         });
 
-        // Group / Ungroup / Combine / Break / ToCurves
+        // Group / Ungroup / Combine / Break / ToCurves (ícones CorelDRAW)
         v_divider(ui, &pal);
         let n_sel = ui_state.selected_ids.len();
-        if ui
-            .add_enabled(n_sel >= 2, egui::Button::new("Grp").small())
-            .on_hover_text("Agrupar (Ctrl+G)")
-            .clicked()
-        {
+        if icon_btn(ui, &pal, StdIcon::Group, n_sel >= 2, "Agrupar Objetos (Ctrl+G)") {
             let _ = app.group_selection(&ui_state.selected_ids);
         }
-        if ui.small_button("Desg").on_hover_text("Desagrupar (Ctrl+U)").clicked() {
+        if icon_btn(ui, &pal, StdIcon::Ungroup, true, "Desagrupar Objetos (Ctrl+U)") {
             app.ungroup_selection(&ui_state.selected_ids);
         }
-        if ui
-            .add_enabled(n_sel >= 2, egui::Button::new("Comb").small())
-            .on_hover_text("Combinar Curvas (Ctrl+L)")
-            .clicked()
-        {
+        if icon_btn(ui, &pal, StdIcon::Combine, n_sel >= 2, "Combinar Curvas (Ctrl+L)") {
             let _ = app.combine_selection(&ui_state.selected_ids);
         }
-        if ui
-            .add_enabled(n_sel == 1, egui::Button::new("Sep").small())
-            .on_hover_text("Separar Curva (Ctrl+K)")
-            .clicked()
-        {
+        if icon_btn(ui, &pal, StdIcon::BreakApart, n_sel == 1, "Separar Curva (Ctrl+K)") {
             let _ = app.break_apart_selection(ui_state.selected_ids[0]);
         }
-        if ui
-            .small_button("Curv")
-            .on_hover_text("Converter em Curvas (Ctrl+Q)")
-            .clicked()
-        {
+        if icon_btn(ui, &pal, StdIcon::ToCurves, true, "Converter em Curvas (Ctrl+Q)") {
             app.convert_to_curves(&ui_state.selected_ids);
         }
 
-        // Quick align + Constraints + Construction + fx
+        // Quick align + Constraints + Booleans + Kerf + Construction + Layer + fx
         v_divider(ui, &pal);
-        if ui
-            .small_button("P")
-            .on_hover_text("Centralizar na Mesa (P)")
-            .clicked()
-        {
+        if icon_btn(ui, &pal, StdIcon::CenterOnBed, true, "Centralizar na Mesa (P)") {
             let _ = app.align_selection(AlignReq {
                 ids: ui_state.selected_ids.clone(),
                 op: AlignOpDto::CenterOnBed,
             });
         }
         if n_sel >= 2 {
-            ui.menu_button("◎ Restrições", |ui| {
+            mini_icon(ui, &pal, StdIcon::Constraint, pal.state_preview);
+            ui.menu_button("Restrições ▾", |ui| {
                 for (op, lbl) in [
-                    (QuickConstraintOp::Concentric, "◎ Concêntrico"),
-                    (QuickConstraintOp::EqualSize, "= Igualar"),
-                    (QuickConstraintOp::Horizontal, "H · Alinhar H"),
-                    (QuickConstraintOp::Vertical, "V · Alinhar V"),
+                    (QuickConstraintOp::Concentric, "Concêntrico"),
+                    (QuickConstraintOp::EqualSize, "Igualar Tamanho"),
+                    (QuickConstraintOp::Horizontal, "Alinhar Horizontal"),
+                    (QuickConstraintOp::Vertical, "Alinhar Vertical"),
                 ] {
                     if ui.button(lbl).clicked() {
                         let _ = app.apply_quick_constraint(QuickConstraintReq {
@@ -1935,52 +1931,114 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
             });
         }
         if n_sel == 2 {
-            if ui.small_button("Sold").on_hover_text("Soldar").clicked() {
+            if icon_btn(ui, &pal, StdIcon::BoolWeld, true, "Soldar Formas (Weld)") {
                 run_boolean_pair(app, ui_state, BooleanOpDto::Weld);
             }
-            if ui.small_button("Apar").on_hover_text("Aparar").clicked() {
+            if icon_btn(ui, &pal, StdIcon::BoolTrim, true, "Aparar Forma (Trim)") {
                 run_boolean_pair(app, ui_state, BooleanOpDto::Trim);
             }
         }
-        if ui.small_button("+K").on_hover_text("Expandir Kerf").clicked() {
+        if icon_btn(
+            ui,
+            &pal,
+            StdIcon::KerfExpand,
+            true,
+            "Expandir Contorno / Kerf (+)",
+        ) {
             let _ = app.offset_selection(OffsetReq {
                 ids: ui_state.selected_ids.clone(),
                 delta_mm: ui_state.tool_cfg.kerf_offset_mm,
             });
         }
-        if ui.small_button("-K").on_hover_text("Contrair Kerf").clicked() {
+        if icon_btn(
+            ui,
+            &pal,
+            StdIcon::KerfContract,
+            true,
+            "Contrair Contorno / Kerf (−)",
+        ) {
             let _ = app.offset_selection(OffsetReq {
                 ids: ui_state.selected_ids.clone(),
                 delta_mm: -ui_state.tool_cfg.kerf_offset_mm,
             });
         }
-        let (constr_active, constr_lbl) = match ui_state.prop_buf.construction_state {
-            crate::ui_state::PropValue::Uniform(true) => (true, "Constr (X)"),
-            crate::ui_state::PropValue::Uniform(false) => (false, "Constr (X)"),
-            crate::ui_state::PropValue::Ambiguous => (false, "Constr — (X)"),
+        let constr_active = matches!(
+            ui_state.prop_buf.construction_state,
+            crate::ui_state::PropValue::Uniform(true)
+        );
+        let constr_tip = match ui_state.prop_buf.construction_state {
+            crate::ui_state::PropValue::Uniform(true) => {
+                "Geometria de Construção Ativa — não vai ao laser (X)"
+            }
+            crate::ui_state::PropValue::Uniform(false) => {
+                "Marcar como Geometria de Construção (X)"
+            }
+            crate::ui_state::PropValue::Ambiguous => {
+                "Construção mista na seleção — clique para alternar (X)"
+            }
         };
-        if ui.selectable_label(constr_active, constr_lbl).clicked() {
+        if icon_toggle_btn(
+            ui,
+            &pal,
+            StdIcon::ConstructionToggle,
+            constr_active,
+            true,
+            constr_tip,
+        ) {
             app.toggle_construction(&ui_state.selected_ids);
         }
-        let layer_badge = match ui_state.prop_buf.layer_state {
+
+        v_divider(ui, &pal);
+        let (layer_swatch, layer_code, layer_tip) = match ui_state.prop_buf.layer_state {
             crate::ui_state::PropValue::Uniform(lid) => app
                 .active_tab()
                 .doc
                 .layers
                 .iter()
                 .find(|l| l.id == lid)
-                .map(|l| format!("C{:02}", l.params.pen_index))
-                .unwrap_or_else(|| format!("L{lid}")),
-            crate::ui_state::PropValue::Ambiguous => "—".to_string(),
+                .map(|l| {
+                    (
+                        Some(theme::color_from_hex(&l.color_hex)),
+                        format!("C{:02}", l.params.pen_index),
+                        format!("Camada ativa da seleção: C{:02} ({})", l.params.pen_index, l.name),
+                    )
+                })
+                .unwrap_or_else(|| (None, format!("L{lid}"), "Camada da seleção".to_string())),
+            crate::ui_state::PropValue::Ambiguous => (
+                None,
+                "Mista".to_string(),
+                "Seleção com múltiplas camadas diferentes".to_string(),
+            ),
         };
-        ui.label(
-            RichText::new(format!("Cam: {layer_badge}"))
-                .monospace()
-                .color(pal.ink_muted)
-                .size(10.5),
-        )
-        .on_hover_text("Camada da seleção atual ('—' indica seleção mista)");
-        if prop_flat_btn(ui, &pal, "fx", "Variáveis Globais (fx)") {
+        let layer_pill = egui::Frame::new()
+            .fill(pal.bg_elevated)
+            .stroke(Stroke::new(0.8, pal.border_hair))
+            .corner_radius(5.0)
+            .inner_margin(egui::Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if let Some(c) = layer_swatch {
+                        let (sr, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), egui::Sense::hover());
+                        ui.painter().rect_filled(sr, 2.5, c);
+                    }
+                    ui.label(
+                        RichText::new(layer_code)
+                            .monospace()
+                            .color(pal.ink_secondary)
+                            .size(10.5),
+                    );
+                });
+            });
+        let _ = layer_pill.response.on_hover_text(layer_tip);
+
+        if icon_btn(
+            ui,
+            &pal,
+            StdIcon::VarsFx,
+            true,
+            "Parâmetros e Variáveis Globais (fx)",
+        ) {
             open_sketch_modal(ui_state);
         }
     });
@@ -2347,6 +2405,95 @@ fn icon_btn(
             pal.ink_primary
         };
         draw_std_icon(ui.painter(), rect, icon, col, pal);
+        resp.on_hover_text(tip).clicked()
+    })
+    .inner
+}
+
+fn icon_toggle_btn(
+    ui: &mut egui::Ui,
+    pal: &BeePalette,
+    icon: StdIcon,
+    active: bool,
+    enabled: bool,
+    tip: &str,
+) -> bool {
+    ui.add_enabled_ui(enabled, |ui| {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(24.0, 22.0), egui::Sense::click());
+        if active {
+            ui.painter().rect_filled(rect, 5.0, pal.gold_tint);
+            ui.painter().rect_stroke(
+                rect,
+                5.0,
+                Stroke::new(1.0, pal.gold_primary),
+                egui::StrokeKind::Inside,
+            );
+        } else if resp.hovered() && enabled {
+            ui.painter().rect_filled(rect, 5.0, pal.bg_elevated);
+        }
+        let col = if !enabled {
+            pal.ink_muted.gamma_multiply(0.45)
+        } else if active || resp.hovered() {
+            pal.gold_hover
+        } else {
+            pal.ink_primary
+        };
+        draw_std_icon(ui.painter(), rect, icon, col, pal);
+        resp.on_hover_text(tip).clicked()
+    })
+    .inner
+}
+
+fn icon_text_btn(
+    ui: &mut egui::Ui,
+    pal: &BeePalette,
+    icon: StdIcon,
+    label: &str,
+    active: bool,
+    enabled: bool,
+    tip: &str,
+) -> bool {
+    ui.add_enabled_ui(enabled, |ui| {
+        let w = (24.0 + label.chars().count() as f32 * 6.5).ceil();
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), egui::Sense::click());
+        let fill = if active {
+            pal.gold_tint
+        } else if resp.hovered() && enabled {
+            pal.bg_hover
+        } else {
+            pal.bg_elevated
+        };
+        let stroke = if active {
+            Stroke::new(1.0, pal.gold_primary)
+        } else if !pal.dark {
+            Stroke::new(0.8, pal.border_hair)
+        } else {
+            Stroke::NONE
+        };
+        ui.painter().rect_filled(rect, 5.0, fill);
+        if stroke != Stroke::NONE {
+            ui.painter()
+                .rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
+        }
+        let col = if !enabled {
+            pal.ink_muted.gamma_multiply(0.45)
+        } else if active {
+            pal.gold_hover
+        } else {
+            pal.ink_primary
+        };
+        let icon_r = egui::Rect::from_min_size(
+            egui::Pos2::new(rect.min.x + 4.0, rect.min.y + 3.0),
+            Vec2::splat(16.0),
+        );
+        draw_std_icon(ui.painter(), icon_r, icon, col, pal);
+        ui.painter().text(
+            egui::Pos2::new(rect.min.x + 21.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(11.0),
+            col,
+        );
         resp.on_hover_text(tip).clicked()
     })
     .inner

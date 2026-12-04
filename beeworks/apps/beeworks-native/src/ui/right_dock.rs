@@ -1,7 +1,7 @@
 use crate::machine_worker::{MachineTask, MachineWorkerHandle};
 use crate::theme::{self, color_from_hex, BeePalette};
 use crate::ui::bars::{open_array_modal, open_sketch_modal, run_cam_now};
-use crate::ui::icons::{draw_bee_hex, draw_honeycomb_watermark};
+use crate::ui::icons::{draw_bee_hex, draw_honeycomb_watermark, draw_std_icon, StdIcon};
 use crate::ui_state::{ActiveModal, ArrayTab, DockTab, MachineTab, ToastLevel, UiState};
 use bw_app::{
     AlignOpDto, AlignReq, AppState, AssignLayerReq, BooleanOpDto, BooleanReq,
@@ -118,6 +118,30 @@ fn linux_button(
         ui.add_sized(Vec2::new(width.max(24.0), height), btn)
     })
     .inner
+}
+
+fn dock_mini_icon(
+    ui: &mut egui::Ui,
+    pal: &BeePalette,
+    icon: StdIcon,
+    active: bool,
+    tip: &str,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
+    if active {
+        ui.painter().rect_filled(rect, 4.0, pal.gold_tint);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 4.0, pal.bg_elevated);
+    }
+    let col = if active {
+        pal.gold_hover
+    } else if resp.hovered() {
+        pal.ink_primary
+    } else {
+        pal.ink_secondary
+    };
+    draw_std_icon(ui.painter(), rect, icon, col, pal);
+    resp.on_hover_text(tip).clicked()
 }
 
 fn row_widths(total_w: f32, count: usize, gap: f32) -> f32 {
@@ -704,17 +728,27 @@ fn show_laser_dock(
                     let dl_w = (right_w - menu_w - 2.0).max(54.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        if linux_button(
+                        let dl_resp = linux_button(
                             ui,
                             pal,
                             dl_w,
                             25.0,
-                            "⬇ Download",
+                            "    Download",
                             !worker.busy,
                             DockBtnTone::PrimaryGold,
-                        )
-                        .clicked()
-                        {
+                        );
+                        let icon_r = egui::Rect::from_center_size(
+                            egui::pos2(dl_resp.rect.center().x - 30.0, dl_resp.rect.center().y),
+                            Vec2::splat(14.0),
+                        );
+                        draw_std_icon(
+                            ui.painter(),
+                            icon_r,
+                            StdIcon::DownloadArrow,
+                            pal.gold_on_fill,
+                            pal,
+                        );
+                        if dl_resp.clicked() {
                             queue_download_confirm(ui_state, is_connected, false);
                         }
                         ui.allocate_ui_with_layout(
@@ -1097,7 +1131,7 @@ fn show_laser_dock(
 
                     ui.horizontal(|ui| {
                         ui.allocate_exact_size(Vec2::new(col_w, btn_h), egui::Sense::hover());
-                        if linux_button(ui, pal, col_w, btn_h, "▲ Y+", true, DockBtnTone::Neutral)
+                        if linux_button(ui, pal, col_w, btn_h, "↑ Y+", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -1114,7 +1148,7 @@ fn show_laser_dock(
                     });
 
                     ui.horizontal(|ui| {
-                        if linux_button(ui, pal, col_w, btn_h, "◀ X-", true, DockBtnTone::Neutral)
+                        if linux_button(ui, pal, col_w, btn_h, "← X-", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -1146,7 +1180,7 @@ fn show_laser_dock(
                                 None,
                             );
                         }
-                        if linux_button(ui, pal, col_w, btn_h, "X+ ▶", true, DockBtnTone::Neutral)
+                        if linux_button(ui, pal, col_w, btn_h, "X+ →", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -1182,7 +1216,7 @@ fn show_laser_dock(
 
                     ui.horizontal(|ui| {
                         ui.allocate_exact_size(Vec2::new(col_w, btn_h), egui::Sense::hover());
-                        if linux_button(ui, pal, col_w, btn_h, "▼ Y-", true, DockBtnTone::Neutral)
+                        if linux_button(ui, pal, col_w, btn_h, "↓ Y-", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -1408,7 +1442,21 @@ fn show_objects_dock(
                         }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button(if ent.locked { "🔒" } else { "🔓" }).clicked() {
+                            if dock_mini_icon(
+                                ui,
+                                pal,
+                                if ent.locked {
+                                    StdIcon::LockClosed
+                                } else {
+                                    StdIcon::LockOpen
+                                },
+                                ent.locked,
+                                if ent.locked {
+                                    "Desbloquear objeto"
+                                } else {
+                                    "Bloquear objeto"
+                                },
+                            ) {
                                 let _ = app.set_entity_flags(EntityFlagsReq {
                                     id: ent.id,
                                     visible: None,
@@ -1416,7 +1464,21 @@ fn show_objects_dock(
                                     name: None,
                                 });
                             }
-                            if ui.small_button(if ent.visible { "👁" } else { "○" }).clicked() {
+                            if dock_mini_icon(
+                                ui,
+                                pal,
+                                if ent.visible {
+                                    StdIcon::EyeOpen
+                                } else {
+                                    StdIcon::EyeClosed
+                                },
+                                !ent.visible,
+                                if ent.visible {
+                                    "Ocultar objeto"
+                                } else {
+                                    "Mostrar objeto"
+                                },
+                            ) {
                                 let _ = app.set_entity_flags(EntityFlagsReq {
                                     id: ent.id,
                                     visible: Some(!ent.visible),

@@ -25,6 +25,32 @@ pub enum StdIcon {
     NudgeArrows,
     Sun,
     Moon,
+    LockClosed,
+    LockOpen,
+    EyeOpen,
+    EyeClosed,
+    RotateApply,
+    MirrorH,
+    MirrorV,
+    CornerLock,
+    CornerSplit,
+    Group,
+    Ungroup,
+    Combine,
+    BreakApart,
+    ToCurves,
+    CenterOnBed,
+    Constraint,
+    BoolWeld,
+    BoolTrim,
+    KerfExpand,
+    KerfContract,
+    ConstructionToggle,
+    VarsFx,
+    HomeIcon,
+    DownloadArrow,
+    PlayArrow,
+    PauseBars,
 }
 
 pub fn draw_bee_hex(
@@ -365,6 +391,304 @@ pub fn draw_std_icon(
         StdIcon::Moon => {
             painter.circle_stroke(Pos2::new(c.x - s * 0.08, c.y), s * 0.58, st);
             painter.circle_filled(Pos2::new(c.x + s * 0.25, c.y - s * 0.15), s * 0.42, pal.bg_graphite);
+        }
+        StdIcon::LockClosed | StdIcon::LockOpen => {
+            let body = Rect::from_center_size(
+                Pos2::new(c.x, c.y + s * 0.25),
+                Vec2::new(s * 1.15, s * 0.9),
+            );
+            painter.rect_stroke(body, 1.5, st, egui::StrokeKind::Middle);
+            painter.circle_filled(body.center(), 1.3, accent_gold);
+            let shackle_dx = if matches!(icon, StdIcon::LockOpen) {
+                s * 0.42
+            } else {
+                0.0
+            };
+            let arc_pts: Vec<Pos2> = (0..=10)
+                .map(|i| {
+                    let t = (i as f32) / 10.0;
+                    let ang = std::f32::consts::PI * (1.0 - t);
+                    Pos2::new(
+                        c.x + shackle_dx + (s * 0.36) * ang.cos(),
+                        body.min.y - (s * 0.44) * ang.sin(),
+                    )
+                })
+                .collect();
+            painter.add(egui::Shape::line(arc_pts, st));
+        }
+        StdIcon::EyeOpen | StdIcon::EyeClosed => {
+            let pts_top = vec![
+                Pos2::new(c.x - s * 0.78, c.y),
+                Pos2::new(c.x - s * 0.35, c.y - s * 0.42),
+                Pos2::new(c.x + s * 0.35, c.y - s * 0.42),
+                Pos2::new(c.x + s * 0.78, c.y),
+            ];
+            let pts_bot = vec![
+                Pos2::new(c.x - s * 0.78, c.y),
+                Pos2::new(c.x - s * 0.35, c.y + s * 0.42),
+                Pos2::new(c.x + s * 0.35, c.y + s * 0.42),
+                Pos2::new(c.x + s * 0.78, c.y),
+            ];
+            painter.add(egui::Shape::line(pts_top, st));
+            painter.add(egui::Shape::line(pts_bot, st));
+            if matches!(icon, StdIcon::EyeOpen) {
+                painter.circle_filled(c, s * 0.24, pal.state_preview);
+            } else {
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x - s * 0.65, c.y + s * 0.52),
+                        Pos2::new(c.x + s * 0.65, c.y - s * 0.52),
+                    ],
+                    Stroke::new(1.3, col),
+                );
+            }
+        }
+        StdIcon::RotateApply => {
+            let pts: Vec<Pos2> = (0..=14)
+                .map(|i| {
+                    let a = -0.35 + (i as f32 / 14.0) * (TAU * 0.76);
+                    Pos2::new(c.x + s * 0.62 * a.cos(), c.y + s * 0.62 * a.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts.clone(), st));
+            if let Some(&tip) = pts.last() {
+                painter.circle_filled(tip, 1.9, accent_gold);
+            }
+        }
+        StdIcon::MirrorH => {
+            // Eixo vertical tracejado + 2 triângulos espelhados (CorelDRAW style)
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - s * 0.78), Pos2::new(c.x, c.y + s * 0.78)],
+                Stroke::new(1.1, pal.ink_muted),
+            );
+            let left_tri = vec![
+                Pos2::new(c.x - s * 0.18, c.y - s * 0.48),
+                Pos2::new(c.x - s * 0.78, c.y + s * 0.48),
+                Pos2::new(c.x - s * 0.18, c.y + s * 0.48),
+            ];
+            painter.add(egui::Shape::convex_polygon(left_tri, col, Stroke::NONE));
+            let mut right_tri = vec![
+                Pos2::new(c.x + s * 0.18, c.y - s * 0.48),
+                Pos2::new(c.x + s * 0.78, c.y + s * 0.48),
+                Pos2::new(c.x + s * 0.18, c.y + s * 0.48),
+            ];
+            right_tri.push(right_tri[0]);
+            painter.add(egui::Shape::line(right_tri, Stroke::new(1.3, accent_gold)));
+        }
+        StdIcon::MirrorV => {
+            // Eixo horizontal + 2 triângulos espelhados verticalmente
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.78, c.y), Pos2::new(c.x + s * 0.78, c.y)],
+                Stroke::new(1.1, pal.ink_muted),
+            );
+            let top_tri = vec![
+                Pos2::new(c.x - s * 0.48, c.y - s * 0.18),
+                Pos2::new(c.x + s * 0.48, c.y - s * 0.18),
+                Pos2::new(c.x - s * 0.48, c.y - s * 0.74),
+            ];
+            painter.add(egui::Shape::convex_polygon(top_tri, col, Stroke::NONE));
+            let mut bot_tri = vec![
+                Pos2::new(c.x - s * 0.48, c.y + s * 0.18),
+                Pos2::new(c.x + s * 0.48, c.y + s * 0.18),
+                Pos2::new(c.x - s * 0.48, c.y + s * 0.74),
+            ];
+            bot_tri.push(bot_tri[0]);
+            painter.add(egui::Shape::line(bot_tri, Stroke::new(1.3, accent_gold)));
+        }
+        StdIcon::CornerLock => {
+            let r = Rect::from_center_size(c, Vec2::splat(s * 1.4));
+            painter.rect_stroke(r, 3.2, st, egui::StrokeKind::Middle);
+            painter.circle_filled(c, 1.5, accent_gold);
+        }
+        StdIcon::CornerSplit => {
+            let d = s * 0.55;
+            for (dx, dy) in [(-d, -d), (d, -d), (-d, d), (d, d)] {
+                painter.rect_filled(
+                    Rect::from_center_size(Pos2::new(c.x + dx, c.y + dy), Vec2::splat(2.8)),
+                    0.8,
+                    col,
+                );
+            }
+        }
+        StdIcon::Group => {
+            let r1 = Rect::from_min_size(Pos2::new(c.x - s * 0.58, c.y - s * 0.58), Vec2::splat(s * 0.72));
+            let r2 = Rect::from_min_size(Pos2::new(c.x - s * 0.12, c.y - s * 0.12), Vec2::splat(s * 0.72));
+            painter.rect_stroke(r1, 0.5, st, egui::StrokeKind::Middle);
+            painter.rect_stroke(r2, 0.5, st, egui::StrokeKind::Middle);
+            let outer = Rect::from_center_size(c, Vec2::splat(s * 1.56));
+            for p in [
+                outer.left_top(),
+                outer.right_top(),
+                outer.left_bottom(),
+                outer.right_bottom(),
+            ] {
+                painter.rect_filled(Rect::from_center_size(p, Vec2::splat(2.8)), 0.0, accent_gold);
+            }
+        }
+        StdIcon::Ungroup => {
+            let r1 = Rect::from_min_size(Pos2::new(c.x - s * 0.72, c.y - s * 0.72), Vec2::splat(s * 0.68));
+            let r2 = Rect::from_min_size(Pos2::new(c.x + s * 0.06, c.y + s * 0.06), Vec2::splat(s * 0.68));
+            painter.rect_stroke(r1, 0.5, st, egui::StrokeKind::Middle);
+            painter.rect_stroke(r2, 0.5, Stroke::new(1.3, accent_gold), egui::StrokeKind::Middle);
+        }
+        StdIcon::Combine => {
+            painter.circle_stroke(Pos2::new(c.x - s * 0.25, c.y), s * 0.48, st);
+            painter.circle_stroke(Pos2::new(c.x + s * 0.25, c.y), s * 0.48, Stroke::new(1.3, accent_gold));
+        }
+        StdIcon::BreakApart => {
+            let r1 = Rect::from_min_size(Pos2::new(c.x - s * 0.7, c.y - s * 0.55), Vec2::splat(s * 0.62));
+            let r2 = Rect::from_min_size(Pos2::new(c.x + s * 0.12, c.y - s * 0.08), Vec2::splat(s * 0.62));
+            painter.rect_stroke(r1, 0.5, st, egui::StrokeKind::Middle);
+            painter.rect_stroke(r2, 0.5, Stroke::new(1.3, pal.state_preview), egui::StrokeKind::Middle);
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.08, c.y + s * 0.35), Pos2::new(c.x + s * 0.15, c.y - s * 0.55)],
+                Stroke::new(1.1, accent_gold),
+            );
+        }
+        StdIcon::ToCurves => {
+            let a = Pos2::new(c.x - s * 0.65, c.y + s * 0.52);
+            let m = Pos2::new(c.x, c.y - s * 0.55);
+            let b = Pos2::new(c.x + s * 0.65, c.y + s * 0.32);
+            painter.add(egui::Shape::line(vec![a, m, b], st));
+            painter.line_segment(
+                [Pos2::new(m.x - s * 0.48, m.y), Pos2::new(m.x + s * 0.48, m.y)],
+                Stroke::new(1.1, pal.state_preview),
+            );
+            painter.rect_filled(Rect::from_center_size(a, Vec2::splat(3.0)), 0.0, col);
+            painter.rect_filled(Rect::from_center_size(b, Vec2::splat(3.0)), 0.0, col);
+            painter.circle_filled(m, 2.0, accent_gold);
+        }
+        StdIcon::CenterOnBed => {
+            let outer = Rect::from_center_size(c, Vec2::new(s * 1.55, s * 1.2));
+            painter.rect_stroke(outer, 0.5, st, egui::StrokeKind::Middle);
+            let inner = Rect::from_center_size(c, Vec2::splat(s * 0.55));
+            painter.rect_filled(inner, 0.5, accent_gold);
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.7, c.y), Pos2::new(c.x + s * 0.7, c.y)],
+                Stroke::new(0.9, col.gamma_multiply(0.6)),
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - s * 0.55), Pos2::new(c.x, c.y + s * 0.55)],
+                Stroke::new(0.9, col.gamma_multiply(0.6)),
+            );
+        }
+        StdIcon::Constraint => {
+            painter.circle_stroke(c, s * 0.62, st);
+            painter.circle_stroke(c, s * 0.26, Stroke::new(1.3, pal.state_preview));
+        }
+        StdIcon::BoolWeld => {
+            let pts = vec![
+                Pos2::new(c.x - s * 0.7, c.y - s * 0.55),
+                Pos2::new(c.x + s * 0.15, c.y - s * 0.55),
+                Pos2::new(c.x + s * 0.15, c.y - s * 0.15),
+                Pos2::new(c.x + s * 0.7, c.y - s * 0.15),
+                Pos2::new(c.x + s * 0.7, c.y + s * 0.55),
+                Pos2::new(c.x - s * 0.15, c.y + s * 0.55),
+                Pos2::new(c.x - s * 0.15, c.y + s * 0.15),
+                Pos2::new(c.x - s * 0.7, c.y + s * 0.15),
+                Pos2::new(c.x - s * 0.7, c.y - s * 0.55),
+            ];
+            painter.add(egui::Shape::line(pts, Stroke::new(1.4, accent_gold)));
+        }
+        StdIcon::BoolTrim => {
+            let r1 = Rect::from_min_size(Pos2::new(c.x - s * 0.68, c.y - s * 0.58), Vec2::splat(s * 0.85));
+            let r2 = Rect::from_min_size(Pos2::new(c.x - s * 0.18, c.y - s * 0.12), Vec2::splat(s * 0.85));
+            painter.rect_stroke(r1, 0.5, st, egui::StrokeKind::Middle);
+            painter.rect_filled(r2, 0.5, pal.state_preview.gamma_multiply(0.35));
+            painter.rect_stroke(r2, 0.5, Stroke::new(1.2, pal.state_preview), egui::StrokeKind::Middle);
+        }
+        StdIcon::KerfExpand => {
+            let inner = Rect::from_center_size(c, Vec2::splat(s * 0.7));
+            let outer = Rect::from_center_size(c, Vec2::splat(s * 1.48));
+            painter.rect_stroke(inner, 0.5, st, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                outer,
+                0.5,
+                Stroke::new(1.3, accent_gold),
+                egui::StrokeKind::Middle,
+            );
+        }
+        StdIcon::KerfContract => {
+            let outer = Rect::from_center_size(c, Vec2::splat(s * 1.48));
+            let inner = Rect::from_center_size(c, Vec2::splat(s * 0.7));
+            painter.rect_stroke(outer, 0.5, st, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                inner,
+                0.5,
+                Stroke::new(1.3, pal.state_preview),
+                egui::StrokeKind::Middle,
+            );
+        }
+        StdIcon::ConstructionToggle => {
+            let r = Rect::from_center_size(c, Vec2::splat(s * 1.35));
+            let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+            painter.add(egui::Shape::dashed_line(
+                &pts,
+                Stroke::new(1.3, pal.state_preview),
+                2.5,
+                2.0,
+            ));
+            painter.line_segment([r.left_top(), r.right_bottom()], Stroke::new(1.0, pal.state_preview));
+        }
+        StdIcon::VarsFx => {
+            painter.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                "fx",
+                egui::FontId::monospace(11.5),
+                col,
+            );
+        }
+        StdIcon::HomeIcon => {
+            let roof = vec![
+                Pos2::new(c.x - s * 0.75, c.y),
+                Pos2::new(c.x, c.y - s * 0.65),
+                Pos2::new(c.x + s * 0.75, c.y),
+            ];
+            painter.add(egui::Shape::line(roof, st));
+            let base = Rect::from_min_max(
+                Pos2::new(c.x - s * 0.52, c.y - s * 0.05),
+                Pos2::new(c.x + s * 0.52, c.y + s * 0.62),
+            );
+            painter.rect_stroke(base, 0.5, st, egui::StrokeKind::Middle);
+        }
+        StdIcon::DownloadArrow => {
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - s * 0.65), Pos2::new(c.x, c.y + s * 0.42)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.35, c.y + s * 0.05), Pos2::new(c.x, c.y + s * 0.45)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + s * 0.35, c.y + s * 0.05), Pos2::new(c.x, c.y + s * 0.45)],
+                st,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.55, c.y + s * 0.7), Pos2::new(c.x + s * 0.55, c.y + s * 0.7)],
+                st,
+            );
+        }
+        StdIcon::PlayArrow => {
+            let tri = vec![
+                Pos2::new(c.x - s * 0.4, c.y - s * 0.55),
+                Pos2::new(c.x + s * 0.6, c.y),
+                Pos2::new(c.x - s * 0.4, c.y + s * 0.55),
+            ];
+            painter.add(egui::Shape::convex_polygon(tri, col, Stroke::NONE));
+        }
+        StdIcon::PauseBars => {
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(c.x - s * 0.28, c.y), Vec2::new(s * 0.28, s * 1.1)),
+                0.5,
+                col,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(c.x + s * 0.28, c.y), Vec2::new(s * 0.28, s * 1.1)),
+                0.5,
+                col,
+            );
         }
     }
 }
