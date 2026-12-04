@@ -110,6 +110,10 @@ pub fn poll_in_flight_modifiers(ui: &egui::Ui, ui_state: &mut UiState) {
 }
 
 pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
+    // Alça azul de Arco/Setor: só oferecida quando não colide com as alças de escala.
+    if super::shapes_core::start_arc_handle_drag(ctx, pos) {
+        return;
+    }
     if let Some(bb) = ctx
         .ui_state
         .selection_bbox(&ctx.app.active_tab().doc.entities)

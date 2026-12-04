@@ -65,6 +65,9 @@ impl BeeWorksNativeApp {
                 self.ui_state.snap.popup_open = false;
                 return;
             }
+            if crate::tools::corner_round::cancel_drag(&mut self.app, &mut self.ui_state) {
+                return;
+            }
             if !matches!(self.ui_state.interaction, CanvasInteraction::Idle) {
                 if matches!(self.ui_state.interaction, CanvasInteraction::DrawingBezier { .. }) {
                     self.ui_state.preserve_active_bezier_draft();
@@ -90,6 +93,14 @@ impl BeeWorksNativeApp {
         }
 
         if ctx.text_edit_focused() || self.ui_state.modal.is_some() {
+            return;
+        }
+
+        // B-Spline: teclas da ferramenta em curso e da edição de CVs na `F10` têm prioridade
+        // sobre os atalhos globais (V, Espaço, Enter, Backspace, Tab, Num +/−).
+        if crate::tools::bspline::handle_drawing_keys(ctx, &mut self.app, &mut self.ui_state)
+            || crate::tools::bspline::handle_f10_keys(ctx, &mut self.app, &mut self.ui_state)
+        {
             return;
         }
 
@@ -241,8 +252,10 @@ impl BeeWorksNativeApp {
                     self.ui_state.recall_selection_group(slot, &ents);
                 }
             } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::NONE, Key::Enter)) {
-                if !matches!(self.ui_state.interaction, CanvasInteraction::DrawingBezier { .. })
-                    && self.ui_state.inline_dim_edit.is_none()
+                if !matches!(
+                    self.ui_state.interaction,
+                    CanvasInteraction::DrawingBezier { .. } | CanvasInteraction::DrawingBSpline { .. }
+                ) && self.ui_state.inline_dim_edit.is_none()
                     && !self.ui_state.show_welcome
                 {
                     clear_non_text_focus = true;
@@ -253,6 +266,7 @@ impl BeeWorksNativeApp {
                     self.ui_state.interaction,
                     CanvasInteraction::DrawingBezier { .. }
                         | CanvasInteraction::DrawingFreehand { .. }
+                        | CanvasInteraction::DrawingBSpline { .. }
                 )
             {
                 let mut dim_ids = self.ui_state.collect_selected_dim_ids();
@@ -576,6 +590,7 @@ impl eframe::App for BeeWorksNativeApp {
             self.ui_state.preserve_active_bezier_draft();
         }
         crate::tools::curves::flush_pending_bezier(&mut self.app, &mut self.ui_state);
+        crate::tools::bspline::flush_pending(&mut self.app, &mut self.ui_state);
         self.handle_shortcuts(&ctx);
 
         let bar_frame = egui::Frame::new()
@@ -629,7 +644,7 @@ impl eframe::App for BeeWorksNativeApp {
                     .inner_margin(egui::Margin::symmetric(5, 8)),
             )
             .show(ui, |ui| {
-                toolbar::show_toolbar(ui, &mut self.ui_state);
+                toolbar::show_toolbar(ui, &self.app, &mut self.ui_state);
             });
 
         egui::Panel::right("vertical_palette")
@@ -1512,4 +1527,956 @@ mod tests {
         });
         assert!(native.app.active_tab().dimensions.is_empty());
     }
+
+    // ---------------------------------------------------------------------
+    // Fase 04 — Primitivas Core (headless)
+    // ---------------------------------------------------------------------
+
+    fn phase04_native() -> (egui::Context, BeeWorksNativeApp, egui::Rect) {
+        let ctx = egui::Context::default();
+        let mut native = BeeWorksNativeApp {
+            app: AppState::new_demo(),
+            ui_state: UiState::default(),
+            worker: MachineWorkerHandle::spawn(),
+            theme_applied: true,
+        };
+        native.app.new_document("Fase04".into(), 600.0, 400.0);
+        native.ui_state.snap.enabled = false;
+        let vp = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        native.ui_state.last_viewport = Some(vp);
+        (ctx, native, vp)
+    }
+
+    fn with_tool_ctx(
+        ctx: &egui::Context,
+        native: &mut BeeWorksNativeApp,
+        vp: egui::Rect,
+        ctrl: bool,
+        shift: bool,
+        f: impl FnOnce(&mut crate::tools::ToolInputCtx<'_>),
+    ) {
+        let mut f = Some(f);
+        run_frame(ctx, egui::RawInput::default(), |ui| {
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: shift,
+                ctrl_down: ctrl,
+                alt_down: false,
+                secondary_down: false,
+            };
+            if let Some(f) = f.take() {
+                f(&mut tctx);
+            }
+        });
+    }
+
+    fn drag_gesture(tctx: &mut crate::tools::ToolInputCtx<'_>, from: bw_cad::Point2, path: &[bw_cad::Point2]) {
+        let vp = tctx.viewport;
+        let p0 = tctx.ui_state.camera.world_to_screen(from, vp);
+        crate::tools::dispatch_drag_started(tctx, p0, from, from);
+        let mut last = p0;
+        for w in path {
+            last = tctx.ui_state.camera.world_to_screen(*w, vp);
+            crate::tools::dispatch_dragged(tctx, last, *w);
+        }
+        crate::tools::dispatch_drag_stopped(tctx, Some(last));
+    }
+
+    fn press_escape(ctx: &egui::Context, native: &mut BeeWorksNativeApp) {
+        let esc = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        run_frame(ctx, esc, |ui| native.handle_shortcuts(ui.ctx()));
+    }
+
+    fn undo_depth(native: &BeeWorksNativeApp) -> usize {
+        native.app.active_tab().history.undo_depth()
+    }
+
+    #[test]
+    fn rect_tool_ctrl_shift_drag_creates_square_from_center_in_one_undo_step() {
+        let (ctx, mut native, vp) = phase04_native();
+        native.ui_state.set_active_tool(ToolKind::Rect);
+        let before = native.app.active_tab().doc.entities.len();
+        let depth = undo_depth(&native);
+        with_tool_ctx(&ctx, &mut native, vp, true, true, |tctx| {
+            drag_gesture(
+                tctx,
+                bw_cad::Point2::new(100.0, 100.0),
+                &[bw_cad::Point2::new(110.0, 104.0), bw_cad::Point2::new(120.0, 110.0)],
+            );
+        });
+        let doc = &native.app.active_tab().doc;
+        assert_eq!(doc.entities.len(), before + 1);
+        assert_eq!(undo_depth(&native), depth + 1, "exactly one checkpoint per creation");
+        let ent = doc.entities.last().expect("rect");
+        let rect = ent.rectangle_meta().expect("parametric rectangle");
+        assert!((rect.width - 40.0).abs() < 1e-9 && (rect.height - 40.0).abs() < 1e-9);
+        let bb = ent.path.bbox(0.01).expect("bbox");
+        assert!((bb.min_x - 80.0).abs() < 1e-6 && (bb.min_y - 80.0).abs() < 1e-6);
+        assert!((bb.max_x - 120.0).abs() < 1e-6 && (bb.max_y - 120.0).abs() < 1e-6);
+        // Corel: the tool stays active and the new object is selected.
+        assert_eq!(native.ui_state.active_tool, ToolKind::Rect);
+        assert_eq!(native.ui_state.selected_ids, vec![ent.id]);
+        assert!(matches!(native.ui_state.interaction, CanvasInteraction::Idle));
+
+        // Ellipse + Ctrl = perfect circle; Polygon + Ctrl = regular polygon; plain = fills box.
+        native.ui_state.set_active_tool(ToolKind::Ellipse);
+        with_tool_ctx(&ctx, &mut native, vp, true, false, |tctx| {
+            drag_gesture(
+                tctx,
+                bw_cad::Point2::new(200.0, 50.0),
+                &[bw_cad::Point2::new(260.0, 70.0)],
+            );
+        });
+        let e = *native
+            .app
+            .active_tab()
+            .doc
+            .entities
+            .last()
+            .and_then(|e| e.ellipse_meta())
+            .expect("ellipse meta");
+        assert!((e.rx - 30.0).abs() < 1e-9 && (e.ry - 30.0).abs() < 1e-9);
+
+        native.ui_state.set_active_tool(ToolKind::Polygon);
+        native.ui_state.tool_cfg.polygon_sides = 5;
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            drag_gesture(
+                tctx,
+                bw_cad::Point2::new(300.0, 200.0),
+                &[bw_cad::Point2::new(380.0, 240.0)],
+            );
+        });
+        let bb = native.app.active_tab().doc.entities.last().and_then(|e| e.path.bbox(0.01)).expect("bb");
+        assert!((bb.width() - 80.0).abs() < 1e-6 && (bb.height() - 40.0).abs() < 1e-6);
+        with_tool_ctx(&ctx, &mut native, vp, true, false, |tctx| {
+            drag_gesture(
+                tctx,
+                bw_cad::Point2::new(300.0, 300.0),
+                &[bw_cad::Point2::new(340.0, 310.0)],
+            );
+        });
+        let poly = *native
+            .app
+            .active_tab()
+            .doc
+            .entities
+            .last()
+            .and_then(|e| e.polygon_meta())
+            .expect("polygon meta");
+        assert!(poly.frame.m[1].abs() < 1e-12 && poly.frame.m[2].abs() < 1e-12);
+        assert!((poly.frame.m[0] - 1.0).abs() < 1e-12 && (poly.frame.m[3] - 1.0).abs() < 1e-12);
+        assert_eq!(native.app.active_tab().history.undo_depth(), depth + 4);
+    }
+
+    #[test]
+    fn esc_cancels_shape_drag_and_three_point_flow_without_checkpoint() {
+        let (ctx, mut native, vp) = phase04_native();
+        let before = native.app.active_tab().doc.entities.len();
+        let depth = undo_depth(&native);
+
+        native.ui_state.set_active_tool(ToolKind::Ellipse);
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            let w0 = bw_cad::Point2::new(50.0, 50.0);
+            let p0 = tctx.ui_state.camera.world_to_screen(w0, vp);
+            crate::tools::dispatch_drag_started(tctx, p0, w0, w0);
+            crate::tools::dispatch_dragged(tctx, p0, bw_cad::Point2::new(90.0, 80.0));
+        });
+        assert!(matches!(native.ui_state.interaction, CanvasInteraction::DrawingShape { .. }));
+        press_escape(&ctx, &mut native);
+        assert!(matches!(native.ui_state.interaction, CanvasInteraction::Idle));
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            crate::tools::dispatch_drag_stopped(tctx, None);
+        });
+
+        native.ui_state.set_active_tool(ToolKind::Rect3Pt);
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            drag_gesture(
+                tctx,
+                bw_cad::Point2::new(50.0, 50.0),
+                &[bw_cad::Point2::new(90.0, 50.0)],
+            );
+        });
+        assert!(matches!(
+            &native.ui_state.interaction,
+            CanvasInteraction::Picking3Points { pts, .. } if pts.len() == 2
+        ));
+        press_escape(&ctx, &mut native);
+        assert!(matches!(native.ui_state.interaction, CanvasInteraction::Idle));
+        assert_eq!(native.ui_state.active_tool, ToolKind::Rect3Pt, "Esc only cancels the gesture");
+        assert_eq!(native.app.active_tab().doc.entities.len(), before);
+        assert_eq!(undo_depth(&native), depth);
+    }
+
+    #[test]
+    fn three_point_rect_locks_base_to_15_degrees_and_commits_on_height_click() {
+        let (ctx, mut native, vp) = phase04_native();
+        native.ui_state.set_active_tool(ToolKind::Rect3Pt);
+        let depth = undo_depth(&native);
+        let p1 = bw_cad::Point2::new(100.0, 100.0);
+        // Base drag with Ctrl: (30, -8) is ~14.9° and must lock to exactly 15° (screen-up).
+        with_tool_ctx(&ctx, &mut native, vp, true, false, |tctx| {
+            drag_gesture(tctx, p1, &[bw_cad::Point2::new(130.0, 92.0)]);
+        });
+        let CanvasInteraction::Picking3Points { pts, .. } = native.ui_state.interaction.clone() else {
+            panic!("expected height stage after base drag");
+        };
+        assert_eq!(pts.len(), 2);
+        let ang = (pts[1].y - pts[0].y).atan2(pts[1].x - pts[0].x).to_degrees();
+        assert!((ang + 15.0).abs() < 1e-9, "base angle {ang}");
+        let base_len = pts[0].distance_to(pts[1]);
+
+        // Height click 20 mm perpendicular to the base.
+        let n = bw_cad::Point2::new(-(pts[1].y - pts[0].y) / base_len, (pts[1].x - pts[0].x) / base_len);
+        let p3 = bw_cad::Point2::new(pts[1].x + n.x * 20.0, pts[1].y + n.y * 20.0);
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            let sp = tctx.ui_state.camera.world_to_screen(p3, vp);
+            crate::tools::dispatch_clicked(tctx, sp, p3, p3);
+        });
+        let ent = native.app.active_tab().doc.entities.last().expect("rect");
+        let rect = ent.rectangle_meta().expect("3-point rect stays parametric");
+        assert!((rect.width - base_len).abs() < 1e-9);
+        assert!((rect.height - 20.0).abs() < 1e-9);
+        assert_eq!(undo_depth(&native), depth + 1);
+        assert!(matches!(native.ui_state.interaction, CanvasInteraction::Idle));
+        assert_eq!(native.ui_state.active_tool, ToolKind::Rect3Pt);
+    }
+
+    #[test]
+    fn ellipse_blue_handle_drag_makes_arc_outside_pie_inside_with_one_undo_step_each() {
+        let (ctx, mut native, vp) = phase04_native();
+        let meta = bw_cad::EllipseMeta::axis_aligned(200.0, 150.0, 40.0, 25.0).expect("ellipse");
+        native
+            .app
+            .add_primitive(bw_app::AddPrimitiveReq {
+                meta: bw_cad::EntitySourceMeta::EllipseArc(meta),
+                corner_radii: None,
+                corner_style: bw_cad::CornerStyle::Fillet,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("add ellipse");
+        let id = native.app.active_tab().doc.entities.last().expect("ent").id;
+        native.ui_state.selected_ids = vec![id];
+
+        // Pick: the 0° handle overlaps the MidRight scale handle -> not offered (no hijack).
+        native.ui_state.set_active_tool(ToolKind::Select);
+        native.ui_state.selected_ids = vec![id];
+        assert!(crate::tools::shapes_core::visible_arc_handles(&native.app, &native.ui_state, vp).is_empty());
+        // F10 and the Ellipse tool always offer it.
+        native.ui_state.set_active_tool(ToolKind::NodeEdit);
+        native.ui_state.selected_ids = vec![id];
+        assert_eq!(crate::tools::shapes_core::visible_arc_handles(&native.app, &native.ui_state, vp).len(), 1);
+        native.ui_state.set_active_tool(ToolKind::Ellipse);
+        native.ui_state.selected_ids = vec![id];
+        let handles = crate::tools::shapes_core::visible_arc_handles(&native.app, &native.ui_state, vp);
+        assert_eq!(handles.len(), 1);
+        let handle_screen = handles[0].3;
+
+        let depth = undo_depth(&native);
+        let before = native.app.active_tab().doc.entities.len();
+        let outside = |deg: f64| {
+            let r = deg.to_radians();
+            bw_cad::Point2::new(200.0 + 60.0 * r.cos(), 150.0 - 40.0 * r.sin())
+        };
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            let start_world = tctx.ui_state.camera.screen_to_world(handle_screen, vp);
+            crate::tools::dispatch_drag_started(tctx, handle_screen, start_world, start_world);
+            assert!(matches!(
+                tctx.ui_state.interaction,
+                CanvasInteraction::DraggingEllipseArc { .. }
+            ));
+            for deg in [20.0, 45.0, 70.0, 90.0] {
+                crate::tools::dispatch_dragged(tctx, handle_screen, outside(deg));
+            }
+            crate::tools::dispatch_drag_stopped(tctx, Some(handle_screen));
+        });
+        let ent = native.app.active_tab().doc.entity(id).expect("ellipse");
+        let arc = *ent.ellipse_meta().expect("still parametric");
+        assert_eq!(arc.mode, bw_cad::EllipseMode::Arc);
+        assert!((arc.rx - 40.0).abs() < 1e-12 && (arc.ry - 25.0).abs() < 1e-12);
+        let c = arc.center_world();
+        assert!((c.x - 200.0).abs() < 1e-12 && (c.y - 150.0).abs() < 1e-12);
+        assert!(!arc.is_full_geometry());
+        assert_eq!(undo_depth(&native), depth + 1, "whole drag = one undo step");
+        assert_eq!(native.app.active_tab().doc.entities.len(), before, "edited in place");
+
+        // Drag the End handle inside the ellipse -> Pie (Setor), with Ctrl snapping to 15°.
+        let end_world = arc.arc_handles_world().1;
+        let end_screen = native.ui_state.camera.world_to_screen(end_world, vp);
+        let inside = |deg: f64| {
+            let r = deg.to_radians();
+            bw_cad::Point2::new(200.0 + 20.0 * r.cos(), 150.0 - 12.0 * r.sin())
+        };
+        with_tool_ctx(&ctx, &mut native, vp, true, false, |tctx| {
+            crate::tools::dispatch_drag_started(tctx, end_screen, end_world, end_world);
+            for deg in [arc.end_deg - 5.0, arc.end_deg - 20.0, arc.end_deg - 31.0] {
+                crate::tools::dispatch_dragged(tctx, end_screen, inside(deg));
+            }
+            crate::tools::dispatch_drag_stopped(tctx, Some(end_screen));
+        });
+        let pie = *native.app.active_tab().doc.entity(id).and_then(|e| e.ellipse_meta()).expect("pie");
+        assert_eq!(pie.mode, bw_cad::EllipseMode::Pie);
+        assert!((pie.end_deg / 15.0 - (pie.end_deg / 15.0).round()).abs() < 1e-9, "Ctrl snaps to 15°");
+        assert_eq!(undo_depth(&native), depth + 2);
+
+        // "Elipse Completa" in the bar reverts in place, keeping the same entity.
+        native
+            .app
+            .update_ellipse_arc_params(bw_app::UpdateEllipseArcReq {
+                ids: vec![id],
+                mode: Some(bw_cad::EllipseMode::Full),
+                start_deg: None,
+                end_deg: None,
+                swap_direction: false,
+                merge_with_previous: false,
+            })
+            .expect("full");
+        let full = native.app.active_tab().doc.entity(id).expect("same entity");
+        assert!(full.ellipse_meta().expect("meta").is_full_geometry());
+    }
+
+    #[test]
+    fn shape_tool_double_click_selects_all_equivalent_primitives() {
+        let (_ctx, mut native, _vp) = phase04_native();
+        let mut ell_ids = Vec::new();
+        for i in 0..3 {
+            let m = bw_cad::EllipseMeta::axis_aligned(50.0 + 40.0 * i as f64, 60.0, 10.0, 8.0)
+                .expect("ellipse");
+            native
+                .app
+                .add_primitive(bw_app::AddPrimitiveReq {
+                    meta: bw_cad::EntitySourceMeta::EllipseArc(m),
+                    corner_radii: None,
+                    corner_style: bw_cad::CornerStyle::Fillet,
+                    pen_index: 0,
+                    name: None,
+                })
+                .expect("ellipse");
+            ell_ids.push(native.app.active_tab().doc.entities.last().expect("e").id);
+        }
+        let rect = bw_cad::RectangleMeta::axis_aligned(10.0, 200.0, 30.0, 20.0).expect("rect");
+        native
+            .app
+            .add_primitive(bw_app::AddPrimitiveReq {
+                meta: bw_cad::EntitySourceMeta::Rectangle(rect),
+                corner_radii: Some([0.0; 4]),
+                corner_style: bw_cad::CornerStyle::Fillet,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("rect");
+        // A converted ellipse (Ctrl+Q) is no longer an ellipse.
+        native.app.convert_to_curves(&[ell_ids[2]]);
+
+        let n = crate::ui::primitive_bar::select_all_of_tool_kind(
+            &native.app,
+            &mut native.ui_state,
+            ToolKind::Ellipse3Pt,
+        );
+        assert_eq!(n, 2);
+        assert_eq!(native.ui_state.selected_ids, ell_ids[..2].to_vec());
+        assert_eq!(native.ui_state.active_tool, ToolKind::Select);
+        let n = crate::ui::primitive_bar::select_all_of_tool_kind(
+            &native.app,
+            &mut native.ui_state,
+            ToolKind::Rect,
+        );
+        assert_eq!(n, 1);
+    }
+
+
+    // -----------------------------------------------------------------------
+    // Fase 05: B-Spline, glifos, Espiral com expansão e cantos vivos
+    // -----------------------------------------------------------------------
+
+    fn press_key(ctx: &egui::Context, native: &mut BeeWorksNativeApp, key: Key, modifiers: Modifiers) {
+        let raw = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        run_frame(ctx, raw, |ui| native.handle_shortcuts(ui.ctx()));
+    }
+
+    fn click_world(tctx: &mut crate::tools::ToolInputCtx<'_>, w: bw_cad::Point2) {
+        let pos = tctx.ui_state.camera.world_to_screen(w, tctx.viewport);
+        crate::tools::dispatch_clicked(tctx, pos, w, w);
+    }
+
+    fn drawing_cvs(native: &BeeWorksNativeApp) -> Vec<bw_cad::BSplineCv> {
+        match &native.ui_state.interaction {
+            CanvasInteraction::DrawingBSpline { cvs, .. } => cvs.clone(),
+            other => panic!("expected DrawingBSpline, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bspline_tool_keys_right_drag_close_and_single_undo_step() {
+        let (ctx, mut native, vp) = phase04_native();
+        native.ui_state.set_active_tool(ToolKind::BSpline);
+        let p = bw_cad::Point2::new;
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            click_world(tctx, p(100.0, 100.0));
+            click_world(tctx, p(140.0, 60.0));
+            click_world(tctx, p(180.0, 110.0));
+        });
+        let cvs = drawing_cvs(&native);
+        assert_eq!(cvs.iter().map(|c| c.clamped).collect::<Vec<_>>(), vec![true, false, true]);
+        // V toggles the last CV (floating), Backspace removes it.
+        press_key(&ctx, &mut native, Key::V, Modifiers::NONE);
+        assert!(!drawing_cvs(&native)[2].clamped);
+        press_key(&ctx, &mut native, Key::Backspace, Modifiers::NONE);
+        let cvs = drawing_cvs(&native);
+        assert_eq!(cvs.len(), 2);
+        assert!(cvs[1].clamped, "new last CV is the clamped end again");
+        // Right button held + move translates every CV in flight.
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            tctx.secondary_down = true;
+            drag_gesture(tctx, p(300.0, 300.0), &[p(305.0, 302.0), p(310.0, 310.0)]);
+        });
+        let cvs = drawing_cvs(&native);
+        assert_eq!(cvs.len(), 2, "right drag never adds CVs");
+        assert_eq!(cvs[0].pos, p(110.0, 110.0));
+        assert_eq!(cvs[1].pos, p(150.0, 70.0));
+        // Enter finishes open: 1 entity, 1 undo step, tool stays active, new curve selected.
+        let before = native.app.active_tab().doc.entities.len();
+        let depth = undo_depth(&native);
+        press_key(&ctx, &mut native, Key::Enter, Modifiers::NONE);
+        let doc = &native.app.active_tab().doc;
+        assert_eq!(doc.entities.len(), before + 1);
+        assert_eq!(undo_depth(&native), depth + 1);
+        let ent = doc.entities.last().expect("bspline");
+        assert_eq!(ent.bspline_meta().expect("meta").control_points.len(), 2);
+        assert_eq!(native.ui_state.active_tool, ToolKind::BSpline);
+        assert_eq!(native.ui_state.selected_ids, vec![ent.id]);
+        assert!(matches!(native.ui_state.interaction, CanvasInteraction::Idle));
+
+        // Closed: 3 CVs, then Space with the cursor on the 1st CV closes the curve.
+        native.ui_state.selected_ids.clear();
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            click_world(tctx, p(300.0, 100.0));
+            click_world(tctx, p(360.0, 100.0));
+            click_world(tctx, p(330.0, 150.0));
+        });
+        if let CanvasInteraction::DrawingBSpline { cur_world, .. } = &mut native.ui_state.interaction {
+            *cur_world = p(300.5, 100.2);
+        }
+        press_key(&ctx, &mut native, Key::Space, Modifiers::NONE);
+        let ent = native.app.active_tab().doc.entities.last().expect("closed");
+        let meta = ent.bspline_meta().expect("meta");
+        assert!(meta.closed && meta.control_points.len() == 3);
+        assert!(meta.control_points.iter().all(|c| !c.clamped), "periodic closed curve");
+        assert!(ent.path.subpaths[0].closed);
+
+        // Esc cancels without creating anything.
+        let before = native.app.active_tab().doc.entities.len();
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            click_world(tctx, p(50.0, 300.0));
+            click_world(tctx, p(90.0, 320.0));
+        });
+        press_escape(&ctx, &mut native);
+        assert!(matches!(native.ui_state.interaction, CanvasInteraction::Idle));
+        assert_eq!(native.app.active_tab().doc.entities.len(), before);
+        // Switching tools mid-curve finishes it (Corel).
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            click_world(tctx, p(50.0, 300.0));
+            click_world(tctx, p(90.0, 320.0));
+        });
+        native.ui_state.set_active_tool(ToolKind::Select);
+        crate::tools::bspline::flush_pending(&mut native.app, &mut native.ui_state);
+        assert_eq!(native.app.active_tab().doc.entities.len(), before + 1);
+    }
+
+    #[test]
+    fn bspline_extension_from_selected_end_and_f10_cv_editing() {
+        let (ctx, mut native, vp) = phase04_native();
+        let p = bw_cad::Point2::new;
+        let ws = native
+            .app
+            .add_bspline(bw_app::AddBSplineReq {
+                control_points: vec![
+                    bw_cad::BSplineCv::clamped(p(100.0, 100.0)),
+                    bw_cad::BSplineCv::floating(p(150.0, 60.0)),
+                    bw_cad::BSplineCv::clamped(p(200.0, 100.0)),
+                ],
+                closed: false,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("bspline");
+        let id = ws.entities.last().expect("e").id;
+        native.ui_state.selected_ids = vec![id];
+        native.ui_state.set_active_tool(ToolKind::BSpline);
+        // Click on the last CV continues the curve; Enter commits in one undo step.
+        let depth = undo_depth(&native);
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            click_world(tctx, p(200.0, 100.0));
+            click_world(tctx, p(250.0, 140.0));
+        });
+        assert!(matches!(
+            native.ui_state.interaction,
+            CanvasInteraction::DrawingBSpline {
+                extend: Some((eid, bw_cad::BSplineEnd::End)),
+                ..
+            } if eid == id
+        ));
+        press_key(&ctx, &mut native, Key::Enter, Modifiers::NONE);
+        assert_eq!(undo_depth(&native), depth + 1);
+        let meta = |n: &BeeWorksNativeApp| {
+            n.app
+                .active_tab()
+                .doc
+                .entity(id)
+                .and_then(|e| e.bspline_meta())
+                .cloned()
+                .expect("meta")
+        };
+        let m = meta(&native);
+        assert_eq!(m.control_points.len(), 4);
+        assert_eq!(m.control_points[3].pos, p(250.0, 140.0));
+        assert!(!m.control_points[2].clamped, "joined end continues smoothly");
+
+        // F10: drag CV 1 (live, 1 undo step for the whole gesture).
+        native.ui_state.set_active_tool(ToolKind::NodeEdit);
+        let depth = undo_depth(&native);
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            drag_gesture(tctx, p(150.0, 60.0), &[p(152.0, 50.0), p(155.0, 40.0)]);
+        });
+        assert_eq!(undo_depth(&native), depth + 1);
+        assert_eq!(meta(&native).control_points[1].pos, p(155.0, 40.0));
+        assert_eq!(native.ui_state.bspline_selected_cv, Some((id, 1)));
+        // Tab cycles, Num+ inserts after the active CV, Num- removes, V toggles clamped.
+        press_key(&ctx, &mut native, Key::Tab, Modifiers::NONE);
+        assert_eq!(native.ui_state.bspline_selected_cv, Some((id, 2)));
+        press_key(&ctx, &mut native, Key::Tab, Modifiers::SHIFT);
+        assert_eq!(native.ui_state.bspline_selected_cv, Some((id, 1)));
+        let depth = undo_depth(&native);
+        press_key(&ctx, &mut native, Key::Plus, Modifiers::NONE);
+        assert_eq!(meta(&native).control_points.len(), 5);
+        assert_eq!(native.ui_state.bspline_selected_cv, Some((id, 2)));
+        press_key(&ctx, &mut native, Key::V, Modifiers::NONE);
+        assert!(meta(&native).control_points[2].clamped);
+        assert_eq!(native.ui_state.active_tool, ToolKind::NodeEdit, "V did not switch to Pick");
+        press_key(&ctx, &mut native, Key::Minus, Modifiers::NONE);
+        assert_eq!(meta(&native).control_points.len(), 4);
+        assert_eq!(undo_depth(&native), depth + 3);
+        // Ctrl+Q ends parametric editing.
+        native.app.convert_to_curves(&[id]);
+        assert!(native.app.active_tab().doc.entity(id).expect("e").bspline_meta().is_none());
+    }
+
+    #[test]
+    fn glyph_handle_spiral_expansion_impact_and_live_corner_rounding() {
+        let (ctx, mut native, vp) = phase04_native();
+        let p = bw_cad::Point2::new;
+        // Common shape: created parametric, tool stays active, glyph drag = 1 undo step.
+        native.ui_state.set_active_tool(ToolKind::CommonShape);
+        native.ui_state.tool_cfg.common_shape = bw_cad::CommonShapeKind::Arrow;
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            drag_gesture(tctx, p(100.0, 100.0), &[p(160.0, 140.0)]);
+        });
+        assert_eq!(native.ui_state.active_tool, ToolKind::CommonShape);
+        let id = *native.ui_state.selected_ids.first().expect("selected");
+        let meta = *native
+            .app
+            .active_tab()
+            .doc
+            .entity(id)
+            .and_then(|e| e.common_shape_meta())
+            .expect("parametric arrow");
+        let g = meta.glyph_world().expect("glyph");
+        let depth = undo_depth(&native);
+        let target = p(g.x + 6.0, g.y + 4.0);
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            drag_gesture(tctx, g, &[p(g.x + 3.0, g.y + 2.0), target]);
+        });
+        assert_eq!(undo_depth(&native), depth + 1);
+        let after = *native
+            .app
+            .active_tab()
+            .doc
+            .entity(id)
+            .and_then(|e| e.common_shape_meta())
+            .expect("still parametric");
+        let expected = meta.glyph_from_world(target).expect("glyph");
+        assert!((after.glyph[0] - expected[0]).abs() < 1e-9);
+        assert!((after.glyph[1] - expected[1]).abs() < 1e-9);
+
+        // Logarithmic spiral with expansion fills the dragged box exactly.
+        native.ui_state.set_active_tool(ToolKind::Spiral);
+        native.ui_state.tool_cfg.spiral_log = true;
+        native.ui_state.tool_cfg.spiral_expansion = 90.0;
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            drag_gesture(tctx, p(300.0, 100.0), &[p(380.0, 150.0)]);
+        });
+        let sp = native.app.active_tab().doc.entities.last().expect("spiral");
+        let bb = bw_cad::exact_bbox(&sp.path).expect("bb");
+        assert!((bb.width() - 80.0).abs() < 1e-6 && (bb.height() - 50.0).abs() < 1e-6);
+        assert_eq!(native.ui_state.active_tool, ToolKind::Spiral);
+
+        // Impact: parametric with live rays.
+        native.ui_state.set_active_tool(ToolKind::Impact);
+        with_tool_ctx(&ctx, &mut native, vp, false, false, |tctx| {
+            drag_gesture(tctx, p(100.0, 250.0), &[p(180.0, 330.0)]);
+        });
+        let imp = native.app.active_tab().doc.entities.last().expect("impact");
+        assert!(imp.impact_meta().is_some());
+
+        // Corner rounding of a free triangle from the property bar API: live, never cumulative.
+        let tri = native.app.active_tab_mut().doc.add_entity(
+            0,
+            bw_cad::Path2D::polyline(&[p(400.0, 300.0), p(460.0, 300.0), p(430.0, 350.0)], true)
+                .expect("tri"),
+            None,
+        );
+        native.ui_state.selected_ids = vec![tri];
+        native.ui_state.prop_buf.synced_hash = u64::MAX;
+        native.ui_state.sync_prop_buffers(&native.app.active_tab().doc);
+        assert!(native.ui_state.prop_buf.corner_candidates);
+        assert!(!native.ui_state.prop_buf.corner_single_rect);
+        let depth = undo_depth(&native);
+        for (i, r) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+            native
+                .app
+                .set_corner_rounding(bw_app::SetCornerRoundingReq {
+                    ids: vec![tri],
+                    radius_mm: Some(r),
+                    style: None,
+                    merge_with_previous: i > 0,
+                })
+                .expect("round");
+        }
+        assert_eq!(undo_depth(&native), depth + 1);
+        native.ui_state.prop_buf.synced_hash = u64::MAX;
+        native.ui_state.sync_prop_buffers(&native.app.active_tab().doc);
+        assert_eq!(native.ui_state.prop_buf.radii4, [3.0; 4]);
+        // Mixed selection shows "—".
+        native.ui_state.selected_ids = vec![tri, id];
+        native.ui_state.prop_buf.synced_hash = u64::MAX;
+        native.ui_state.sync_prop_buffers(&native.app.active_tab().doc);
+        assert!(native.ui_state.prop_buf.corners_ambiguous);
+    }
+
+    #[test]
+    fn graph_paper_ctrl_square_shift_center_without_duplicate_lines() {
+        let (ctx, mut native, vp) = phase04_native();
+        let p = bw_cad::Point2::new;
+        native.ui_state.set_active_tool(ToolKind::GraphPaper);
+        native.ui_state.tool_cfg.grid_cols = 4;
+        native.ui_state.tool_cfg.grid_rows = 3;
+        let depth = undo_depth(&native);
+        with_tool_ctx(&ctx, &mut native, vp, true, true, |tctx| {
+            drag_gesture(tctx, p(200.0, 200.0), &[p(210.0, 204.0), p(220.0, 210.0)]);
+        });
+        assert_eq!(undo_depth(&native), depth + 1);
+        let ent = native.app.active_tab().doc.entities.last().expect("grid");
+        let bb = ent.path.bbox(0.01).expect("bb");
+        assert!((bb.min_x - 180.0).abs() < 1e-6 && (bb.max_x - 220.0).abs() < 1e-6);
+        assert!((bb.min_y - 180.0).abs() < 1e-6 && (bb.max_y - 220.0).abs() < 1e-6);
+        // 1 frame + 3 vertical + 2 horizontal dividers: shared edges are never duplicated.
+        assert_eq!(ent.path.subpaths.len(), 6);
+        assert_eq!(native.ui_state.active_tool, ToolKind::GraphPaper);
+    }
+
+    /// Arrasta a bolinha `handle_idx` por `dist` mm ao longo da bissetriz; devolve o raio esperado.
+    fn drag_round_ball(
+        ctx: &egui::Context,
+        native: &mut BeeWorksNativeApp,
+        vp: egui::Rect,
+        handle_idx: usize,
+        dist: f64,
+        finish: bool,
+        ctrl: bool,
+    ) -> f64 {
+        let handles = crate::tools::corner_round::visible_handles(&native.app, &native.ui_state, vp);
+        let (id, corner, screen) = handles[handle_idx];
+        let grab = native.ui_state.camera.screen_to_world(screen, vp);
+        let start_r = native
+            .app
+            .active_tab()
+            .doc
+            .entity(id)
+            .map_or(0.0, |e| e.corner_round_at(corner.subpath, corner.node));
+        let style = native
+            .app
+            .active_tab()
+            .doc
+            .entity(id)
+            .map(|e| e.corner_style)
+            .expect("entity");
+        let mid = bw_cad::Point2::new(
+            grab.x + corner.bisector.x * dist * 0.5,
+            grab.y + corner.bisector.y * dist * 0.5,
+        );
+        let end = bw_cad::Point2::new(
+            grab.x + corner.bisector.x * dist,
+            grab.y + corner.bisector.y * dist,
+        );
+        let offset = crate::tools::corner_round::min_offset_mm(&native.ui_state);
+        let expected =
+            crate::tools::corner_round::radius_for_drag(&corner, style, offset, grab, start_r, end);
+        with_tool_ctx(ctx, native, vp, ctrl, false, |tctx| {
+            crate::tools::dispatch_drag_started(tctx, screen, grab, grab);
+            assert!(matches!(
+                tctx.ui_state.interaction,
+                CanvasInteraction::DraggingRoundCorner { .. }
+            ));
+            for w in [mid, end] {
+                let s = tctx.ui_state.camera.world_to_screen(w, vp);
+                crate::tools::dispatch_dragged(tctx, s, w);
+            }
+            if finish {
+                let s = tctx.ui_state.camera.world_to_screen(end, vp);
+                crate::tools::dispatch_drag_stopped(tctx, Some(s));
+            }
+        });
+        expected
+    }
+
+    #[test]
+    fn corner_ball_handle_rounds_polygon_star_and_free_curve_live_with_one_undo_step() {
+        let (ctx, mut native, vp) = phase04_native();
+        let p = bw_cad::Point2::new;
+        native
+            .app
+            .add_polygon(bw_app::AddPolygonReq {
+                cx: 300.0,
+                cy: 200.0,
+                radius: 60.0,
+                sides: 6,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("hexagon");
+        let hex = native.app.active_tab().doc.entities.last().expect("hex").id;
+        native.ui_state.set_active_tool(ToolKind::NodeEdit);
+        native.ui_state.selected_ids = vec![hex];
+
+        // Uma bolinha por canto vivo; fora da `F10` elas não aparecem.
+        assert_eq!(
+            crate::tools::corner_round::visible_handles(&native.app, &native.ui_state, vp).len(),
+            6
+        );
+        native.ui_state.active_tool = ToolKind::Select;
+        assert!(crate::tools::corner_round::visible_handles(&native.app, &native.ui_state, vp).is_empty());
+        native.ui_state.active_tool = ToolKind::NodeEdit;
+
+        let depth = undo_depth(&native);
+        let expected = drag_round_ball(&ctx, &mut native, vp, 0, 8.0, true, false);
+        assert!(expected > 1.0, "radius {expected}");
+        assert_eq!(undo_depth(&native), depth + 1, "one undo step per drag");
+        assert!(matches!(native.ui_state.interaction, CanvasInteraction::Idle));
+        {
+            let ent = native.app.active_tab().doc.entity(hex).expect("hex");
+            assert!(ent.polygon_meta().is_some(), "stays parametric");
+            assert!((ent.corner_round_radius() - expected).abs() < 1e-9);
+            assert_eq!(bw_cad::count_sharp_corners(&ent.path), 0, "all 6 corners rounded");
+        }
+        // A bolinha acompanha o raio: fica no centro do arco (Filete).
+        let handles = crate::tools::corner_round::visible_handles(&native.app, &native.ui_state, vp);
+        assert_eq!(handles.len(), 6);
+        let c = handles[0].1;
+        let offset = crate::tools::corner_round::min_offset_mm(&native.ui_state);
+        let ball = c.handle_point(expected, bw_cad::CornerStyle::Fillet, offset);
+        let s = native.ui_state.camera.world_to_screen(ball, vp);
+        assert!(s.distance(handles[0].2) < 0.5);
+        // Segue o cursor 1:1: a bolinha termina onde o arrasto terminou (8 mm além do início).
+        let start_ball = c.handle_point(0.0, bw_cad::CornerStyle::Fillet, offset);
+        assert!((ball.distance_to(start_ball) - 8.0).abs() < 1e-6);
+        // Sem afastamento é exatamente o centro do arco do Filete.
+        let center = c.handle_point(expected, bw_cad::CornerStyle::Fillet, 0.0);
+        assert!((center.distance_to(c.pos) - expected / c.half_angle.sin()).abs() < 1e-9);
+
+        // Segundo arrasto (para dentro) parte do raio atual (modo delta) e reduz.
+        let smaller = drag_round_ball(&ctx, &mut native, vp, 2, -3.0, true, false);
+        assert!(smaller < expected);
+        assert_eq!(undo_depth(&native), depth + 2);
+
+        // Esc no meio do arrasto desfaz o gesto inteiro sem deixar passo extra.
+        let _ = drag_round_ball(&ctx, &mut native, vp, 1, 10.0, false, false);
+        press_escape(&ctx, &mut native);
+        assert!(matches!(native.ui_state.interaction, CanvasInteraction::Idle));
+        assert_eq!(undo_depth(&native), depth + 2);
+        let r_now = native.app.active_tab().doc.entity(hex).expect("hex").corner_round_radius();
+        assert!((r_now - smaller).abs() < 1e-9);
+
+        // Estrela: pontas e vales (côncavos) têm bolinha e todos arredondam.
+        native
+            .app
+            .add_polygon_star(bw_app::AddPolygonStarReq {
+                cx: 120.0,
+                cy: 200.0,
+                radius: 60.0,
+                kind: bw_cad::PolygonKind::Star,
+                points: 6,
+                sharpness: 50,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("star");
+        let star = native.app.active_tab().doc.entities.last().expect("star").id;
+        native.ui_state.selected_ids = vec![star];
+        let n = crate::tools::corner_round::visible_handles(&native.app, &native.ui_state, vp).len();
+        assert_eq!(n, 12);
+        let r = drag_round_ball(&ctx, &mut native, vp, 0, 4.0, true, false);
+        let ent = native.app.active_tab().doc.entity(star).expect("star");
+        assert!((ent.corner_round_radius() - r).abs() < 1e-9 && r > 0.0);
+        assert_eq!(bw_cad::count_sharp_corners(&ent.path), 0);
+
+        // Curva livre (sem meta): arredondamento vivo sobre a base; retângulo com raios não usa.
+        let tri = native.app.active_tab_mut().doc.add_entity(
+            0,
+            bw_cad::Path2D::polyline(&[p(400.0, 300.0), p(470.0, 300.0), p(435.0, 360.0)], true)
+                .expect("tri"),
+            None,
+        );
+        native.ui_state.selected_ids = vec![tri];
+        assert_eq!(
+            crate::tools::corner_round::visible_handles(&native.app, &native.ui_state, vp).len(),
+            3
+        );
+        let r = drag_round_ball(&ctx, &mut native, vp, 1, 5.0, true, false);
+        let ent = native.app.active_tab().doc.entity(tri).expect("tri");
+        assert!((ent.corner_round_radius() - r).abs() < 1e-9 && r > 0.0);
+        assert_eq!(ent.unrounded_path().subpaths[0].nodes.len(), 3, "base kept for re-editing");
+    }
+
+    #[test]
+    fn corner_ball_with_ctrl_rounds_only_the_grabbed_corner_like_rectangles() {
+        let (ctx, mut native, vp) = phase04_native();
+        native
+            .app
+            .add_polygon(bw_app::AddPolygonReq {
+                cx: 300.0,
+                cy: 200.0,
+                radius: 60.0,
+                sides: 6,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("hexagon");
+        let hex = native.app.active_tab().doc.entities.last().expect("hex").id;
+        native.ui_state.set_active_tool(ToolKind::NodeEdit);
+        native.ui_state.selected_ids = vec![hex];
+        let corners: Vec<(usize, usize)> =
+            crate::tools::corner_round::visible_handles(&native.app, &native.ui_state, vp)
+                .iter()
+                .map(|(_, c, _)| (c.subpath, c.node))
+                .collect();
+        assert_eq!(corners.len(), 6);
+        let radius_at = |native: &BeeWorksNativeApp, k: (usize, usize)| {
+            native
+                .app
+                .active_tab()
+                .doc
+                .entity(hex)
+                .expect("hex")
+                .corner_round_at(k.0, k.1)
+        };
+
+        // Ctrl: só o canto agarrado arredonda; os outros 5 continuam vivos. 1 Undo por gesto.
+        let depth = undo_depth(&native);
+        let r1 = drag_round_ball(&ctx, &mut native, vp, 0, 8.0, true, true);
+        assert!(r1 > 1.0);
+        assert_eq!(undo_depth(&native), depth + 1);
+        assert!((radius_at(&native, corners[0]) - r1).abs() < 1e-9);
+        for k in &corners[1..] {
+            assert_eq!(radius_at(&native, *k), 0.0);
+        }
+        {
+            let ent = native.app.active_tab().doc.entity(hex).expect("hex");
+            assert!(ent.polygon_meta().is_some(), "stays parametric");
+            assert_eq!(bw_cad::count_sharp_corners(&ent.path), 5);
+        }
+        // A bolinha desse canto acompanha o raio individual; as outras ficam no afastamento base.
+        let offset = crate::tools::corner_round::min_offset_mm(&native.ui_state);
+        let handles = crate::tools::corner_round::visible_handles(&native.app, &native.ui_state, vp);
+        let (_, c0, s0) = handles[0];
+        let want = native
+            .ui_state
+            .camera
+            .world_to_screen(c0.handle_point(r1, bw_cad::CornerStyle::Fillet, offset), vp);
+        assert!(s0.distance(want) < 0.5);
+        let (_, c1, s1) = handles[1];
+        let base = native
+            .ui_state
+            .camera
+            .world_to_screen(c1.handle_point(0.0, bw_cad::CornerStyle::Fillet, offset), vp);
+        assert!(s1.distance(base) < 0.5);
+
+        // Segundo canto com Ctrl: individual independente.
+        let r2 = drag_round_ball(&ctx, &mut native, vp, 3, 4.0, true, true);
+        assert!((radius_at(&native, corners[3]) - r2).abs() < 1e-9);
+        assert!((radius_at(&native, corners[0]) - r1).abs() < 1e-9);
+        assert!((r1 - r2).abs() > 0.5);
+
+        // Barra de propriedades: raios diferentes no mesmo objeto mostram "—".
+        native.ui_state.prop_buf.synced_hash = u64::MAX;
+        native.ui_state.sync_prop_buffers(&native.app.active_tab().doc);
+        assert!(native.ui_state.prop_buf.corners_ambiguous);
+
+        // Esc no meio de um arrasto com Ctrl desfaz só esse gesto.
+        let depth = undo_depth(&native);
+        let _ = drag_round_ball(&ctx, &mut native, vp, 5, 6.0, false, true);
+        press_escape(&ctx, &mut native);
+        assert_eq!(undo_depth(&native), depth);
+        assert_eq!(radius_at(&native, corners[5]), 0.0);
+
+        // Sem Ctrl: todos deslocam pelo mesmo valor, preservando as diferenças.
+        let before: Vec<f64> = corners.iter().map(|k| radius_at(&native, *k)).collect();
+        let new0 = drag_round_ball(&ctx, &mut native, vp, 1, 3.0, true, false);
+        let delta = new0 - before[1];
+        assert!(delta > 0.5);
+        for (i, k) in corners.iter().enumerate() {
+            assert!(
+                (radius_at(&native, *k) - (before[i] + delta)).abs() < 1e-9,
+                "corner {i}"
+            );
+        }
+        // Valor digitado na barra iguala tudo (descarta individuais).
+        native
+            .app
+            .set_corner_rounding(bw_app::SetCornerRoundingReq {
+                ids: vec![hex],
+                radius_mm: Some(2.0),
+                style: None,
+                merge_with_previous: false,
+            })
+            .expect("uniform");
+        for k in &corners {
+            assert!((radius_at(&native, *k) - 2.0).abs() < 1e-9);
+        }
+        // Trocar só o estilo preserva individuais.
+        let _ = drag_round_ball(&ctx, &mut native, vp, 2, 3.0, true, true);
+        let indiv = radius_at(&native, corners[2]);
+        native
+            .app
+            .set_corner_rounding(bw_app::SetCornerRoundingReq {
+                ids: vec![hex],
+                radius_mm: None,
+                style: Some(bw_cad::CornerStyle::Chamfer),
+                merge_with_previous: false,
+            })
+            .expect("style");
+        assert!((radius_at(&native, corners[2]) - indiv).abs() < 1e-9);
+        assert!((radius_at(&native, corners[0]) - 2.0).abs() < 1e-9);
+    }
 }
+

@@ -1227,6 +1227,36 @@ pub fn draw_tool_icon(
             painter.line_segment([tip, hole], Stroke::new(1.1, accent_gold));
             painter.circle_filled(tip, 2.1, accent_gold);
         }
+        ToolKind::BSpline => {
+            // Dashed cyan control polygon (#38BDF8) + 4 CVs + smooth curve tangent to it.
+            let cv = [
+                Pos2::new(c.x - s * 0.80, c.y + s * 0.62),
+                Pos2::new(c.x - s * 0.40, c.y - s * 0.78),
+                Pos2::new(c.x + s * 0.40, c.y + s * 0.78),
+                Pos2::new(c.x + s * 0.80, c.y - s * 0.62),
+            ];
+            for w in cv.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                for k in 0..4 {
+                    let t0 = k as f32 / 4.0;
+                    let t1 = t0 + 0.125;
+                    painter.line_segment(
+                        [a + (b - a) * t0, a + (b - a) * t1],
+                        Stroke::new(1.0, pal.state_preview),
+                    );
+                }
+            }
+            // Clamped cubic over the 4 CVs = the Bézier with those control points.
+            let mut curve = Vec::with_capacity(17);
+            for i in 0..=16 {
+                curve.push(eval_cubic_ui(cv[0], cv[1], cv[2], cv[3], i as f32 / 16.0));
+            }
+            painter.add(egui::Shape::line(curve, st));
+            for p in cv {
+                let r = Rect::from_center_size(p, Vec2::splat(3.6));
+                painter.rect_filled(r, 0.5, accent_gold);
+            }
+        }
         ToolKind::Freehand => {
             // Fluid S-curve via Bezier
             let p0 = Pos2::new(c.x - s * 0.72, c.y + s * 0.48);

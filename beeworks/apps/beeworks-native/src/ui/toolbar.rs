@@ -1,6 +1,7 @@
 use crate::theme;
 use crate::ui::icons::draw_tool_icon;
 use crate::ui_state::{ToolKind, UiState};
+use bw_app::AppState;
 use eframe::egui::{self, RichText, Stroke, Vec2};
 
 struct ToolGroup {
@@ -28,7 +29,7 @@ const TOOL_GROUPS: &[ToolGroup] = &[
     // sep 1 after index 3
     ToolGroup {
         main: ToolKind::Bezier,
-        sub: &[ToolKind::Bezier, ToolKind::Pen],
+        sub: &[ToolKind::Bezier, ToolKind::Pen, ToolKind::BSpline],
     },
     ToolGroup {
         main: ToolKind::Freehand,
@@ -76,7 +77,9 @@ const TOOL_GROUPS: &[ToolGroup] = &[
     },
 ];
 
-pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
+/// Barra de ferramentas vertical. Duplo clique no ícone de Retângulo, Elipse ou Polígono
+/// seleciona todas as formas paramétricas equivalentes (como no CorelDRAW).
+pub fn show_toolbar(ui: &mut egui::Ui, app: &AppState, ui_state: &mut UiState) {
     let pal = theme::from_ui(ui);
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
@@ -133,15 +136,24 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
                 &pal,
             );
 
+            let dbl_hint = if super::primitive_bar::primitive_kind_for_tool(active_in_group).is_some() {
+                " · Duplo clique: selecionar todas as formas deste tipo"
+            } else {
+                ""
+            };
             let tip = if group.sub.len() > 1 {
                 format!(
-                    "{} · Clique no canto ▾ ou botão direito p/ mais",
+                    "{} · Clique no canto ▾ ou botão direito p/ mais{dbl_hint}",
                     active_in_group.label()
                 )
             } else {
-                active_in_group.label().to_string()
+                format!("{}{dbl_hint}", active_in_group.label())
             };
             let resp = resp.on_hover_text(tip);
+            if resp.double_clicked() {
+                super::primitive_bar::select_all_of_tool_kind(app, ui_state, active_in_group);
+                continue;
+            }
 
             if group.sub.len() > 1 {
                 let menu_id = ui.make_persistent_id(format!("tool_flyout_{idx}"));

@@ -10,7 +10,7 @@ use bw_app::{
     NodeTopologyOp, NodeTopologyReq, OffsetReq, PasteReq, QuickConstraintOp, QuickConstraintReq,
     SaveProjectPathReq, SetBedSizeReq, SetBoundsReq,
 };
-use bw_cad::{CornerStyle, EllipseMode, NodeMirrorAxis};
+use bw_cad::{CornerStyle, NodeMirrorAxis};
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 use std::collections::HashMap;
 
@@ -1182,51 +1182,24 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
 
         // 2. Specific tool creation modes
         match ui_state.active_tool {
-            ToolKind::Polygon | ToolKind::Star => {
-                let is_star = ui_state.active_tool == ToolKind::Star || ui_state.tool_cfg.poly_is_star;
-                ui.label(
-                    RichText::new(if ui_state.active_tool == ToolKind::Star {
-                        "Estrela"
-                    } else {
-                        "Polígono / Estrela (Y)"
-                    })
-                    .color(pal.gold_hover)
-                    .strong()
-                    .size(11.0),
-                );
-                v_divider(ui, &pal);
-                if ui.selectable_label(!is_star, "Polígono").clicked() {
-                    ui_state.tool_cfg.poly_is_star = false;
-                    ui_state.active_tool = ToolKind::Polygon;
+            t if crate::tools::shapes_core::is_shape_core_tool(t) => {
+                // Com seleção: segue para as propriedades do objeto (inclui parâmetros
+                // ao vivo de elipse/polígono). Sem seleção: padrões da ferramenta.
+                if ui_state.selected_ids.is_empty()
+                    && super::primitive_bar::show_tool_defaults_bar(ui, &pal, ui_state, factor, unit_lbl)
+                {
+                    return;
                 }
-                if ui.selectable_label(is_star, "Estrela").clicked() {
-                    ui_state.tool_cfg.poly_is_star = true;
-                    ui_state.active_tool = ToolKind::Star;
-                }
-                v_divider(ui, &pal);
-                ui.label(RichText::new("Pontas/Lados:").color(pal.ink_muted).size(11.0));
-                prop_input_scope(ui, &pal, |ui| {
-                    ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.polygon_sides).range(3..=24));
-                    if is_star {
-                        ui.label(RichText::new("Nitidez:").color(pal.ink_muted).size(11.0));
-                        let mut pct = (ui_state.tool_cfg.star_inner_ratio * 100.0).round() as u32;
-                        if ui
-                            .add(egui::DragValue::new(&mut pct).range(15..=90).suffix("%"))
-                            .changed()
-                        {
-                            ui_state.tool_cfg.star_inner_ratio = (pct as f64) / 100.0;
-                        }
-                    }
-                });
-                ui.label(RichText::new("Arraste na mesa para criar").color(pal.ink_muted).size(10.5));
-                return;
             }
             ToolKind::Spiral => {
                 ui.label(RichText::new("Espiral (A)").color(pal.gold_hover).strong().size(11.0));
                 v_divider(ui, &pal);
                 ui.label(RichText::new("Voltas:").color(pal.ink_muted).size(11.0));
                 prop_input_scope(ui, &pal, |ui| {
-                    ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.spiral_turns).range(1..=30));
+                    ui.add(
+                        egui::DragValue::new(&mut ui_state.tool_cfg.spiral_turns)
+                            .range(bw_cad::SPIRAL_TURNS_MIN..=bw_cad::SPIRAL_TURNS_MAX),
+                    );
                 });
                 if ui.selectable_label(!ui_state.tool_cfg.spiral_log, "Simétrica").clicked() {
                     ui_state.tool_cfg.spiral_log = false;
@@ -1234,32 +1207,52 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                 if ui.selectable_label(ui_state.tool_cfg.spiral_log, "Logarítmica").clicked() {
                     ui_state.tool_cfg.spiral_log = true;
                 }
+                v_divider(ui, &pal);
+                let log = ui_state.tool_cfg.spiral_log;
+                ui.label(
+                    RichText::new("Fator de Expansão:")
+                        .color(if log { pal.ink_muted } else { pal.ink_secondary })
+                        .size(11.0),
+                );
+                ui.add_enabled(
+                    log,
+                    egui::Slider::new(
+                        &mut ui_state.tool_cfg.spiral_expansion,
+                        bw_cad::SPIRAL_EXPANSION_MIN..=bw_cad::SPIRAL_EXPANSION_MAX,
+                    )
+                    .step_by(1.0)
+                    .fixed_decimals(0),
+                )
+                .on_hover_text("Crescimento por volta da Espiral Logarítmica (1 = quase simétrica)")
+                .on_disabled_hover_text("Ative a Espiral Logarítmica para ajustar a expansão");
+                ui.label(
+                    RichText::new("Ctrl: quadrada · Shift: a partir do centro")
+                        .color(pal.ink_secondary)
+                        .size(10.5),
+                );
                 return;
             }
             ToolKind::CommonShape => {
                 ui.label(RichText::new("Formas Comuns").color(pal.gold_hover).strong().size(11.0));
                 v_divider(ui, &pal);
-                prop_input_scope(ui, &pal, |ui| {
-                    egui::ComboBox::from_id_salt("common_shape_sel")
-                        .selected_text(common_shape_label(ui_state.tool_cfg.common_shape))
-                        .height(22.0)
-                        .show_ui(ui, |ui| {
-                            for k in [
-                                bw_cad::CommonShapeKind::Arrow,
-                                bw_cad::CommonShapeKind::Heart,
-                                bw_cad::CommonShapeKind::Badge,
-                                bw_cad::CommonShapeKind::Cross,
-                                bw_cad::CommonShapeKind::HexBolt,
-                                bw_cad::CommonShapeKind::Banner,
-                            ] {
-                                ui.selectable_value(
-                                    &mut ui_state.tool_cfg.common_shape,
-                                    k,
-                                    common_shape_label(k),
-                                );
-                            }
-                        });
-                });
+                if !super::primitive_bar::selected_common_shapes(app, ui_state).is_empty() {
+                    // Seleção paramétrica: edita tipo/glifo ao vivo (alça amarela/ciano no canvas).
+                    super::primitive_bar::show_selection_primitive_section(ui, &pal, app, ui_state);
+                    return;
+                }
+                if let Some(k) = super::primitive_bar::common_shape_combo(
+                    ui,
+                    &pal,
+                    "common_shape_sel",
+                    Some(ui_state.tool_cfg.common_shape),
+                ) {
+                    ui_state.tool_cfg.common_shape = k;
+                }
+                ui.label(
+                    RichText::new("Arraste a alça ◆ para ajustar as proporções")
+                        .color(pal.ink_secondary)
+                        .size(10.5),
+                );
                 return;
             }
             ToolKind::GraphPaper | ToolKind::TableGrid => {
@@ -1291,62 +1284,42 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                         .size(11.0),
                 );
                 v_divider(ui, &pal);
+                if !super::primitive_bar::selected_impacts(app, ui_state).is_empty() {
+                    super::primitive_bar::show_selection_primitive_section(ui, &pal, app, ui_state);
+                    return;
+                }
                 prop_input_scope(ui, &pal, |ui| {
                     ui.label(RichText::new("Raios:").color(pal.ink_muted).size(11.0));
-                    ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.impact_rays).range(4..=120));
+                    ui.add(
+                        egui::DragValue::new(&mut ui_state.tool_cfg.impact_rays)
+                            .range(bw_cad::IMPACT_RAYS_MIN as usize..=bw_cad::IMPACT_RAYS_MAX as usize),
+                    );
                     ui.label(RichText::new("Miolo:").color(pal.ink_muted).size(11.0));
                     ui.add(
                         egui::DragValue::new(&mut ui_state.tool_cfg.impact_inner_pct)
-                            .range(10.0..=80.0)
+                            .range(bw_cad::IMPACT_INNER_MIN_PCT..=bw_cad::IMPACT_INNER_MAX_PCT)
                             .suffix("%"),
                     );
                 });
                 return;
             }
-            ToolKind::Rect3Pt | ToolKind::Ellipse3Pt => {
-                ui.label(
-                    RichText::new(if ui_state.active_tool == ToolKind::Rect3Pt {
-                        "Retângulo de 3 Pontos"
-                    } else {
-                        "Elipse de 3 Pontos"
-                    })
-                    .color(pal.gold_hover)
-                    .strong()
-                    .size(11.0),
-                );
+            ToolKind::BSpline => {
+                ui.label(RichText::new("B-Spline").color(pal.gold_hover).strong().size(11.0));
                 v_divider(ui, &pal);
                 ui.label(
-                    RichText::new("1º Clique/Arraste a linha base inclinada · 2º Clique define altura perpendicular")
-                        .color(pal.state_preview)
-                        .size(11.0),
+                    RichText::new(
+                        "Clique: CV · V: ancorar/flutuar · ⌫: remover · Espaço: fechar no 1º CV / adicionar ·                          Enter ou duplo clique: concluir · Botão direito + mover: transladar · Esc: cancelar",
+                    )
+                    .color(pal.ink_secondary)
+                    .size(10.5),
                 );
-                return;
-            }
-            ToolKind::Ellipse => {
-                ui.label(
-                    RichText::new("Elipse / Arco (F7)")
-                        .color(pal.gold_hover)
-                        .strong()
-                        .size(11.0),
-                );
-                v_divider(ui, &pal);
-                for (m, lbl) in [
-                    (EllipseMode::Full, "Elipse"),
-                    (EllipseMode::Pie, "Setor"),
-                    (EllipseMode::Arc, "Arco"),
-                ] {
-                    if ui.selectable_label(ui_state.tool_cfg.ellipse_mode == m, lbl).clicked() {
-                        ui_state.tool_cfg.ellipse_mode = m;
-                    }
-                }
-                if ui_state.tool_cfg.ellipse_mode != EllipseMode::Full {
+                if !super::primitive_bar::selected_bsplines(app, ui_state).is_empty() {
                     v_divider(ui, &pal);
-                    prop_input_scope(ui, &pal, |ui| {
-                        ui.label(RichText::new("De:").color(pal.ink_muted).size(11.0));
-                        ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.ellipse_start_deg).suffix("°"));
-                        ui.label(RichText::new("Até:").color(pal.ink_muted).size(11.0));
-                        ui.add(egui::DragValue::new(&mut ui_state.tool_cfg.ellipse_end_deg).suffix("°"));
-                    });
+                    ui.label(
+                        RichText::new("Clique no 1º/último CV da curva selecionada para continuá-la")
+                            .color(pal.state_preview)
+                            .size(10.5),
+                    );
                 }
                 return;
             }
@@ -1976,114 +1949,14 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
             });
         }
 
-        // Corners (synchronized or 4 independent; displays "—" for mixed multi-selection)
-        v_divider(ui, &pal);
-        ui.label(RichText::new("Cantos:").color(pal.ink_muted).size(11.0));
-        if ui_state.prop_buf.corners_ambiguous {
-            ui.label(
-                RichText::new("—")
-                    .monospace()
-                    .strong()
-                    .color(pal.gold_hover)
-                    .size(11.5),
-            )
-            .on_hover_text("Valores de canto divergentes na seleção");
+        // Parâmetros vivos de Elipse/Arco/Setor e Polígono/Estrela (Fase 04).
+        super::primitive_bar::show_selection_primitive_section(ui, &pal, app, ui_state);
+
+        // Cantos: arredondamento vivo de TODO canto vivo (retângulo = 4 raios; demais objetos =
+        // raio único). "—" para valores/estilos mistos; arrasto contínuo = 1 passo de Undo.
+        if ui_state.prop_buf.corner_candidates {
+            show_corner_rounding_section(ui, &pal, app, ui_state);
         }
-        let single_ent_ref = if ui_state.selected_ids.len() == 1 {
-            app.active_tab()
-                .doc
-                .entities
-                .iter()
-                .find(|e| e.id == ui_state.selected_ids[0])
-        } else {
-            None
-        };
-        let single_has_cr = single_ent_ref
-            .map(|e| e.corner_radii.is_some())
-            .unwrap_or(false);
-        if single_has_cr {
-            let cur_style = single_ent_ref
-                .map(|e| e.corner_style)
-                .unwrap_or(CornerStyle::Fillet);
-            for (style, icon, tip) in [
-                (CornerStyle::Fillet, StdIcon::CornerFillet, "Canto Arredondado (Fillet)"),
-                (CornerStyle::Scallop, StdIcon::CornerScallop, "Canto Côncavo (Scallop)"),
-                (CornerStyle::Chamfer, StdIcon::CornerChamfer, "Canto Chanfrado (Chamfer)"),
-            ] {
-                if icon_toggle_btn(ui, &pal, icon, cur_style == style, true, tip) {
-                    let _ = app.apply_corner_style(&ui_state.selected_ids, style);
-                    ui_state.node_corner_style = style;
-                }
-            }
-        }
-        if single_has_cr
-            && icon_toggle_btn(
-                ui,
-                &pal,
-                if ui_state.prop_buf.lock_corners {
-                    StdIcon::CornerLock
-                } else {
-                    StdIcon::CornerSplit
-                },
-                ui_state.prop_buf.lock_corners,
-                true,
-                if ui_state.prop_buf.lock_corners {
-                    "Cantos sincronizados (clique para editar 4 cantos independentes)"
-                } else {
-                    "4 cantos independentes (clique para sincronizar)"
-                },
-            )
-        {
-            ui_state.prop_buf.lock_corners = !ui_state.prop_buf.lock_corners;
-        }
-        prop_input_scope(ui, &pal, |ui| {
-            if ui_state.prop_buf.lock_corners || !single_has_cr {
-                let mut r0 = ui_state.prop_buf.radii4[0];
-                if ui
-                    .add_sized(
-                        Vec2::new(56.0, 22.0),
-                        egui::DragValue::new(&mut r0)
-                            .range(0.0..=500.0)
-                            .speed(0.5)
-                            .suffix(" mm"),
-                    )
-                    .changed()
-                {
-                    ui_state.prop_buf.radii4 = [r0; 4];
-                    if single_has_cr {
-                        let _ = app.apply_corner_radii_4(bw_app::CornerRadii4Req {
-                            ids: ui_state.selected_ids.clone(),
-                            radii: [r0; 4],
-                        });
-                    } else {
-                        for &ent_id in &ui_state.selected_ids {
-                            let _ = app.fillet_entity_corners(FilletCornersReq {
-                                entity_id: ent_id,
-                                radius_mm: r0,
-                                nodes: None,
-                            });
-                        }
-                    }
-                }
-            } else {
-                for idx in 0..4 {
-                    if ui
-                        .add_sized(
-                            Vec2::new(40.0, 22.0),
-                            egui::DragValue::new(&mut ui_state.prop_buf.radii4[idx])
-                                .range(0.0..=500.0)
-                                .speed(0.5),
-                        )
-                        .changed()
-                    {
-                        let _ = app.apply_corner_radii_4(bw_app::CornerRadii4Req {
-                            ids: ui_state.selected_ids.clone(),
-                            radii: ui_state.prop_buf.radii4,
-                        });
-                    }
-                }
-            }
-        });
 
         // Group / Ungroup / Combine / Break / ToCurves (ícones CorelDRAW)
         v_divider(ui, &pal);
@@ -2590,26 +2463,103 @@ fn show_node_edit_props(
         }
     }
 
-    // Se for retângulo paramétrico, mostrar seletor rápido Fillet/Scallop/Chamfer
+    // Arredondar cantos no F10: retângulo = estilo dos 4 raios; demais objetos = cantos vivos
+    // dos nós selecionados (ou todos) com Fillet/Scallop/Chamfer (1 passo de Undo).
     if let Some(eid) = target_ent {
-        let cur_corner_style = app
-            .active_tab()
-            .doc
-            .entity(eid)
-            .filter(|e| e.corner_radii.is_some())
-            .map(|e| e.corner_style);
-        if let Some(cur_style) = cur_corner_style {
-            v_divider(ui, pal);
-            for (style, icon, tip) in [
-                (CornerStyle::Fillet, StdIcon::CornerFillet, "Cantos Arredondados"),
-                (CornerStyle::Scallop, StdIcon::CornerScallop, "Cantos Côncavos (Scallop)"),
-                (CornerStyle::Chamfer, StdIcon::CornerChamfer, "Cantos Chanfrados"),
-            ] {
-                if icon_toggle_btn(ui, pal, icon, cur_style == style, true, tip) {
-                    let _ = app.apply_corner_style(&[eid], style);
-                    ui_state.node_corner_style = style;
+        show_node_corner_rounding(ui, pal, app, ui_state, eid, &selected_pairs);
+    }
+}
+
+fn show_node_corner_rounding(
+    ui: &mut egui::Ui,
+    pal: &BeePalette,
+    app: &mut AppState,
+    ui_state: &mut UiState,
+    eid: u64,
+    selected_pairs: &[(usize, usize)],
+) {
+    let Some(ent) = app.active_tab().doc.entity(eid) else {
+        return;
+    };
+    let is_rect = ent.corner_radii.is_some() || ent.rectangle_meta().is_some();
+    let ent_style = ent.corner_style;
+    let sharp_total = bw_cad::count_sharp_corners(&ent.path);
+    if !is_rect && sharp_total == 0 {
+        return;
+    }
+    v_divider(ui, pal);
+    if is_rect {
+        for (style, icon, tip) in [
+            (CornerStyle::Fillet, StdIcon::CornerFillet, "Cantos Arredondados"),
+            (CornerStyle::Scallop, StdIcon::CornerScallop, "Cantos Côncavos (Scallop)"),
+            (CornerStyle::Chamfer, StdIcon::CornerChamfer, "Cantos Chanfrados"),
+        ] {
+            if icon_toggle_btn(ui, pal, icon, ent_style == style, true, tip) {
+                let res = app.set_corner_rounding(bw_app::SetCornerRoundingReq {
+                    ids: vec![eid],
+                    radius_mm: None,
+                    style: Some(style),
+                    merge_with_previous: false,
+                });
+                match res {
+                    Ok(_) => ui_state.node_corner_style = style,
+                    Err(e) => ui_state.notify(ToastLevel::Warn, e),
                 }
             }
+        }
+        return;
+    }
+    ui.label(RichText::new("Cantos:").color(pal.ink_muted).size(10.5));
+    for (style, icon, tip) in [
+        (CornerStyle::Fillet, StdIcon::CornerFillet, "Arredondar (Fillet)"),
+        (CornerStyle::Scallop, StdIcon::CornerScallop, "Côncavo (Scallop)"),
+        (CornerStyle::Chamfer, StdIcon::CornerChamfer, "Chanfrar (Chamfer)"),
+    ] {
+        if icon_toggle_btn(ui, pal, icon, ui_state.node_corner_style == style, true, tip) {
+            ui_state.node_corner_style = style;
+        }
+    }
+    prop_input_scope(ui, pal, |ui| {
+        ui.add_sized(
+            Vec2::new(60.0, 22.0),
+            egui::DragValue::new(&mut ui_state.node_fillet_radius_mm)
+                .range(0.01..=500.0)
+                .speed(0.1)
+                .suffix(" mm"),
+        )
+        .on_hover_text("Raio do arredondamento dos cantos vivos");
+    });
+    let scope_label = if selected_pairs.is_empty() {
+        format!("Arredondar ({sharp_total})")
+    } else {
+        format!("Arredondar nós ({})", selected_pairs.len())
+    };
+    if icon_text_btn(
+        ui,
+        pal,
+        match ui_state.node_corner_style {
+            CornerStyle::Fillet => StdIcon::CornerFillet,
+            CornerStyle::Scallop => StdIcon::CornerScallop,
+            CornerStyle::Chamfer => StdIcon::CornerChamfer,
+        },
+        &scope_label,
+        false,
+        true,
+        "Arredonda os cantos vivos dos nós selecionados (sem seleção: todos os cantos vivos)",
+    ) {
+        let res = app.fillet_entity_corners(FilletCornersReq {
+            entity_id: eid,
+            radius_mm: ui_state.node_fillet_radius_mm,
+            nodes: (!selected_pairs.is_empty()).then(|| selected_pairs.to_vec()),
+            style: Some(ui_state.node_corner_style),
+        });
+        match res {
+            Ok(_) => {
+                ui_state.selected_nodes.clear();
+                ui_state.selected_node = None;
+                ui_state.selected_seg = None;
+            }
+            Err(e) => ui_state.notify(ToastLevel::Warn, e),
         }
     }
 }
@@ -2654,17 +2604,6 @@ fn show_anchor9_widget(ui: &mut egui::Ui, pal: &BeePalette, anchor9: &mut Anchor
         }
     }
     let _ = resp.on_hover_text("Ponto de referência 9-pontos");
-}
-
-fn common_shape_label(k: bw_cad::CommonShapeKind) -> &'static str {
-    match k {
-        bw_cad::CommonShapeKind::Arrow => "Seta Direcional",
-        bw_cad::CommonShapeKind::Heart => "Coração",
-        bw_cad::CommonShapeKind::Badge => "Crachá / Escudo",
-        bw_cad::CommonShapeKind::Cross => "Cruz Técnica",
-        bw_cad::CommonShapeKind::HexBolt => "Porca Sextavada (com furo)",
-        bw_cad::CommonShapeKind::Banner => "Faixa / Etiqueta",
-    }
 }
 
 pub fn show_status_bar(ui: &mut egui::Ui, app: &AppState, ui_state: &mut UiState) {
@@ -2775,7 +2714,7 @@ pub fn show_status_bar(ui: &mut egui::Ui, app: &AppState, ui_state: &mut UiState
     });
 }
 
-fn v_divider(ui: &mut egui::Ui, pal: &BeePalette) {
+pub(crate) fn v_divider(ui: &mut egui::Ui, pal: &BeePalette) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(7.0, 18.0), egui::Sense::hover());
     ui.painter().line_segment(
         [
@@ -2791,7 +2730,7 @@ fn mini_icon(ui: &mut egui::Ui, pal: &BeePalette, icon: StdIcon, col: Color32) {
     draw_std_icon(ui.painter(), r, icon, col, pal);
 }
 
-fn prop_input_scope(
+pub(crate) fn prop_input_scope(
     ui: &mut egui::Ui,
     pal: &BeePalette,
     add_contents: impl FnOnce(&mut egui::Ui),
@@ -2815,7 +2754,7 @@ fn prop_input_scope(
     });
 }
 
-fn prop_flat_btn(ui: &mut egui::Ui, pal: &BeePalette, label: &str, tip: &str) -> bool {
+pub(crate) fn prop_flat_btn(ui: &mut egui::Ui, pal: &BeePalette, label: &str, tip: &str) -> bool {
     let stroke = if pal.dark {
         Stroke::NONE
     } else {
@@ -2857,7 +2796,7 @@ fn icon_btn(
     .inner
 }
 
-fn icon_toggle_btn(
+pub(crate) fn icon_toggle_btn(
     ui: &mut egui::Ui,
     pal: &BeePalette,
     icon: StdIcon,
@@ -3027,6 +2966,114 @@ fn run_boolean_pair(app: &mut AppState, ui_state: &mut UiState, op: BooleanOpDto
         }
         Err(e) => ui_state.notify(ToastLevel::Warn, format!("Booleano: {e}")),
     }
+}
+
+/// Seção "Cantos" da barra de propriedades (Seleção) para qualquer objeto com cantos vivos.
+fn show_corner_rounding_section(
+    ui: &mut egui::Ui,
+    pal: &BeePalette,
+    app: &mut AppState,
+    ui_state: &mut UiState,
+) {
+    use super::primitive_bar::{merge_flag, mixed_formatter};
+    v_divider(ui, pal);
+    ui.label(RichText::new("Cantos:").color(pal.ink_muted).size(11.0));
+    let style_state = ui_state.prop_buf.corner_style_state;
+    for (style, icon, tip) in [
+        (CornerStyle::Fillet, StdIcon::CornerFillet, "Canto Arredondado (Fillet)"),
+        (CornerStyle::Scallop, StdIcon::CornerScallop, "Canto Côncavo (Scallop)"),
+        (CornerStyle::Chamfer, StdIcon::CornerChamfer, "Canto Chanfrado (Chamfer)"),
+    ] {
+        let active = style_state == crate::ui_state::PropValue::Uniform(style);
+        if icon_toggle_btn(ui, pal, icon, active, true, tip) {
+            let res = app.set_corner_rounding(bw_app::SetCornerRoundingReq {
+                ids: ui_state.selected_ids.clone(),
+                radius_mm: None,
+                style: Some(style),
+                merge_with_previous: false,
+            });
+            match res {
+                Ok(_) => {
+                    ui_state.node_corner_style = style;
+                    ui_state.prop_buf.synced_hash = u64::MAX;
+                }
+                Err(e) => ui_state.notify(ToastLevel::Warn, e),
+            }
+        }
+    }
+    let single_rect = ui_state.prop_buf.corner_single_rect;
+    if single_rect
+        && icon_toggle_btn(
+            ui,
+            pal,
+            if ui_state.prop_buf.lock_corners {
+                StdIcon::CornerLock
+            } else {
+                StdIcon::CornerSplit
+            },
+            ui_state.prop_buf.lock_corners,
+            true,
+            if ui_state.prop_buf.lock_corners {
+                "Cantos sincronizados (clique para editar 4 cantos independentes)"
+            } else {
+                "4 cantos independentes (clique para sincronizar)"
+            },
+        )
+    {
+        ui_state.prop_buf.lock_corners = !ui_state.prop_buf.lock_corners;
+    }
+    let mixed = ui_state.prop_buf.corners_ambiguous;
+    prop_input_scope(ui, pal, |ui| {
+        if ui_state.prop_buf.lock_corners || !single_rect {
+            let mut r0 = ui_state.prop_buf.radii4[0];
+            let resp = ui
+                .add_sized(
+                    Vec2::new(60.0, 22.0),
+                    egui::DragValue::new(&mut r0)
+                        .range(0.0..=500.0)
+                        .speed(0.25)
+                        .suffix(" mm")
+                        .custom_formatter(mixed_formatter(mixed, 2)),
+                )
+                .on_hover_text(
+                    "Raio de todos os cantos vivos (Ctrl+Q / edição de nós fixa o arredondamento)",
+                );
+            if resp.changed() {
+                ui_state.prop_buf.radii4 = [r0; 4];
+                ui_state.prop_buf.corners_ambiguous = false;
+                let res = app.set_corner_rounding(bw_app::SetCornerRoundingReq {
+                    ids: ui_state.selected_ids.clone(),
+                    radius_mm: Some(r0),
+                    style: None,
+                    merge_with_previous: merge_flag(&resp),
+                });
+                if let Err(e) = res {
+                    ui_state.notify(ToastLevel::Warn, e);
+                }
+            }
+        } else {
+            for idx in 0..4 {
+                let resp = ui.add_sized(
+                    Vec2::new(40.0, 22.0),
+                    egui::DragValue::new(&mut ui_state.prop_buf.radii4[idx])
+                        .range(0.0..=500.0)
+                        .speed(0.25),
+                );
+                if resp.changed() {
+                    let res = app.apply_corner_radii_4_live(
+                        bw_app::CornerRadii4Req {
+                            ids: ui_state.selected_ids.clone(),
+                            radii: ui_state.prop_buf.radii4,
+                        },
+                        merge_flag(&resp),
+                    );
+                    if let Err(e) = res {
+                        ui_state.notify(ToastLevel::Warn, e);
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[cfg(test)]

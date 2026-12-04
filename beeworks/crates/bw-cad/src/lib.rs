@@ -1,12 +1,25 @@
+pub mod bspline;
+pub mod corners;
 pub mod document;
 pub mod geometry;
 pub mod nodes;
 pub mod ops;
 pub mod palette;
+pub mod primitives;
 pub mod sketch;
 pub mod snap;
+pub mod special;
 pub mod text;
 
+pub use bspline::{
+    bspline_control_pts_to_path2d, BSplineCv, BSplineEnd, BSplineMeta, BSPLINE_MAX_CVS,
+    BSPLINE_MIN_CLOSED_CVS, BSPLINE_MIN_OPEN_CVS,
+};
+pub use corners::{
+    count_sharp_corners, linear_min_scale, path_length, round_sharp_corners,
+    round_sharp_corners_with, sharp_corners, CornerOverride, CornerRounding, SharpCorner,
+    SHARP_CORNER_MIN_DEFLECTION_DEG,
+};
 pub use document::{
     BedOrigin, CommandHistory, DitherAlgorithm, Document, Entity, Layer, RasterEntity,
     RasterPipeline,
@@ -20,11 +33,11 @@ pub use nodes::{
     create_ellipse_3_points, create_ellipse_mode, create_grid_lines_no_duplicates,
     create_impact_lines, create_rect_3_points, create_spiral, create_star_or_polygon, delete_node,
     distribute_nodes, fillet_path_corners, fit_freehand_strokes_with_corners,
-    insert_node_de_casteljau, join_end_nodes, move_node, move_node_handle,
-    move_node_handle_mirror, move_nodes_batch, move_nodes_edited, point_in_polygon,
-    rectangle_with_4_radii, rectangle_with_4_radii_styled, reverse_subpath, segment_to_curve,
-    segment_to_line, set_node_type, set_segment_handles, set_start_node, simplify_polyline_rdp,
-    CommonShapeKind, CornerStyle, EllipseMode, NodeAlignAxis, NodeMirrorAxis,
+    insert_node_de_casteljau, join_end_nodes, move_node, move_node_handle, move_node_handle_mirror,
+    move_nodes_batch, move_nodes_edited, point_in_polygon, rectangle_with_4_radii,
+    rectangle_with_4_radii_styled, reverse_subpath, segment_to_curve, segment_to_line,
+    set_node_type, set_segment_handles, set_start_node, simplify_polyline_rdp, CommonShapeKind,
+    CornerStyle, EllipseMode, NodeAlignAxis, NodeMirrorAxis,
 };
 pub use ops::{
     align_entities, array_clone, array_clone_circular, auto_boundary, boolean_paths,
@@ -34,11 +47,24 @@ pub use ops::{
 pub use palette::{
     nearest_palette_pen, swatch_for_pen, tokens, PaletteSwatch, BEEWORKS_DEFAULT_PALETTE,
 };
+pub use primitives::{
+    create_complex_star, max_sharpness, normalize_deg, polygon_unit_loops, star_inner_ratio,
+    star_sharpness_from_inner_ratio, ArcHandle, EllipseArcDrag, EllipseMeta, EllipseProbe,
+    EntitySourceMeta, PolygonKind, PolygonStarMeta, PrimitiveKind, RectangleMeta,
+    ARC_MIN_SWEEP_DEG, ARC_SNAP_STEP_DEG, COMPLEX_STAR_MIN_POINTS, ELLIPSE_DEFAULT_END_DEG,
+    ELLIPSE_DEFAULT_START_DEG, POLYGON_MAX_POINTS, POLYGON_MIN_POINTS, STAR_DEFAULT_SHARPNESS,
+    STAR_MAX_SHARPNESS, STAR_MIN_SHARPNESS,
+};
 pub use sketch::{
-    eval_sketch_expr, solve_sketch, DistanceAxis, ParametricSketch, SketchConstraint,
-    SketchEntity, SketchPoint, SketchSolveReport, SketchStatus, SketchVariable,
+    eval_sketch_expr, solve_sketch, DistanceAxis, ParametricSketch, SketchConstraint, SketchEntity,
+    SketchPoint, SketchSolveReport, SketchStatus, SketchVariable,
 };
 pub use snap::{find_snap, SnapConfig, SnapHit, SnapKind};
+pub use special::{
+    create_spiral_in_box, exact_bbox, spiral_radius_at_fraction, CommonShapeMeta, ImpactMeta,
+    IMPACT_INNER_MAX_PCT, IMPACT_INNER_MIN_PCT, IMPACT_RAYS_MAX, IMPACT_RAYS_MIN,
+    SPIRAL_EXPANSION_MAX, SPIRAL_EXPANSION_MIN, SPIRAL_TURNS_MAX, SPIRAL_TURNS_MIN,
+};
 pub use text::{list_system_fonts, vectorize_text};
 
 #[cfg(test)]
@@ -129,9 +155,15 @@ mod tests {
         // Center of concentric hole should NOT hit solid interior of compound ring
         assert!(compound.hit_test(Point2::new(50.0, 50.0), 1.5).is_none());
         // Ring body hits interior
-        assert_eq!(compound.hit_test(Point2::new(15.0, 50.0), 1.5).map(|x| x.0), Some(false));
+        assert_eq!(
+            compound.hit_test(Point2::new(15.0, 50.0), 1.5).map(|x| x.0),
+            Some(false)
+        );
         // Outer edge within tolerance hits edge
-        assert_eq!(compound.hit_test(Point2::new(0.8, 50.0), 1.5).map(|x| x.0), Some(true));
+        assert_eq!(
+            compound.hit_test(Point2::new(0.8, 50.0), 1.5).map(|x| x.0),
+            Some(true)
+        );
 
         // Segment nearest parameter on Bezier quadrant (~t=0.5 around 45 deg)
         let circle = Path2D::ellipse(0.0, 0.0, 10.0, 10.0).unwrap();
@@ -327,7 +359,8 @@ mod tests {
         assert_eq!(star.subpaths[0].nodes.len(), 10);
         assert!(star.is_all_closed());
 
-        let arc = create_ellipse_mode(50.0, 50.0, 20.0, 20.0, 0.0, 180.0, EllipseMode::Arc).unwrap();
+        let arc =
+            create_ellipse_mode(50.0, 50.0, 20.0, 20.0, 0.0, 180.0, EllipseMode::Arc).unwrap();
         assert!(!arc.is_all_closed());
 
         let r4 = rectangle_with_4_radii(0.0, 0.0, 100.0, 60.0, [10.0, 0.0, 20.0, 0.0]).unwrap();
@@ -338,8 +371,14 @@ mod tests {
 
     #[test]
     fn vector_text_produces_valid_paths_offline() {
-        let path = vectorize_text("BEE 01", "BeeWorks Vetorial", 20.0, Point2::new(10.0, 10.0), 0.0)
-            .unwrap();
+        let path = vectorize_text(
+            "BEE 01",
+            "BeeWorks Vetorial",
+            20.0,
+            Point2::new(10.0, 10.0),
+            0.0,
+        )
+        .unwrap();
         assert!(!path.subpaths.is_empty());
         assert!(path.is_all_closed());
         let bb = path.bbox(0.05).unwrap();
@@ -369,7 +408,10 @@ mod tests {
         assert!(flat[0].0.len() >= 120);
         for pt in &flat[0].0 {
             let radial_err = ((pt.x - 100.0).hypot(pt.y - 100.0) - 50.0).abs();
-            assert!(radial_err < 0.05, "radial deviation too large: {radial_err}");
+            assert!(
+                radial_err < 0.05,
+                "radial deviation too large: {radial_err}"
+            );
         }
 
         let arc = create_ellipse_mode(0.0, 0.0, 40.0, 40.0, 0.0, 270.0, EllipseMode::Arc)
@@ -411,10 +453,14 @@ mod tests {
         let l1 = sk.add_line(p1, p2, false);
         let l2 = sk.add_line(p2, p3, false);
         let l3 = sk.add_line(p3, p0, false);
-        sk.constraints.push(SketchConstraint::Horizontal { line_id: l0 });
-        sk.constraints.push(SketchConstraint::Vertical { line_id: l1 });
-        sk.constraints.push(SketchConstraint::Horizontal { line_id: l2 });
-        sk.constraints.push(SketchConstraint::Vertical { line_id: l3 });
+        sk.constraints
+            .push(SketchConstraint::Horizontal { line_id: l0 });
+        sk.constraints
+            .push(SketchConstraint::Vertical { line_id: l1 });
+        sk.constraints
+            .push(SketchConstraint::Horizontal { line_id: l2 });
+        sk.constraints
+            .push(SketchConstraint::Vertical { line_id: l3 });
         let d_w = sk.alloc_id();
         sk.constraints.push(SketchConstraint::DistanceXY {
             id: d_w,
@@ -485,7 +531,8 @@ mod tests {
         let p0 = sk.add_point(0.0, 0.0, true);
         let p1 = sk.add_point(2.85, 0.0, false);
         let l0 = sk.add_line(p0, p1, false);
-        sk.constraints.push(SketchConstraint::Horizontal { line_id: l0 });
+        sk.constraints
+            .push(SketchConstraint::Horizontal { line_id: l0 });
         let d0 = sk.alloc_id();
         sk.constraints.push(SketchConstraint::DistanceXY {
             id: d0,
@@ -514,7 +561,8 @@ mod tests {
         let c1 = sk.add_circle(c1_pt, 6.0, false);
         let c2 = sk.add_circle(c2_pt, 3.0, false);
         sk.constraints.push(SketchConstraint::Concentric { c1, c2 });
-        sk.constraints.push(SketchConstraint::EqualRadius { c1, c2 });
+        sk.constraints
+            .push(SketchConstraint::EqualRadius { c1, c2 });
         let d_r = sk.alloc_id();
         sk.constraints.push(SketchConstraint::RadiusOrDiameter {
             id: d_r,

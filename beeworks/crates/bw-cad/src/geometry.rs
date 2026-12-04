@@ -226,6 +226,44 @@ impl Transform2D {
         let [a, b, c, d, tx, ty] = self.m;
         Point2::new(a * p.x + c * p.y + tx, b * p.x + d * p.y + ty)
     }
+
+    /// Builds a frame from its `origin` and the images `u` / `v` of the local X / Y unit axes.
+    #[inline]
+    pub const fn from_basis(origin: Point2, u: Point2, v: Point2) -> Self {
+        Self {
+            m: [u.x, u.y, v.x, v.y, origin.x, origin.y],
+        }
+    }
+
+    /// Applies only the linear part (no translation) to a direction vector.
+    #[inline]
+    pub fn apply_vector(self, v: Point2) -> Point2 {
+        let [a, b, c, d, _, _] = self.m;
+        Point2::new(a * v.x + c * v.y, b * v.x + d * v.y)
+    }
+
+    /// Determinant of the linear part (`< 0` when the transform mirrors).
+    #[inline]
+    pub fn determinant(self) -> f64 {
+        let [a, b, c, d, _, _] = self.m;
+        a * d - b * c
+    }
+
+    /// Exact affine inverse, or `None` when the linear part is singular/non-finite.
+    pub fn inverse(self) -> Option<Transform2D> {
+        let [a, b, c, d, tx, ty] = self.m;
+        let det = self.determinant();
+        if !det.is_finite() || det.abs() < 1e-12 {
+            return None;
+        }
+        let ia = d / det;
+        let ib = -b / det;
+        let ic = -c / det;
+        let id = a / det;
+        Some(Transform2D {
+            m: [ia, ib, ic, id, -(ia * tx + ic * ty), -(ib * tx + id * ty)],
+        })
+    }
 }
 
 /// CorelDRAW-compatible Bézier node continuity mode (`F10` Shape Tool).
@@ -286,8 +324,10 @@ impl BezierNode {
                 if let Some(in_pt) = self.handle_in {
                     let len_in = self.pos.distance_to(in_pt);
                     if len_in > 1e-12 {
-                        self.handle_in =
-                            Some(Point2::new(self.pos.x + ux * len_in, self.pos.y + uy * len_in));
+                        self.handle_in = Some(Point2::new(
+                            self.pos.x + ux * len_in,
+                            self.pos.y + uy * len_in,
+                        ));
                     }
                 }
             }
@@ -440,7 +480,11 @@ impl SubPath {
     }
 
     /// Finds `(distance_mm, closest_point, t)` from `pt` to segment `seg_idx`.
-    pub fn nearest_point_on_segment(&self, seg_idx: usize, pt: Point2) -> Option<(f64, Point2, f64)> {
+    pub fn nearest_point_on_segment(
+        &self,
+        seg_idx: usize,
+        pt: Point2,
+    ) -> Option<(f64, Point2, f64)> {
         let count = self.segment_count();
         if seg_idx >= count || self.nodes.len() < 2 {
             return None;

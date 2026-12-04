@@ -3,11 +3,15 @@
 //! Cada família de ferramentas recebe o contexto da interação sem acoplar
 //! lógica de máquinas de estado ao loop de renderização do viewport.
 
+pub mod bspline;
+pub mod corner_round;
 pub mod creators;
 pub mod curves;
+pub mod glyph;
 pub mod nav;
 pub mod node_edit;
 pub mod pick;
+pub mod shapes_core;
 pub mod smart_dim;
 
 use crate::theme;
@@ -347,6 +351,7 @@ pub fn apply_auto_pan(ui: &egui::Ui, viewport: Rect, ui_state: &mut UiState, pos
         CanvasInteraction::Idle
             | CanvasInteraction::Panning { .. }
             | CanvasInteraction::DrawingBezier { .. }
+            | CanvasInteraction::DrawingBSpline { .. }
             | CanvasInteraction::Picking3Points { .. }
     );
     if !active_drag {
@@ -564,13 +569,32 @@ pub fn dispatch_drag_started(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: P
     match ctx.ui_state.active_tool {
         ToolKind::Zoom => nav::start_zoom_drag(ctx, pos),
         ToolKind::Pan => nav::start_pan_drag(ctx, pos),
-        ToolKind::NodeEdit => node_edit::start_drag(ctx, pos, snapped),
+        ToolKind::NodeEdit => {
+            // Na `F10` a alça azul de Arco/Setor tem prioridade sobre nós e marquee.
+            if !shapes_core::start_arc_handle_drag(ctx, pos)
+                && !bspline::start_cv_drag(ctx, pos)
+                && !glyph::start_drag(ctx, pos)
+                && !corner_round::start_drag(ctx, pos)
+            {
+                node_edit::start_drag(ctx, pos, snapped);
+            }
+        }
         ToolKind::Bezier | ToolKind::Pen | ToolKind::Freehand | ToolKind::Line => {
             curves::start_drag(ctx, pos, snapped)
         }
-        ToolKind::Select => pick::start_drag(ctx, pos, raw_world),
+        ToolKind::BSpline => bspline::start_drag(ctx, pos, raw_world, snapped),
+        ToolKind::Select => {
+            if !glyph::start_drag(ctx, pos) {
+                pick::start_drag(ctx, pos, raw_world);
+            }
+        }
         ToolKind::SmartDim => smart_dim::start_drag(ctx, raw_world),
-        _ => creators::start_shape_drag(ctx, snapped),
+        t if shapes_core::is_shape_core_tool(t) => shapes_core::start_drag(ctx, pos, snapped),
+        _ => {
+            if !glyph::start_drag(ctx, pos) {
+                creators::start_shape_drag(ctx, snapped);
+            }
+        }
     }
 }
 
@@ -600,12 +624,24 @@ pub fn dispatch_dragged(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2
         | CanvasInteraction::DrawingBezier { .. } => {
             curves::dragged(ctx, raw_world);
         }
+        CanvasInteraction::DrawingShape { tool, .. } if shapes_core::is_box_tool(tool) => {
+            shapes_core::dragged(ctx, raw_world);
+        }
+        CanvasInteraction::Drawing3PtBase { .. }
+        | CanvasInteraction::Picking3Points { .. }
+        | CanvasInteraction::DraggingEllipseArc { .. } => {
+            shapes_core::dragged(ctx, raw_world);
+        }
         CanvasInteraction::DrawingShape { .. } => {
             creators::dragged(ctx, raw_world);
         }
         CanvasInteraction::SmartDimPickedOne { .. } => {
             smart_dim::dragged(ctx, raw_world);
         }
+        CanvasInteraction::DrawingBSpline { .. } => bspline::dragged(ctx, raw_world),
+        CanvasInteraction::DraggingBSplineCv { .. } => bspline::drag_cv(ctx, raw_world),
+        CanvasInteraction::DraggingGlyph { .. } => glyph::dragged(ctx, raw_world),
+        CanvasInteraction::DraggingRoundCorner { .. } => corner_round::dragged(ctx, raw_world),
         _ => {}
     }
 }
@@ -647,8 +683,22 @@ pub fn dispatch_drag_stopped(ctx: &mut ToolInputCtx<'_>, end_pos: Option<Pos2>) 
         | CanvasInteraction::DrawingBezier { .. } => {
             curves::finish_drag(ctx, finished);
         }
+        CanvasInteraction::DrawingShape { tool, .. } if shapes_core::is_box_tool(tool) => {
+            shapes_core::finish_interaction(ctx, finished);
+        }
+        CanvasInteraction::Drawing3PtBase { .. }
+        | CanvasInteraction::Picking3Points { .. }
+        | CanvasInteraction::DraggingEllipseArc { .. } => {
+            shapes_core::finish_interaction(ctx, finished);
+        }
         CanvasInteraction::DrawingShape { .. } => {
             creators::finish_interaction(ctx, finished);
+        }
+        CanvasInteraction::DrawingBSpline { .. } => bspline::finish_drag(ctx, finished),
+        CanvasInteraction::DraggingBSplineCv { .. }
+        | CanvasInteraction::DraggingGlyph { .. }
+        | CanvasInteraction::DraggingRoundCorner { .. } => {
+            // Já gravado ao vivo (1 passo de Undo agrupado); volta ao repouso.
         }
         _ => {}
     }
@@ -660,9 +710,15 @@ pub fn dispatch_clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2
         ToolKind::Zoom => nav::zoom_click(ctx, pos),
         ToolKind::Measure => nav::measure_click(ctx, snapped),
         ToolKind::Select => pick::clicked(ctx, raw_world),
-        ToolKind::NodeEdit => node_edit::clicked(ctx, pos, raw_world),
+        ToolKind::NodeEdit => {
+            if !bspline::f10_clicked(ctx, pos) {
+                node_edit::clicked(ctx, pos, raw_world);
+            }
+        }
+        ToolKind::BSpline => bspline::clicked(ctx, pos, snapped),
         ToolKind::SmartDim => smart_dim::clicked(ctx, raw_world),
         ToolKind::Bezier | ToolKind::Pen | ToolKind::Line => curves::clicked(ctx, pos, snapped),
+        t if shapes_core::is_shape_core_tool(t) => shapes_core::clicked(ctx, raw_world, snapped),
         _ => creators::clicked(ctx, snapped),
     }
 }
@@ -673,6 +729,7 @@ pub fn dispatch_double_clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world:
         ToolKind::Select => pick::double_clicked(ctx, raw_world),
         ToolKind::NodeEdit => node_edit::double_clicked(ctx, pos, raw_world),
         ToolKind::Bezier | ToolKind::Pen => curves::double_clicked(ctx),
+        ToolKind::BSpline => bspline::double_clicked(ctx),
         _ => false,
     }
 }
@@ -795,13 +852,27 @@ pub fn draw_tool_interaction_overlay(
         | CanvasInteraction::DrawingBezier { .. } => {
             curves::draw_overlay(ui, painter, viewport, app, ui_state, f, u);
         }
-        CanvasInteraction::DrawingShape { .. }
-        | CanvasInteraction::Picking3Points { .. } => {
+        CanvasInteraction::DrawingShape { tool, .. } if shapes_core::is_box_tool(*tool) => {
+            shapes_core::draw_overlay(ui, painter, viewport, ui_state, f, u);
+        }
+        CanvasInteraction::Drawing3PtBase { .. }
+        | CanvasInteraction::Picking3Points { .. }
+        | CanvasInteraction::DraggingEllipseArc { .. } => {
+            shapes_core::draw_overlay(ui, painter, viewport, ui_state, f, u);
+        }
+        CanvasInteraction::DrawingShape { .. } => {
             creators::draw_interaction_overlay(ui, painter, viewport, app, ui_state, f, u);
         }
         CanvasInteraction::SmartDimPickedOne { .. }
         | CanvasInteraction::SmartDimPickedTwo { .. } => {
             smart_dim::draw_overlay(ui, painter, viewport, app, ui_state, f, u);
+        }
+        CanvasInteraction::DrawingBSpline { .. } => {
+            bspline::draw_overlay(ui, painter, viewport, app, ui_state);
+        }
+        CanvasInteraction::DraggingGlyph { .. } => glyph::draw_drag_hud(ui, painter, app, ui_state),
+        CanvasInteraction::DraggingRoundCorner { .. } => {
+            corner_round::draw_drag_hud(ui, painter, app, ui_state);
         }
         _ => {
             if matches!(ui_state.active_tool, ToolKind::Bezier | ToolKind::Pen) {
@@ -836,7 +907,11 @@ pub fn resolve_tool_cursor(
         }
         CanvasInteraction::DraggingNode { .. }
         | CanvasInteraction::DraggingBezierHandle { .. }
-        | CanvasInteraction::DraggingCornerHandle { .. } => CursorIcon::Grabbing,
+        | CanvasInteraction::DraggingCornerHandle { .. }
+        | CanvasInteraction::DraggingEllipseArc { .. }
+        | CanvasInteraction::DraggingBSplineCv { .. }
+        | CanvasInteraction::DraggingGlyph { .. }
+        | CanvasInteraction::DraggingRoundCorner { .. } => CursorIcon::Grabbing,
         CanvasInteraction::MarqueeNodes { .. } | CanvasInteraction::LassoNodes { .. } => {
             CursorIcon::Crosshair
         }
@@ -845,6 +920,18 @@ pub fn resolve_tool_cursor(
         }
         CanvasInteraction::Idle => {
             if let Some(pos) = response.hover_pos() {
+                if let Some(c) = shapes_core::arc_hover_cursor(app, ui_state, viewport, pos) {
+                    return c;
+                }
+                if let Some(c) = bspline::hover_cursor(app, ui_state, viewport, pos) {
+                    return c;
+                }
+                if let Some(c) = corner_round::hover_cursor(app, ui_state, viewport, pos) {
+                    return c;
+                }
+                if let Some(c) = glyph::hover_cursor(app, ui_state, viewport, pos) {
+                    return c;
+                }
                 if ui_state.active_tool == ToolKind::Select {
                     return pick::hover_cursor(pos, viewport, app, ui_state);
                 }

@@ -22,7 +22,7 @@ pub fn transform_entities(doc: &mut Document, ids: &[u64], t: &Transform2D) -> R
     for &id in ids {
         if let Some(ent) = doc.entity_mut(id) {
             if !ent.locked {
-                ent.path.transform(t);
+                ent.apply_transform(t);
             }
         } else if let Some(r) = doc.rasters.iter_mut().find(|r| r.id == id) {
             r.pos_mm = t.apply(r.pos_mm);
@@ -95,7 +95,10 @@ pub fn combine_entities(doc: &mut Document, ids: &[u64]) -> Result<u64> {
         ));
     }
     let first_id = ids[0];
-    let first = doc.entity(first_id).ok_or(CadError::EmptySelection)?.clone();
+    let first = doc
+        .entity(first_id)
+        .ok_or(CadError::EmptySelection)?
+        .clone();
     let mut merged_subpaths = first.path.subpaths;
     for &id in &ids[1..] {
         if let Some(ent) = doc.entity(id) {
@@ -169,9 +172,7 @@ pub fn array_clone(
             let dy = iy as f64 * step_y + (ix as f64) * dislocation_y_mm;
             let t = Transform2D::translate(dx, dy);
             for orig in &originals {
-                let mut cloned_path = orig.path.clone();
-                cloned_path.transform(&t);
-                let new_id = doc.add_entity(orig.layer_id, cloned_path, orig.name.clone());
+                let new_id = doc.add_entity_like(orig, &t, orig.layer_id);
                 created.push(new_id);
             }
         }
@@ -266,9 +267,21 @@ pub fn distribute_entities(
         }
         DistributeOp::SpacingH => {
             let sum_w: f64 = items.iter().map(|(_, b)| b.width()).sum();
-            let start_x = if to_bed { 0.0 } else { items.first().unwrap().1.min_x };
-            let end_x = if to_bed { doc.bed_width_mm } else { items.last().unwrap().1.max_x };
-            let denom = if to_bed { (n + 1) as f64 } else { (n - 1).max(1) as f64 };
+            let start_x = if to_bed {
+                0.0
+            } else {
+                items.first().unwrap().1.min_x
+            };
+            let end_x = if to_bed {
+                doc.bed_width_mm
+            } else {
+                items.last().unwrap().1.max_x
+            };
+            let denom = if to_bed {
+                (n + 1) as f64
+            } else {
+                (n - 1).max(1) as f64
+            };
             let gap = ((end_x - start_x) - sum_w) / denom;
             let mut cursor = if to_bed { start_x + gap } else { start_x };
             for (id, bb) in &items {
@@ -279,9 +292,21 @@ pub fn distribute_entities(
         }
         DistributeOp::SpacingV => {
             let sum_h: f64 = items.iter().map(|(_, b)| b.height()).sum();
-            let start_y = if to_bed { 0.0 } else { items.first().unwrap().1.min_y };
-            let end_y = if to_bed { doc.bed_height_mm } else { items.last().unwrap().1.max_y };
-            let denom = if to_bed { (n + 1) as f64 } else { (n - 1).max(1) as f64 };
+            let start_y = if to_bed {
+                0.0
+            } else {
+                items.first().unwrap().1.min_y
+            };
+            let end_y = if to_bed {
+                doc.bed_height_mm
+            } else {
+                items.last().unwrap().1.max_y
+            };
+            let denom = if to_bed {
+                (n + 1) as f64
+            } else {
+                (n - 1).max(1) as f64
+            };
             let gap = ((end_y - start_y) - sum_h) / denom;
             let mut cursor = if to_bed { start_y + gap } else { start_y };
             for (id, bb) in &items {
@@ -336,13 +361,13 @@ pub fn array_clone_circular(
         let dx = target_cx - sel_c.x;
         let dy = target_cy - sel_c.y;
 
+        let mut t = Transform2D::identity();
+        if rotate_copies {
+            t = t.then(Transform2D::rotate_deg_around(step_deg * i as f64, sel_c));
+        }
+        t = t.then(Transform2D::translate(dx, dy));
         for orig in &originals {
-            let mut cloned = orig.path.clone();
-            if rotate_copies {
-                cloned.transform(&Transform2D::rotate_deg_around(step_deg * i as f64, sel_c));
-            }
-            cloned.transform(&Transform2D::translate(dx, dy));
-            let new_id = doc.add_entity(orig.layer_id, cloned, orig.name.clone());
+            let new_id = doc.add_entity_like(orig, &t, orig.layer_id);
             created.push(new_id);
         }
     }

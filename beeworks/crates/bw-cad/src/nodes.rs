@@ -123,7 +123,9 @@ pub fn insert_node_de_casteljau(
     let n = sp.nodes.len();
     let max_seg = if sp.closed { n } else { n.saturating_sub(1) };
     if n < 2 || seg_idx >= max_seg {
-        return Err(CadError::InvalidGeometry("segment index out of bounds".into()));
+        return Err(CadError::InvalidGeometry(
+            "segment index out of bounds".into(),
+        ));
     }
     let t = t.clamp(0.05, 0.95);
     let next_idx = (seg_idx + 1) % n;
@@ -185,7 +187,9 @@ pub fn segment_to_line(path: &mut Path2D, sp_idx: usize, seg_idx: usize) -> Resu
     let n = sp.nodes.len();
     let max_seg = if sp.closed { n } else { n.saturating_sub(1) };
     if seg_idx >= max_seg {
-        return Err(CadError::InvalidGeometry("segment index out of bounds".into()));
+        return Err(CadError::InvalidGeometry(
+            "segment index out of bounds".into(),
+        ));
     }
     let next_idx = (seg_idx + 1) % n;
     sp.nodes[seg_idx].handle_out = None;
@@ -202,7 +206,9 @@ pub fn segment_to_curve(path: &mut Path2D, sp_idx: usize, seg_idx: usize) -> Res
     let n = sp.nodes.len();
     let max_seg = if sp.closed { n } else { n.saturating_sub(1) };
     if seg_idx >= max_seg {
-        return Err(CadError::InvalidGeometry("segment index out of bounds".into()));
+        return Err(CadError::InvalidGeometry(
+            "segment index out of bounds".into(),
+        ));
     }
     let next_idx = (seg_idx + 1) % n;
     let a = sp.nodes[seg_idx].pos;
@@ -231,7 +237,9 @@ pub fn set_segment_handles(
     let n = sp.nodes.len();
     let max_seg = if sp.closed { n } else { n.saturating_sub(1) };
     if seg_idx >= max_seg || n < 2 {
-        return Err(CadError::InvalidGeometry("segment index out of bounds".into()));
+        return Err(CadError::InvalidGeometry(
+            "segment index out of bounds".into(),
+        ));
     }
     let next_idx = (seg_idx + 1) % n;
     sp.nodes[seg_idx].handle_out = Some(handle_out);
@@ -508,7 +516,10 @@ fn push_styled_rect_corner(
             nodes.push(BezierNode {
                 pos: p_start,
                 handle_in: None,
-                handle_out: Some(Point2::new(p_start.x + t_out.x * k, p_start.y + t_out.y * k)),
+                handle_out: Some(Point2::new(
+                    p_start.x + t_out.x * k,
+                    p_start.y + t_out.y * k,
+                )),
                 node_type: NodeType::Cusp,
             });
             nodes.push(BezierNode {
@@ -586,13 +597,7 @@ pub fn rectangle_with_4_radii_styled(
 }
 
 /// Creates a rectangle with independent fillet radii `[top_left, top_right, bottom_right, bottom_left]`.
-pub fn rectangle_with_4_radii(
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    radii: [f64; 4],
-) -> Result<Path2D> {
+pub fn rectangle_with_4_radii(x: f64, y: f64, w: f64, h: f64, radii: [f64; 4]) -> Result<Path2D> {
     rectangle_with_4_radii_styled(x, y, w, h, radii, CornerStyle::Fillet)
 }
 
@@ -609,97 +614,15 @@ pub fn move_nodes_batch(
     Ok(())
 }
 
-/// Rounds sharp straight-line corners across any `Path2D` (closed or open) into smooth cubic Bézier arcs.
+/// Rounds sharp corners (between lines **and** curves) of any `Path2D` into tangent fillets.
 /// When `only_nodes` is `Some`, only those `(subpath_idx, node_idx)` corners are rounded.
+/// Thin wrapper over [`crate::corners::round_sharp_corners`] with [`CornerStyle::Fillet`].
 pub fn fillet_path_corners(
     path: &Path2D,
     radius_mm: f64,
     only_nodes: Option<&[(usize, usize)]>,
 ) -> Path2D {
-    if !radius_mm.is_finite() || radius_mm <= 1e-4 {
-        return path.clone();
-    }
-    let mut out_subpaths = Vec::with_capacity(path.subpaths.len());
-    for (sp_idx, sp) in path.subpaths.iter().enumerate() {
-        let n = sp.nodes.len();
-        if n < 3 {
-            out_subpaths.push(sp.clone());
-            continue;
-        }
-        let mut new_nodes: Vec<BezierNode> = Vec::with_capacity(n * 2);
-        for i in 0..n {
-            let curr = &sp.nodes[i];
-            let eligible_index = sp.closed || (i > 0 && i + 1 < n);
-            let in_filter = match only_nodes {
-                Some(filter) => filter.contains(&(sp_idx, i)),
-                None => true,
-            };
-            if !eligible_index || !in_filter || curr.handle_in.is_some() || curr.handle_out.is_some() {
-                new_nodes.push(*curr);
-                continue;
-            }
-            let prev = &sp.nodes[(i + n - 1) % n];
-            let next = &sp.nodes[(i + 1) % n];
-            if prev.handle_out.is_some() || next.handle_in.is_some() {
-                new_nodes.push(*curr);
-                continue;
-            }
-            let vpx = prev.pos.x - curr.pos.x;
-            let vpy = prev.pos.y - curr.pos.y;
-            let vnx = next.pos.x - curr.pos.x;
-            let vny = next.pos.y - curr.pos.y;
-            let len_p = vpx.hypot(vpy);
-            let len_n = vnx.hypot(vny);
-            if len_p < 1e-5 || len_n < 1e-5 {
-                new_nodes.push(*curr);
-                continue;
-            }
-            let upx = vpx / len_p;
-            let upy = vpy / len_p;
-            let unx = vnx / len_n;
-            let uny = vny / len_n;
-            let dot = (upx * unx + upy * uny).clamp(-1.0, 1.0);
-            let theta = dot.acos();
-            if theta < 0.05 || theta > std::f64::consts::PI - 0.05 {
-                new_nodes.push(*curr);
-                continue;
-            }
-            let tan_half = (theta * 0.5).tan();
-            if tan_half <= 1e-6 {
-                new_nodes.push(*curr);
-                continue;
-            }
-            let d = (radius_mm / tan_half).min(len_p.min(len_n) * 0.45);
-            if d <= 1e-5 {
-                new_nodes.push(*curr);
-                continue;
-            }
-            let r_eff = d * tan_half;
-            let sweep = std::f64::consts::PI - theta;
-            let k = (4.0 / 3.0) * (sweep * 0.25).tan() * r_eff;
-            let t1 = Point2::new(curr.pos.x + upx * d, curr.pos.y + upy * d);
-            let t2 = Point2::new(curr.pos.x + unx * d, curr.pos.y + uny * d);
-            new_nodes.push(BezierNode {
-                pos: t1,
-                handle_in: None,
-                handle_out: Some(Point2::new(t1.x - upx * k, t1.y - upy * k)),
-                node_type: NodeType::Smooth,
-            });
-            new_nodes.push(BezierNode {
-                pos: t2,
-                handle_in: Some(Point2::new(t2.x - unx * k, t2.y - uny * k)),
-                handle_out: None,
-                node_type: NodeType::Smooth,
-            });
-        }
-        out_subpaths.push(SubPath {
-            nodes: new_nodes,
-            closed: sp.closed,
-        });
-    }
-    Path2D {
-        subpaths: out_subpaths,
-    }
+    crate::corners::round_sharp_corners(path, radius_mm, CornerStyle::Fillet, only_nodes)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -761,7 +684,12 @@ pub fn create_ellipse_3_points(p1: Point2, p2: Point2, p3: Point2) -> Result<Pat
     let mut path = Path2D::ellipse(0.0, 0.0, rx, ry)?;
     let cos_a = angle.cos();
     let sin_a = angle.sin();
-    let map_pt = |pt: Point2| Point2::new(cx + pt.x * cos_a - pt.y * sin_a, cy + pt.x * sin_a + pt.y * cos_a);
+    let map_pt = |pt: Point2| {
+        Point2::new(
+            cx + pt.x * cos_a - pt.y * sin_a,
+            cy + pt.x * sin_a + pt.y * cos_a,
+        )
+    };
     for sp in &mut path.subpaths {
         for n in &mut sp.nodes {
             n.pos = map_pt(n.pos);
@@ -857,7 +785,8 @@ pub fn create_common_shape(
         ],
         CommonShapeKind::HexBolt => {
             let outer = Path2D::regular_polygon(x + w * 0.5, y + h * 0.5, w.min(h) * 0.5, 6)?;
-            let inner = Path2D::ellipse(x + w * 0.5, y + h * 0.5, w.min(h) * 0.22, w.min(h) * 0.22)?;
+            let inner =
+                Path2D::ellipse(x + w * 0.5, y + h * 0.5, w.min(h) * 0.22, w.min(h) * 0.22)?;
             return Ok(Path2D {
                 subpaths: outer.subpaths.into_iter().chain(inner.subpaths).collect(),
             });
@@ -882,10 +811,7 @@ pub fn create_common_shape(
                     - 5.0 * (2.0 * t).cos()
                     - 2.0 * (3.0 * t).cos()
                     - (4.0 * t).cos();
-                hpts.push(Point2::new(
-                    cx + (hx / 32.0) * w,
-                    cy - (hy / 30.0) * h,
-                ));
+                hpts.push(Point2::new(cx + (hx / 32.0) * w, cy - (hy / 30.0) * h));
             }
             hpts
         }
@@ -963,11 +889,7 @@ pub fn create_impact_lines(
         } else {
             inner + (outer_r - inner) * 0.25
         };
-        let r1 = if i % 2 == 0 {
-            outer_r
-        } else {
-            outer_r * 0.82
-        };
+        let r1 = if i % 2 == 0 { outer_r } else { outer_r * 0.82 };
         subpaths.push(SubPath {
             nodes: vec![
                 BezierNode::corner(Point2::new(cx + r0 * ang.cos(), cy + r0 * ang.sin())),
@@ -992,11 +914,7 @@ fn dedup_valid_nodes(path: &Path2D, nodes: &[(usize, usize)]) -> Result<Vec<(usi
 
 /// Aligns selected Bézier nodes to their shared center along `axis`
 /// (`Horizontal` equalizes Y; `Vertical` equalizes X), translating handles rigidly.
-pub fn align_nodes(
-    path: &mut Path2D,
-    nodes: &[(usize, usize)],
-    axis: NodeAlignAxis,
-) -> Result<()> {
+pub fn align_nodes(path: &mut Path2D, nodes: &[(usize, usize)], axis: NodeAlignAxis) -> Result<()> {
     let unique = dedup_valid_nodes(path, nodes)?;
     if unique.len() < 2 {
         return Ok(());
@@ -1231,9 +1149,12 @@ pub fn auto_reduce_bezier_nodes(
                 if prev == cur || next == cur || prev == next {
                     continue;
                 }
-                if let Some((err, new_out, new_in)) =
-                    eval_node_removal_candidate(&sp.nodes[prev], &sp.nodes[cur], &sp.nodes[next], tol)
-                {
+                if let Some((err, new_out, new_in)) = eval_node_removal_candidate(
+                    &sp.nodes[prev],
+                    &sp.nodes[cur],
+                    &sp.nodes[next],
+                    tol,
+                ) {
                     if best.map(|b| err < b.1).unwrap_or(true) {
                         best = Some((cur, err, new_out, new_in));
                     }
@@ -1271,16 +1192,8 @@ fn mirror_deltas_for(axis: NodeMirrorAxis, dx: f64, dy: f64) -> Vec<(f64, f64)> 
 }
 
 fn mirror_target_point(center: Point2, p: Point2, mx: f64, my: f64) -> Point2 {
-    let tx = if mx < 0.0 {
-        2.0 * center.x - p.x
-    } else {
-        p.x
-    };
-    let ty = if my < 0.0 {
-        2.0 * center.y - p.y
-    } else {
-        p.y
-    };
+    let tx = if mx < 0.0 { 2.0 * center.x - p.x } else { p.x };
+    let ty = if my < 0.0 { 2.0 * center.y - p.y } else { p.y };
     Point2::new(tx, ty)
 }
 
@@ -1579,7 +1492,10 @@ fn fit_smooth_subpath_from_points(
         }
         if let Some(h_prev_out) = nodes[n - 2].handle_out {
             let d = nodes[n - 2].pos.distance_to(nodes[n - 1].pos);
-            let dir = Point2::new(h_prev_out.x - nodes[n - 1].pos.x, h_prev_out.y - nodes[n - 1].pos.y);
+            let dir = Point2::new(
+                h_prev_out.x - nodes[n - 1].pos.x,
+                h_prev_out.y - nodes[n - 1].pos.y,
+            );
             let dl = (dir.x * dir.x + dir.y * dir.y).sqrt();
             if dl > 1e-6 && d > 1e-6 {
                 let hn = (d / 3.2).min(dl);
@@ -1601,9 +1517,7 @@ pub fn auto_reduce_polyline_to_cubic_beziers(
     smooth_tol_mm: f64,
 ) -> Result<Path2D> {
     let sp = fit_smooth_subpath_from_points(points, closed, smooth_tol_mm)?;
-    Ok(Path2D {
-        subpaths: vec![sp],
-    })
+    Ok(Path2D { subpaths: vec![sp] })
 }
 
 /// Combines freehand curve segments and explicit straight segments (from `Tab` toggle) into one `Path2D`.
@@ -1697,9 +1611,14 @@ mod phase02_tests {
 
     #[test]
     fn corner_styles_fillet_chamfer_scallop_produce_valid_closed_loops() {
-        for style in [CornerStyle::Fillet, CornerStyle::Chamfer, CornerStyle::Scallop] {
-            let p = rectangle_with_4_radii_styled(0.0, 0.0, 60.0, 40.0, [8.0, 4.0, 10.0, 0.0], style)
-                .expect("styled rect");
+        for style in [
+            CornerStyle::Fillet,
+            CornerStyle::Chamfer,
+            CornerStyle::Scallop,
+        ] {
+            let p =
+                rectangle_with_4_radii_styled(0.0, 0.0, 60.0, 40.0, [8.0, 4.0, 10.0, 0.0], style)
+                    .expect("styled rect");
             assert_eq!(p.subpaths.len(), 1);
             assert!(p.subpaths[0].closed);
             // 3 rounded corners -> 2 nodes each, 1 sharp corner -> 1 node = 7 nodes
@@ -1781,8 +1700,15 @@ mod phase02_tests {
     fn node_mirror_moves_paired_opposite_nodes() {
         let mut sym_rect = Path2D::rectangle(0.0, 0.0, 40.0, 20.0, 0.0).expect("rect");
         // Move top-left node (0,0) -> (5, 0); paired top-right (0,1) should mirror to (35, 0)
-        move_nodes_edited(&mut sym_rect, &[(0, 0)], 5.0, 2.0, NodeMirrorAxis::Horizontal, false)
-            .expect("mirror edit");
+        move_nodes_edited(
+            &mut sym_rect,
+            &[(0, 0)],
+            5.0,
+            2.0,
+            NodeMirrorAxis::Horizontal,
+            false,
+        )
+        .expect("mirror edit");
         assert!((sym_rect.subpaths[0].nodes[0].pos.x - 5.0).abs() < 1e-6);
         assert!((sym_rect.subpaths[0].nodes[0].pos.y - 2.0).abs() < 1e-6);
         assert!((sym_rect.subpaths[0].nodes[1].pos.x - 35.0).abs() < 1e-6);
@@ -1864,14 +1790,8 @@ mod phase02_tests {
                 ],
                 false,
             ),
-            (
-                vec![Point2::new(20.0, 0.0), Point2::new(20.0, 20.0)],
-                true,
-            ),
-            (
-                vec![Point2::new(20.0, 20.0), Point2::new(0.0, 0.0)],
-                true,
-            ),
+            (vec![Point2::new(20.0, 0.0), Point2::new(20.0, 20.0)], true),
+            (vec![Point2::new(20.0, 20.0), Point2::new(0.0, 0.0)], true),
         ];
         let p = fit_freehand_strokes_with_corners(&segs, true, 0.25).expect("mixed strokes");
         assert!(p.subpaths[0].closed);

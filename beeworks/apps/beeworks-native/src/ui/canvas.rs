@@ -1,13 +1,14 @@
 use crate::theme::{self, color_from_hex, BeePalette};
 use crate::tools::{
     self, apply_magnetic_snap, compute_preview_transform, draw_flat_polylines,
-    draw_tool_interaction_overlay, node_edit, pick, resolve_tool_cursor, smart_dim, ToolInputCtx,
+    draw_tool_interaction_overlay, node_edit, pick, resolve_tool_cursor, shapes_core, smart_dim,
+    ToolInputCtx,
 };
 use crate::ui::icons::{draw_origin_reticle, draw_tool_icon};
 use crate::ui_state::{CanvasInteraction, ToolKind, UiState};
 use bw_app::{AppState, MoveCanvasDimReq, UpsertCanvasDimReq};
 use bw_cad::{
-    move_node_handle_mirror, move_nodes_edited, rectangle_with_4_radii_styled, BBox2, Point2,
+    move_node_handle_mirror, move_nodes_edited, BBox2, Point2,
     SnapKind,
 };
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Stroke, Vec2};
@@ -95,6 +96,10 @@ pub fn show_canvas(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
     } else {
         pick::draw_selection_overlay(&painter, viewport, app, ui_state);
     }
+    shapes_core::draw_arc_handles(&painter, viewport, app, ui_state);
+    crate::tools::bspline::draw_persistent_overlay(&painter, viewport, app, ui_state);
+    crate::tools::glyph::draw_glyph_handles(&painter, viewport, app, ui_state);
+    crate::tools::corner_round::draw_handles(&painter, viewport, app, ui_state);
 
     if ui_state.sim_playing && app.active_tab().cam_plan.is_some() {
         let dt = ui.input(|i| i.stable_dt);
@@ -408,17 +413,12 @@ fn draw_transient_node_preview(
             style,
             ..
         } => doc.entity(*entity_id).and_then(|ent| {
-            let bb = ent.path.bbox(0.05)?;
-            rectangle_with_4_radii_styled(
-                bb.min_x,
-                bb.min_y,
-                bb.width(),
-                bb.height(),
-                *cur_radii,
-                *style,
-            )
-            .ok()
+            let rect = shapes_core::rectangle_frame_of(ent)?;
+            let max_r = rect.max_corner_radius();
+            let radii = cur_radii.map(|r| r.clamp(0.0, max_r));
+            rect.build_path(Some(radii), *style).ok()
         }),
+        CanvasInteraction::DraggingEllipseArc { .. } => shapes_core::arc_drag_preview_path(ui_state),
         _ => None,
     };
 
@@ -758,6 +758,14 @@ fn handle_canvas_input(
             *cur_world = snapped;
         }
         if let CanvasInteraction::Picking3Points { cur_world, .. } = &mut ui_state.interaction {
+            *cur_world = snapped;
+        }
+        if let CanvasInteraction::DrawingBSpline {
+            cur_world,
+            rmb_anchor: None,
+            ..
+        } = &mut ui_state.interaction
+        {
             *cur_world = snapped;
         }
 

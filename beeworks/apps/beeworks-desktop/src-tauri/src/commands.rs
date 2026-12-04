@@ -550,6 +550,69 @@ pub fn fillet_entity_corners(
 }
 
 #[tauri::command]
+pub fn add_bspline(
+    state: State<'_, Mutex<AppState>>,
+    req: bw_app::AddBSplineReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.add_bspline(req)
+}
+
+#[tauri::command]
+pub fn update_bspline(
+    state: State<'_, Mutex<AppState>>,
+    req: bw_app::UpdateBSplineReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.update_bspline(req)
+}
+
+#[tauri::command]
+pub fn extend_bspline(
+    state: State<'_, Mutex<AppState>>,
+    req: bw_app::ExtendBSplineReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.extend_bspline(req)
+}
+
+#[tauri::command]
+pub fn update_common_shape_params(
+    state: State<'_, Mutex<AppState>>,
+    req: bw_app::UpdateCommonShapeReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.update_common_shape_params(req)
+}
+
+#[tauri::command]
+pub fn update_impact_params(
+    state: State<'_, Mutex<AppState>>,
+    req: bw_app::UpdateImpactReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.update_impact_params(req)
+}
+
+#[tauri::command]
+pub fn set_corner_rounding(
+    state: State<'_, Mutex<AppState>>,
+    req: bw_app::SetCornerRoundingReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.set_corner_rounding(req)
+}
+
+#[tauri::command]
+pub fn set_corner_rounding_detail(
+    state: State<'_, Mutex<AppState>>,
+    req: bw_app::SetCornerRoundingDetailReq,
+) -> Result<WorkspaceSnapshot, String> {
+    let mut guard = state.lock().map_err(|_| "Estado interno bloqueado".to_string())?;
+    guard.set_corner_rounding_detail(req)
+}
+
+#[tauri::command]
 pub fn export_document(
     state: State<'_, Mutex<AppState>>,
     req: ExportDocReq,

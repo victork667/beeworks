@@ -2,10 +2,10 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use bw_cad::{
     align_entities, align_nodes, array_clone, array_clone_circular, auto_boundary,
     auto_reduce_bezier_nodes, boolean_paths, break_apart_entity, break_subpath_at_node,
-    close_subpath, combine_entities, create_common_shape, create_ellipse_3_points,
-    create_ellipse_mode, create_grid_lines_no_duplicates, create_impact_lines,
-    create_rect_3_points, create_spiral, create_star_or_polygon, delete_node, distribute_entities,
-    distribute_nodes, eval_sketch_expr, fillet_path_corners, fit_freehand_strokes_with_corners,
+    close_subpath, combine_entities,
+    create_grid_lines_no_duplicates,
+    delete_node, distribute_entities,
+    distribute_nodes, eval_sketch_expr, fit_freehand_strokes_with_corners,
     group_entities, insert_node_de_casteljau, join_end_nodes, list_system_fonts, move_node, move_node_handle,
     move_node_handle_mirror, move_nodes_edited, offset_copies, offset_path,
     rectangle_with_4_radii_styled, reverse_subpath, segment_to_curve,
@@ -15,7 +15,10 @@ use bw_cad::{
     DistributeOp, DitherAlgorithm, Document, EllipseMode, Entity, Layer, NodeAlignAxis,
     NodeMirrorAxis, NodeType, ParametricSketch, Path2D, Point2, RasterEntity, RasterPipeline,
     SketchConstraint, SketchSolveReport, SketchVariable, SubPath, Transform2D,
-    BEEWORKS_DEFAULT_PALETTE,
+    BEEWORKS_DEFAULT_PALETTE, EllipseMeta, EntitySourceMeta, PolygonKind, PolygonStarMeta,
+    PrimitiveKind, RectangleMeta, star_sharpness_from_inner_ratio, count_sharp_corners,
+    create_spiral_in_box, round_sharp_corners, BSplineCv, BSplineEnd, BSplineMeta,
+    CommonShapeMeta, ImpactMeta, CornerOverride,
 };
 use bw_cam::{
     auto_fix_minimal_entities, build_cam_plan, compile_to_phsoft, compute_job_origin, CamPlan,
@@ -75,6 +78,12 @@ pub struct RenderEntityDto {
     #[serde(default)]
     pub corner_style: CornerStyle,
     pub is_construction: bool,
+    /// Meta paramétrica viva (Retângulo / Elipse-Arco-Setor / Polígono-Estrela).
+    #[serde(default)]
+    pub source_meta: Option<EntitySourceMeta>,
+    /// Raio do arredondamento vivo dos cantos vivos (0 = sem arredondamento).
+    #[serde(default)]
+    pub corner_round_mm: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -541,6 +550,57 @@ pub struct AddEllipseModeReq {
     pub pen_index: u8,
 }
 
+/// Cria `Polígono`, `Estrela` ou `Estrela Complexa` paramétrico (`Y`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddPolygonStarReq {
+    pub cx: f64,
+    pub cy: f64,
+    pub radius: f64,
+    pub kind: PolygonKind,
+    pub points: u32,
+    pub sharpness: u32,
+    pub pen_index: u8,
+    pub name: Option<String>,
+}
+
+/// Insere uma primitiva paramétrica já montada pela ferramenta (prévia == resultado).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddPrimitiveReq {
+    pub meta: EntitySourceMeta,
+    #[serde(default)]
+    pub corner_radii: Option<[f64; 4]>,
+    #[serde(default)]
+    pub corner_style: CornerStyle,
+    pub pen_index: u8,
+    pub name: Option<String>,
+}
+
+/// Altera tipo/ângulos de elipses paramétricas selecionadas (barra ou alça azul).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateEllipseArcReq {
+    pub ids: Vec<u64>,
+    pub mode: Option<EllipseMode>,
+    pub start_deg: Option<f64>,
+    pub end_deg: Option<f64>,
+    /// `Alterar Direção`: troca início e fim (o arco passa a cobrir o trecho complementar).
+    #[serde(default)]
+    pub swap_direction: bool,
+    /// Agrupa com a edição anterior da mesma seleção num único passo de Undo (arrasto contínuo).
+    #[serde(default)]
+    pub merge_with_previous: bool,
+}
+
+/// Altera tipo, pontas e nitidez de polígonos/estrelas paramétricos selecionados.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdatePolygonStarReq {
+    pub ids: Vec<u64>,
+    pub kind: Option<PolygonKind>,
+    pub points: Option<u32>,
+    pub sharpness: Option<u32>,
+    #[serde(default)]
+    pub merge_with_previous: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AddVectorTextReq {
     pub text: String,
@@ -568,6 +628,12 @@ pub struct AddSpiralReq {
     pub turns: usize,
     pub logarithmic: bool,
     pub pen_index: u8,
+    /// Fator de expansão da Espiral Logarítmica (`1..=100`, padrão 50).
+    #[serde(default)]
+    pub expansion: Option<f64>,
+    /// Caixa `[largura, altura]` centrada em `(cx, cy)`; `None` = círculo de `radius_mm`.
+    #[serde(default)]
+    pub size_mm: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -578,6 +644,9 @@ pub struct AddCommonShapeReq {
     pub height: f64,
     pub kind: CommonShapeKind,
     pub pen_index: u8,
+    /// Glifo inicial (`None` = padrão do tipo).
+    #[serde(default)]
+    pub glyph: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -599,6 +668,84 @@ pub struct AddImpactReq {
     pub inner_r: f64,
     pub rays: usize,
     pub pen_index: u8,
+    /// Caixa `[largura, altura]` centrada em `(cx, cy)` (impacto elíptico); `None` = círculo.
+    #[serde(default)]
+    pub size_mm: Option<[f64; 2]>,
+}
+
+/// Altera tipo/glifo de Formas Comuns paramétricas (barra ou alça amarela/ciano).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateCommonShapeReq {
+    pub ids: Vec<u64>,
+    pub kind: Option<CommonShapeKind>,
+    pub glyph: Option<[f64; 2]>,
+    /// Ajusta só um eixo do glifo (`0` = X, `1` = Y) preservando o outro em cada forma.
+    #[serde(default)]
+    pub glyph_axis: Option<(usize, f64)>,
+    #[serde(default)]
+    pub merge_with_previous: bool,
+}
+
+/// Altera raios/miolo de Impactos paramétricos.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateImpactReq {
+    pub ids: Vec<u64>,
+    pub rays: Option<u32>,
+    pub inner_pct: Option<f64>,
+    #[serde(default)]
+    pub merge_with_previous: bool,
+}
+
+/// Cria uma B-Spline paramétrica a partir dos CVs da ferramenta.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddBSplineReq {
+    pub control_points: Vec<BSplineCv>,
+    pub closed: bool,
+    pub pen_index: u8,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// Substitui os CVs de uma B-Spline (edição `F10`; arrasto contínuo agrupa num só Undo).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateBSplineReq {
+    pub entity_id: u64,
+    pub control_points: Vec<BSplineCv>,
+    pub closed: bool,
+    #[serde(default)]
+    pub merge_with_previous: bool,
+}
+
+/// Estende uma B-Spline aberta pelo início ou pelo fim (ordem dos CVs preservada).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtendBSplineReq {
+    pub entity_id: u64,
+    pub end: BSplineEnd,
+    /// CVs na ordem em que foram clicados (a partir da extremidade estendida).
+    pub added: Vec<BSplineCv>,
+    #[serde(default)]
+    pub close: bool,
+}
+
+/// Arredondamento vivo dos cantos vivos de qualquer objeto (`None` mantém o valor atual).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetCornerRoundingReq {
+    pub ids: Vec<u64>,
+    pub radius_mm: Option<f64>,
+    pub style: Option<CornerStyle>,
+    #[serde(default)]
+    pub merge_with_previous: bool,
+}
+
+/// Raio padrão + raios individuais por canto de **um** objeto (`Ctrl` + bolinha na `F10`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetCornerRoundingDetailReq {
+    pub entity_id: u64,
+    pub radius_mm: f64,
+    #[serde(default)]
+    pub overrides: Vec<CornerOverride>,
+    #[serde(default)]
+    pub merge_with_previous: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -892,6 +1039,9 @@ pub struct FilletCornersReq {
     pub entity_id: u64,
     pub radius_mm: f64,
     pub nodes: Option<Vec<(usize, usize)>>,
+    /// Estilo do canto (`None` = Arredondado/Fillet).
+    #[serde(default)]
+    pub style: Option<CornerStyle>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1266,6 +1416,23 @@ fn build_dim_eval_vars(
     vars
 }
 
+/// Meta de retângulo da entidade. Para retângulos legados (só `corner_radii`) e demais
+/// formas, deriva o retângulo alinhado à bbox (comportamento clássico de "4 cantos").
+fn rectangle_meta_for(ent: &Entity) -> Option<RectangleMeta> {
+    if let Some(rect) = ent.rectangle_meta() {
+        return Some(*rect);
+    }
+    let bb = ent.path.bbox(0.01)?;
+    RectangleMeta::axis_aligned(bb.min_x, bb.min_y, bb.width(), bb.height()).ok()
+}
+
+/// `true` quando o nome foi gerado automaticamente pelo tipo de polígono (renomeável ao vivo).
+fn is_auto_polygon_label(name: &str) -> bool {
+    [PolygonKind::Polygon, PolygonKind::Star, PolygonKind::ComplexStar]
+        .iter()
+        .any(|k| k.label() == name)
+}
+
 fn resize_entity_axis_preserving_radii(
     doc: &mut Document,
     eid: u64,
@@ -1284,6 +1451,25 @@ fn resize_entity_axis_preserving_radii(
     let w = new_w.unwrap_or(cur_w).max(0.05);
     let h = new_h.unwrap_or(cur_h).max(0.05);
     let center = bb.center();
+
+    if ent.source_meta.is_some() || ent.corner_round.is_some() {
+        // Primitiva viva (ou cantos arredondados vivos): a escala vai para o referencial/base;
+        // retângulos preservam os raios.
+        let radii = ent.corner_radii;
+        let sx = w / cur_w;
+        let sy = h / cur_h;
+        if let Some(ent_mut) = doc.entity_mut(eid) {
+            ent_mut.apply_transform(&Transform2D::scale_around(sx, sy, center));
+            if let (Some(r0), Some(rect)) = (radii, ent_mut.rectangle_meta().copied()) {
+                let max_r = rect.max_corner_radius();
+                ent_mut.corner_radii = Some(r0.map(|r| r.clamp(0.0, max_r)));
+                if ent_mut.rebuild_from_meta().is_err() {
+                    ent_mut.clear_parametric();
+                }
+            }
+        }
+        return Ok(());
+    }
 
     if let Some(radii) = ent.corner_radii {
         let max_r = (w.min(h) * 0.5 - 1e-4).max(0.0);
@@ -1539,6 +1725,7 @@ fn apply_canvas_dim_to_doc(
                                             new_pos.x,
                                             new_pos.y,
                                         );
+                                        ent.clear_parametric();
                                         moved_single_segment = true;
                                     }
                                 }
@@ -1772,6 +1959,97 @@ impl AppState {
         tab.dirty = true;
     }
 
+    /// Checkpoint agrupado por operação + seleção (`MergeChangedData`): arrastos contínuos
+    /// de campos/alças geram exatamente 1 passo de Undo.
+    fn checkpoint_live_edit(&mut self, op: &str, ids: &[u64], merge_with_previous: bool) {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        op.hash(&mut hasher);
+        ids.hash(&mut hasher);
+        let key = hasher.finish();
+        let tab = self.active_tab_mut();
+        tab.history
+            .checkpoint_merged(&tab.doc, key, merge_with_previous);
+        tab.dirty = true;
+    }
+
+    /// Insere uma primitiva paramétrica na camada da caneta `pen_index` (1 checkpoint).
+    fn commit_parametric(
+        &mut self,
+        pen_index: u8,
+        meta: EntitySourceMeta,
+        corner_radii: Option<[f64; 4]>,
+        name: Option<String>,
+    ) -> Result<WorkspaceSnapshot, String> {
+        meta.build_path(corner_radii, CornerStyle::default())
+            .map_err(|e| e.to_string())?;
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        let layer_id = tab.doc.ensure_layer_for_pen(pen_index);
+        tab.doc
+            .add_parametric_entity(layer_id, meta, corner_radii, CornerStyle::default(), name)
+            .map_err(|e| e.to_string())?;
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    /// Insere uma primitiva paramétrica (`Retângulo`, `Elipse`, `Polígono`) em 1 checkpoint.
+    /// Retângulos recebem raios `[0; 4]` quando nenhum é informado (cantos editáveis no `F10`).
+    pub fn add_primitive(&mut self, req: AddPrimitiveReq) -> Result<WorkspaceSnapshot, String> {
+        let radii = match req.meta {
+            EntitySourceMeta::Rectangle(rect) => {
+                let max_r = rect.max_corner_radius();
+                let r = req.corner_radii.unwrap_or([0.0; 4]);
+                if r.iter().any(|v| !v.is_finite() || *v < 0.0) {
+                    return Err("Raios de canto devem ser >= 0 mm".to_string());
+                }
+                Some(r.map(|v| v.min(max_r)))
+            }
+            _ => None,
+        };
+        let name = req.name.or_else(|| {
+            Some(
+                match &req.meta {
+                    EntitySourceMeta::Rectangle(_) => "Retângulo",
+                    EntitySourceMeta::EllipseArc(m) => match m.mode {
+                        EllipseMode::Full => "Elipse",
+                        EllipseMode::Pie => "Setor",
+                        EllipseMode::Arc => "Arco",
+                    },
+                    EntitySourceMeta::PolygonStar(m) => m.kind.label(),
+                    EntitySourceMeta::BSpline(_) => "B-Spline",
+                    EntitySourceMeta::CommonShape(m) => m.kind.label(),
+                    EntitySourceMeta::Impact(_) => "Impacto",
+                }
+                .to_string(),
+            )
+        });
+        req.meta
+            .build_path(radii, req.corner_style)
+            .map_err(|e| e.to_string())?;
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
+        tab.doc
+            .add_parametric_entity(layer_id, req.meta, radii, req.corner_style, name)
+            .map_err(|e| e.to_string())?;
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    /// Ids visíveis e desbloqueados cuja origem paramétrica é `kind`
+    /// (duplo clique no ícone da ferramenta seleciona formas equivalentes).
+    pub fn entity_ids_with_primitive(&self, kind: PrimitiveKind) -> Vec<u64> {
+        self.active_tab()
+            .doc
+            .entities
+            .iter()
+            .filter(|e| e.visible && !e.locked)
+            .filter(|e| e.source_meta.as_ref().map(|m| m.kind()) == Some(kind))
+            .map(|e| e.id)
+            .collect()
+    }
+
     fn recompute_cam_if_present(&mut self) {
         let check_cfg = self.check_cfg;
         let opt_cfg = self.opt_cfg;
@@ -1823,6 +2101,8 @@ impl AppState {
                     corner_radii: e.corner_radii,
                     corner_style: e.corner_style,
                     is_construction: e.is_construction,
+                    source_meta: e.source_meta.clone(),
+                    corner_round_mm: e.corner_round_radius(),
                 }
             })
             .collect();
@@ -2083,35 +2363,156 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
     }
 
     pub fn add_rectangle(&mut self, req: AddRectReq) -> Result<WorkspaceSnapshot, String> {
-        let path = Path2D::rectangle(req.x, req.y, req.width, req.height, req.corner_radius_mm)
+        // Valida raio <= min(w, h) / 2 com a mesma regra do gerador clássico.
+        Path2D::rectangle(req.x, req.y, req.width, req.height, req.corner_radius_mm)
+            .map_err(|e| e.to_string())?;
+        let meta = RectangleMeta::axis_aligned(req.x, req.y, req.width, req.height)
             .map_err(|e| e.to_string())?;
         let r = req.corner_radius_mm.max(0.0);
-        self.checkpoint_active();
-        let tab = self.active_tab_mut();
-        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
-        let id = tab.doc.add_entity(layer_id, path, req.name);
-        tab.doc.set_entity_corner_radii(id, Some([r, r, r, r]));
-        self.recompute_cam_if_present();
-        Ok(self.snapshot())
+        self.commit_parametric(
+            req.pen_index,
+            EntitySourceMeta::Rectangle(meta),
+            Some([r; 4]),
+            req.name,
+        )
     }
 
     pub fn add_ellipse(&mut self, req: AddEllipseReq) -> Result<WorkspaceSnapshot, String> {
-        let path = Path2D::ellipse(req.cx, req.cy, req.rx, req.ry).map_err(|e| e.to_string())?;
-        self.checkpoint_active();
+        let meta =
+            EllipseMeta::axis_aligned(req.cx, req.cy, req.rx, req.ry).map_err(|e| e.to_string())?;
+        self.commit_parametric(req.pen_index, EntitySourceMeta::EllipseArc(meta), None, req.name)
+    }
+
+    pub fn add_polygon(&mut self, req: AddPolygonReq) -> Result<WorkspaceSnapshot, String> {
+        if req.sides < 3 {
+            return Err("Polígono requer ao menos 3 lados".to_string());
+        }
+        let meta = PolygonStarMeta::new(
+            req.cx,
+            req.cy,
+            req.radius,
+            PolygonKind::Polygon,
+            u32::try_from(req.sides).unwrap_or(u32::MAX),
+            0,
+        )
+        .map_err(|e| e.to_string())?;
+        self.commit_parametric(req.pen_index, EntitySourceMeta::PolygonStar(meta), None, req.name)
+    }
+
+    /// Cria `Polígono` / `Estrela` / `Estrela Complexa` paramétrico (nitidez saneada pelo tipo).
+    pub fn add_polygon_star(&mut self, req: AddPolygonStarReq) -> Result<WorkspaceSnapshot, String> {
+        let meta = PolygonStarMeta::new(
+            req.cx,
+            req.cy,
+            req.radius,
+            req.kind,
+            req.points,
+            req.sharpness,
+        )
+        .map_err(|e| e.to_string())?;
+        let label = req.name.unwrap_or_else(|| req.kind.label().to_string());
+        self.commit_parametric(
+            req.pen_index,
+            EntitySourceMeta::PolygonStar(meta),
+            None,
+            Some(label),
+        )
+    }
+
+    /// Atualiza ao vivo tipo/ângulos de elipses paramétricas (ignora outras entidades).
+    pub fn update_ellipse_arc_params(
+        &mut self,
+        req: UpdateEllipseArcReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let mut updates: Vec<(u64, EllipseMeta)> = Vec::new();
+        for &id in &req.ids {
+            let Some(cur) = self.active_tab().doc.entity(id).and_then(|e| e.ellipse_meta()) else {
+                continue;
+            };
+            let mode = req.mode.unwrap_or(cur.mode);
+            let mut start = req.start_deg.unwrap_or(cur.start_deg);
+            let mut end = req.end_deg.unwrap_or(cur.end_deg);
+            if req.swap_direction {
+                std::mem::swap(&mut start, &mut end);
+            }
+            let next = cur.with_arc(mode, start, end).map_err(|e| e.to_string())?;
+            next.build_path().map_err(|e| e.to_string())?;
+            if next != *cur {
+                updates.push((id, next));
+            }
+        }
+        if updates.is_empty() {
+            return if req
+                .ids
+                .iter()
+                .any(|&id| self.active_tab().doc.entity(id).and_then(|e| e.ellipse_meta()).is_some())
+            {
+                Ok(self.snapshot())
+            } else {
+                Err("Nenhuma elipse paramétrica selecionada".to_string())
+            };
+        }
+        self.checkpoint_live_edit("ellipse_arc", &req.ids, req.merge_with_previous);
         let tab = self.active_tab_mut();
-        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
-        tab.doc.add_entity(layer_id, path, req.name);
+        for (id, meta) in updates {
+            if let Some(ent) = tab.doc.entity_mut(id) {
+                ent.source_meta = Some(EntitySourceMeta::EllipseArc(meta));
+                if ent.rebuild_from_meta().is_err() {
+                    ent.clear_parametric();
+                }
+            }
+        }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
     }
 
-    pub fn add_polygon(&mut self, req: AddPolygonReq) -> Result<WorkspaceSnapshot, String> {
-        let path = Path2D::regular_polygon(req.cx, req.cy, req.radius, req.sides)
-            .map_err(|e| e.to_string())?;
-        self.checkpoint_active();
+    /// Atualiza ao vivo tipo, pontas e nitidez de polígonos/estrelas paramétricos.
+    pub fn update_polygon_star_params(
+        &mut self,
+        req: UpdatePolygonStarReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let mut updates: Vec<(u64, PolygonStarMeta)> = Vec::new();
+        let mut any_polygon = false;
+        for &id in &req.ids {
+            let Some(cur) = self.active_tab().doc.entity(id).and_then(|e| e.polygon_meta()) else {
+                continue;
+            };
+            any_polygon = true;
+            let mut next = *cur;
+            if let Some(kind) = req.kind {
+                next.kind = kind;
+            }
+            if let Some(points) = req.points {
+                next.points = points;
+            }
+            if let Some(sharpness) = req.sharpness {
+                next.sharpness = sharpness;
+            }
+            let next = next.sanitized();
+            next.build_path().map_err(|e| e.to_string())?;
+            if next != *cur {
+                updates.push((id, next));
+            }
+        }
+        if !any_polygon {
+            return Err("Nenhum polígono/estrela paramétrico selecionado".to_string());
+        }
+        if updates.is_empty() {
+            return Ok(self.snapshot());
+        }
+        self.checkpoint_live_edit("polygon_star", &req.ids, req.merge_with_previous);
         let tab = self.active_tab_mut();
-        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
-        tab.doc.add_entity(layer_id, path, req.name);
+        for (id, meta) in updates {
+            if let Some(ent) = tab.doc.entity_mut(id) {
+                ent.source_meta = Some(EntitySourceMeta::PolygonStar(meta));
+                if ent.name.as_deref().is_some_and(is_auto_polygon_label) {
+                    ent.name = Some(meta.kind.label().to_string());
+                }
+                if ent.rebuild_from_meta().is_err() {
+                    ent.clear_parametric();
+                }
+            }
+        }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
     }
@@ -2173,10 +2574,8 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         let tab = self.active_tab_mut();
         let xf = Transform2D::translate(req.dx, req.dy);
         for item in items {
-            let mut path = item.path.clone();
-            path.transform(&xf);
             let layer_id = tab.doc.ensure_layer_for_pen((item.layer_id % 16) as u8);
-            tab.doc.add_entity(layer_id, path, item.name);
+            tab.doc.add_entity_like(&item, &xf, layer_id);
         }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
@@ -2200,9 +2599,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         let tab = self.active_tab_mut();
         let xf = Transform2D::translate(req.dx, req.dy);
         for item in originals {
-            let mut path = item.path;
-            path.transform(&xf);
-            tab.doc.add_entity(item.layer_id, path, item.name);
+            tab.doc.add_entity_like(&item, &xf, item.layer_id);
         }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
@@ -2367,26 +2764,31 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         if !req.radius_mm.is_finite() || req.radius_mm < 0.0 {
             return Err("Raio de canto deve ser >= 0 mm".to_string());
         }
-        let mut updates: Vec<(u64, Path2D, Option<[f64; 4]>)> = Vec::new();
+        let mut updates: Vec<(u64, Entity)> = Vec::new();
         {
             let doc = &self.active_tab().doc;
             for &id in &req.ids {
                 let Some(ent) = doc.entity(id) else {
                     continue;
                 };
-                if ent.corner_radii.is_some() {
-                    let Some(bb) = ent.path.bbox(0.01) else {
+                let mut next = ent.clone();
+                if ent.corner_radii.is_some() || ent.rectangle_meta().is_some() {
+                    let Some(rect) = rectangle_meta_for(ent) else {
                         continue;
                     };
-                    let max_r = (bb.width().min(bb.height()) * 0.5 - 1e-4).max(0.0);
+                    let max_r = (rect.max_corner_radius() - 1e-4).max(0.0);
                     let r = req.radius_mm.min(max_r);
-                    let rounded = Path2D::rectangle(bb.min_x, bb.min_y, bb.width(), bb.height(), r)
+                    next.path = rect
+                        .build_path(Some([r; 4]), ent.corner_style)
                         .map_err(|e| e.to_string())?;
-                    updates.push((id, rounded, Some([r, r, r, r])));
+                    next.corner_radii = Some([r; 4]);
+                    next.source_meta = Some(EntitySourceMeta::Rectangle(rect));
                 } else {
-                    let rounded = fillet_path_corners(&ent.path, req.radius_mm, None);
-                    updates.push((id, rounded, None));
+                    // Arredondamento vivo: parte sempre da origem de cantos vivos.
+                    next.set_corner_rounding(req.radius_mm)
+                        .map_err(|e| e.to_string())?;
                 }
+                updates.push((id, next));
             }
         }
         if updates.is_empty() {
@@ -2394,10 +2796,9 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         }
         self.checkpoint_active();
         let tab = self.active_tab_mut();
-        for (id, path, radii) in updates {
+        for (id, next) in updates {
             if let Some(ent) = tab.doc.entity_mut(id) {
-                ent.path = path;
-                ent.corner_radii = radii;
+                *ent = next;
             }
         }
         self.recompute_cam_if_present();
@@ -2578,6 +2979,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         for (id, new_path) in updates {
             if let Some(ent) = tab.doc.entity_mut(id) {
                 ent.path = new_path;
+                ent.clear_parametric();
             }
         }
         self.recompute_cam_if_present();
@@ -3287,7 +3689,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         self.checkpoint_active();
         if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
             ent.path = path;
-            ent.corner_radii = None;
+            ent.clear_parametric();
         }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
@@ -3318,7 +3720,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         self.checkpoint_active();
         if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
             ent.path = path;
-            ent.corner_radii = None;
+            ent.clear_parametric();
         }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
@@ -3368,7 +3770,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         self.checkpoint_active();
         if let Some(ent) = self.active_tab_mut().doc.entity_mut(entity_id) {
             ent.path = path;
-            ent.corner_radii = None;
+            ent.clear_parametric();
         }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
@@ -3406,48 +3808,48 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         Ok(self.snapshot())
     }
 
+    /// Compatibilidade (desktop/CLI): estrela simples por razão interna → nitidez equivalente.
     pub fn add_star_polygon(&mut self, req: AddStarPolygonReq) -> Result<WorkspaceSnapshot, String> {
-        let path = create_star_or_polygon(
-            req.cx,
-            req.cy,
-            req.outer_r,
-            req.inner_ratio,
-            req.sides,
-            req.is_star,
-        )
-        .map_err(|e| e.to_string())?;
-        self.checkpoint_active();
-        let tab = self.active_tab_mut();
-        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
-        let label = req.name.unwrap_or_else(|| {
-            if req.is_star {
-                "Estrela".to_string()
-            } else {
-                "Polígono".to_string()
-            }
-        });
-        tab.doc.add_entity(layer_id, path, Some(label));
-        self.recompute_cam_if_present();
-        Ok(self.snapshot())
+        if req.sides < 3 {
+            return Err("Polígono/estrela requer ao menos 3 pontas".to_string());
+        }
+        let points = u32::try_from(req.sides).unwrap_or(u32::MAX);
+        let (kind, sharpness) = if req.is_star {
+            (
+                PolygonKind::Star,
+                star_sharpness_from_inner_ratio(points, req.inner_ratio),
+            )
+        } else {
+            (PolygonKind::Polygon, 0)
+        };
+        self.add_polygon_star(AddPolygonStarReq {
+            cx: req.cx,
+            cy: req.cy,
+            radius: req.outer_r,
+            kind,
+            points,
+            sharpness,
+            pen_index: req.pen_index,
+            name: req.name,
+        })
     }
 
+    /// Elipse / Arco / Setor paramétrico (ângulos anti-horários visuais, convenção Corel).
     pub fn add_ellipse_mode(&mut self, req: AddEllipseModeReq) -> Result<WorkspaceSnapshot, String> {
-        let path = create_ellipse_mode(
-            req.cx,
-            req.cy,
-            req.rx,
-            req.ry,
-            req.start_deg,
-            req.end_deg,
-            req.mode,
+        let meta = EllipseMeta::axis_aligned(req.cx, req.cy, req.rx, req.ry)
+            .and_then(|m| m.with_arc(req.mode, req.start_deg, req.end_deg))
+            .map_err(|e| e.to_string())?;
+        let label = match req.mode {
+            EllipseMode::Full => "Elipse",
+            EllipseMode::Pie => "Setor",
+            EllipseMode::Arc => "Arco",
+        };
+        self.commit_parametric(
+            req.pen_index,
+            EntitySourceMeta::EllipseArc(meta),
+            None,
+            Some(label.to_string()),
         )
-        .map_err(|e| e.to_string())?;
-        self.checkpoint_active();
-        let tab = self.active_tab_mut();
-        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
-        tab.doc.add_entity(layer_id, path, Some("Elipse/Arco".to_string()));
-        self.recompute_cam_if_present();
-        Ok(self.snapshot())
     }
 
     pub fn add_vector_text(&mut self, req: AddVectorTextReq) -> Result<WorkspaceSnapshot, String> {
@@ -3477,25 +3879,367 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
     }
 
     pub fn add_rect_3_points(&mut self, req: Add3PointsReq) -> Result<WorkspaceSnapshot, String> {
-        let path = create_rect_3_points(req.p1, req.p2, req.p3).map_err(|e| e.to_string())?;
-        Ok(self.commit_generated_path(req.pen_index, path, "Retângulo 3P".to_string()))
+        let meta =
+            RectangleMeta::from_three_points(req.p1, req.p2, req.p3).map_err(|e| e.to_string())?;
+        self.commit_parametric(
+            req.pen_index,
+            EntitySourceMeta::Rectangle(meta),
+            Some([0.0; 4]),
+            Some("Retângulo 3P".to_string()),
+        )
     }
 
     pub fn add_ellipse_3_points(&mut self, req: Add3PointsReq) -> Result<WorkspaceSnapshot, String> {
-        let path = create_ellipse_3_points(req.p1, req.p2, req.p3).map_err(|e| e.to_string())?;
-        Ok(self.commit_generated_path(req.pen_index, path, "Elipse 3P".to_string()))
+        let meta =
+            EllipseMeta::from_three_points(req.p1, req.p2, req.p3).map_err(|e| e.to_string())?;
+        self.commit_parametric(
+            req.pen_index,
+            EntitySourceMeta::EllipseArc(meta),
+            None,
+            Some("Elipse 3P".to_string()),
+        )
     }
 
+    /// Espiral Simétrica/Logarítmica (Bézier suave) ajustada à caixa, com fator de expansão.
     pub fn add_spiral(&mut self, req: AddSpiralReq) -> Result<WorkspaceSnapshot, String> {
-        let path = create_spiral(req.cx, req.cy, req.radius_mm, req.turns, req.logarithmic)
-            .map_err(|e| e.to_string())?;
+        let [w, h] = req
+            .size_mm
+            .unwrap_or([req.radius_mm * 2.0, req.radius_mm * 2.0]);
+        if !req.cx.is_finite() || !req.cy.is_finite() {
+            return Err("Centro da espiral inválido".to_string());
+        }
+        let path = create_spiral_in_box(
+            Point2::new(req.cx - w * 0.5, req.cy - h * 0.5),
+            Point2::new(req.cx + w * 0.5, req.cy + h * 0.5),
+            req.turns,
+            req.logarithmic,
+            req.expansion.unwrap_or(50.0),
+        )
+        .map_err(|e| e.to_string())?;
         Ok(self.commit_generated_path(req.pen_index, path, format!("Espiral {}v", req.turns)))
     }
 
+    /// Forma Comum paramétrica (glifo editável, continua viva ao mover/girar/escalar).
     pub fn add_common_shape(&mut self, req: AddCommonShapeReq) -> Result<WorkspaceSnapshot, String> {
-        let path = create_common_shape(req.x, req.y, req.width, req.height, req.kind)
-            .map_err(|e| e.to_string())?;
-        Ok(self.commit_generated_path(req.pen_index, path, format!("Forma ({:?})", req.kind)))
+        let mut meta = CommonShapeMeta::in_box(
+            Point2::new(req.x, req.y),
+            Point2::new(req.x + req.width, req.y + req.height),
+            req.kind,
+        )
+        .map_err(|e| e.to_string())?;
+        if let Some(g) = req.glyph {
+            meta = meta.with_glyph(g);
+        }
+        self.commit_parametric(
+            req.pen_index,
+            EntitySourceMeta::CommonShape(meta),
+            None,
+            Some(req.kind.label().to_string()),
+        )
+    }
+
+    /// Atualiza ao vivo tipo/glifo de Formas Comuns paramétricas.
+    pub fn update_common_shape_params(
+        &mut self,
+        req: UpdateCommonShapeReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let mut updates: Vec<(u64, CommonShapeMeta)> = Vec::new();
+        let mut any = false;
+        for &id in &req.ids {
+            let Some(cur) = self.active_tab().doc.entity(id).and_then(|e| e.common_shape_meta())
+            else {
+                continue;
+            };
+            any = true;
+            let mut next = *cur;
+            if let Some(kind) = req.kind {
+                next = next.with_kind(kind);
+            }
+            if let Some(g) = req.glyph {
+                next = next.with_glyph(g);
+            }
+            if let Some((axis, v)) = req.glyph_axis {
+                let mut g = next.glyph;
+                if let Some(slot) = g.get_mut(axis) {
+                    *slot = v;
+                }
+                next = next.with_glyph(g);
+            }
+            next.build_path().map_err(|e| e.to_string())?;
+            if next != *cur {
+                updates.push((id, next));
+            }
+        }
+        if !any {
+            return Err("Nenhuma Forma Comum paramétrica selecionada".to_string());
+        }
+        if updates.is_empty() {
+            return Ok(self.snapshot());
+        }
+        self.checkpoint_live_edit("common_shape", &req.ids, req.merge_with_previous);
+        let tab = self.active_tab_mut();
+        for (id, meta) in updates {
+            if let Some(ent) = tab.doc.entity_mut(id) {
+                let old_label = ent.common_shape_meta().map(|m| m.kind.label());
+                if ent.name.as_deref().is_some() && ent.name.as_deref() == old_label {
+                    ent.name = Some(meta.kind.label().to_string());
+                }
+                ent.source_meta = Some(EntitySourceMeta::CommonShape(meta));
+                if ent.rebuild_from_meta().is_err() {
+                    ent.clear_parametric();
+                }
+            }
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    /// Atualiza ao vivo raios/miolo de Impactos paramétricos.
+    pub fn update_impact_params(
+        &mut self,
+        req: UpdateImpactReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let mut updates: Vec<(u64, ImpactMeta)> = Vec::new();
+        let mut any = false;
+        for &id in &req.ids {
+            let Some(cur) = self.active_tab().doc.entity(id).and_then(|e| e.impact_meta()) else {
+                continue;
+            };
+            any = true;
+            let mut next = *cur;
+            if let Some(r) = req.rays {
+                next.rays = r;
+            }
+            if let Some(p) = req.inner_pct {
+                next.inner_pct = p;
+            }
+            let next = next.sanitized();
+            if next != *cur {
+                updates.push((id, next));
+            }
+        }
+        if !any {
+            return Err("Nenhum Impacto paramétrico selecionado".to_string());
+        }
+        if updates.is_empty() {
+            return Ok(self.snapshot());
+        }
+        self.checkpoint_live_edit("impact", &req.ids, req.merge_with_previous);
+        let tab = self.active_tab_mut();
+        for (id, meta) in updates {
+            if let Some(ent) = tab.doc.entity_mut(id) {
+                ent.source_meta = Some(EntitySourceMeta::Impact(meta));
+                if ent.rebuild_from_meta().is_err() {
+                    ent.clear_parametric();
+                }
+            }
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    /// Insere uma B-Spline paramétrica (1 checkpoint).
+    pub fn add_bspline(&mut self, req: AddBSplineReq) -> Result<WorkspaceSnapshot, String> {
+        let meta = BSplineMeta::new(req.control_points, req.closed).map_err(|e| e.to_string())?;
+        self.commit_parametric(
+            req.pen_index,
+            EntitySourceMeta::BSpline(meta),
+            None,
+            Some(req.name.unwrap_or_else(|| "B-Spline".to_string())),
+        )
+    }
+
+    /// Substitui os CVs de uma B-Spline existente (arrasto `F10` com `merge_with_previous`).
+    pub fn update_bspline(&mut self, req: UpdateBSplineReq) -> Result<WorkspaceSnapshot, String> {
+        let Some(cur) = self
+            .active_tab()
+            .doc
+            .entity(req.entity_id)
+            .and_then(|e| e.bspline_meta())
+            .cloned()
+        else {
+            return Err("A entidade não é uma B-Spline paramétrica".to_string());
+        };
+        let next = BSplineMeta::new(req.control_points, req.closed).map_err(|e| e.to_string())?;
+        if next == cur {
+            return Ok(self.snapshot());
+        }
+        self.checkpoint_live_edit("bspline_cvs", &[req.entity_id], req.merge_with_previous);
+        self.replace_bspline_meta(req.entity_id, next);
+        Ok(self.snapshot())
+    }
+
+    /// Estende uma B-Spline aberta a partir do primeiro ou do último CV (1 checkpoint).
+    pub fn extend_bspline(&mut self, req: ExtendBSplineReq) -> Result<WorkspaceSnapshot, String> {
+        let Some(cur) = self
+            .active_tab()
+            .doc
+            .entity(req.entity_id)
+            .and_then(|e| e.bspline_meta())
+            .cloned()
+        else {
+            return Err("A entidade não é uma B-Spline paramétrica".to_string());
+        };
+        if cur.closed {
+            return Err("B-Spline fechada não pode ser estendida".to_string());
+        }
+        let mut next = cur.extended(req.end, &req.added).map_err(|e| e.to_string())?;
+        if req.close {
+            next = BSplineMeta::new(next.control_points, true).map_err(|e| e.to_string())?;
+        }
+        self.checkpoint_active();
+        self.replace_bspline_meta(req.entity_id, next);
+        Ok(self.snapshot())
+    }
+
+    fn replace_bspline_meta(&mut self, id: u64, meta: BSplineMeta) {
+        let tab = self.active_tab_mut();
+        if let Some(ent) = tab.doc.entity_mut(id) {
+            ent.source_meta = Some(EntitySourceMeta::BSpline(meta));
+            if ent.rebuild_from_meta().is_err() {
+                ent.clear_parametric();
+            }
+        }
+        self.recompute_cam_if_present();
+    }
+
+    /// Arredondamento **vivo** dos cantos vivos de qualquer objeto (Fillet/Scallop/Chamfer).
+    ///
+    /// Retângulos usam os 4 raios paramétricos; os demais guardam a origem e regeneram o caminho,
+    /// então arrastar o valor nunca re-arredonda o resultado anterior. `merge_with_previous`
+    /// agrupa um arrasto contínuo num único passo de Undo.
+    pub fn set_corner_rounding(
+        &mut self,
+        req: SetCornerRoundingReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        if req.ids.is_empty() {
+            return Err("Selecione um ou mais objetos para arredondar".to_string());
+        }
+        if let Some(r) = req.radius_mm {
+            if !r.is_finite() || r < 0.0 {
+                return Err("Raio de canto deve ser >= 0 mm".to_string());
+            }
+        }
+        let mut updates: Vec<(u64, Entity)> = Vec::new();
+        {
+            let doc = &self.active_tab().doc;
+            for &id in &req.ids {
+                let Some(ent) = doc.entity(id) else {
+                    continue;
+                };
+                if ent.locked {
+                    continue;
+                }
+                // Retângulos legados (só `corner_radii`) ganham a meta para usar os 4 raios.
+                let is_rect = ent.rectangle_meta().is_some() || ent.corner_radii.is_some();
+                if !is_rect
+                    && ent.corner_round.is_none()
+                    && count_sharp_corners(&ent.path) == 0
+                {
+                    continue;
+                }
+                let mut next = ent.clone();
+                if is_rect && ent.rectangle_meta().is_none() {
+                    let Some(rect) = rectangle_meta_for(ent) else {
+                        continue;
+                    };
+                    next.source_meta = Some(EntitySourceMeta::Rectangle(rect));
+                }
+                if let Some(style) = req.style {
+                    next.corner_style = style;
+                }
+                let radius = req.radius_mm.unwrap_or_else(|| {
+                    if is_rect {
+                        next.corner_radii.map_or(0.0, |r| r[0])
+                    } else {
+                        next.corner_round_radius()
+                    }
+                });
+                if req.radius_mm.is_none() && (is_rect || next.corner_round.is_some()) {
+                    // Só o estilo mudou: regenera preservando raios (inclusive individuais).
+                    next.rebuild_from_meta().map_err(|e| e.to_string())?;
+                } else {
+                    next.set_corner_rounding(radius).map_err(|e| e.to_string())?;
+                }
+                if next != *ent {
+                    updates.push((id, next));
+                }
+            }
+        }
+        if updates.is_empty() {
+            let any_candidate = req.ids.iter().any(|id| {
+                self.active_tab().doc.entity(*id).is_some_and(|e| {
+                    e.rectangle_meta().is_some()
+                        || e.corner_round.is_some()
+                        || count_sharp_corners(&e.path) > 0
+                })
+            });
+            if !any_candidate {
+                return Err("Nenhum canto vivo na seleção".to_string());
+            }
+            return Ok(self.snapshot());
+        }
+        self.checkpoint_live_edit("corner_rounding", &req.ids, req.merge_with_previous);
+        let tab = self.active_tab_mut();
+        for (id, next) in updates {
+            if let Some(ent) = tab.doc.entity_mut(id) {
+                *ent = next;
+            }
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    /// Define raio padrão e raios individuais por canto de um objeto (ao vivo, 1 Undo/gesto).
+    ///
+    /// Retângulos usam os 4 raios próprios e recebem só o padrão.
+    pub fn set_corner_rounding_detail(
+        &mut self,
+        req: SetCornerRoundingDetailReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        if !req.radius_mm.is_finite() || req.radius_mm < 0.0 {
+            return Err("Raio de canto deve ser >= 0 mm".to_string());
+        }
+        if req
+            .overrides
+            .iter()
+            .any(|o| !o.radius.is_finite() || o.radius < 0.0)
+        {
+            return Err("Raio de canto deve ser >= 0 mm".to_string());
+        }
+        let next = {
+            let ent = self
+                .active_tab()
+                .doc
+                .entity(req.entity_id)
+                .ok_or_else(|| "Objeto não encontrado".to_string())?;
+            if ent.locked {
+                return Err("Objeto bloqueado".to_string());
+            }
+            if ent.rectangle_meta().is_none()
+                && ent.corner_round.is_none()
+                && count_sharp_corners(&ent.path) == 0
+            {
+                return Err("Nenhum canto vivo na seleção".to_string());
+            }
+            let mut next = ent.clone();
+            next.set_corner_rounding_detail(req.radius_mm, req.overrides)
+                .map_err(|e| e.to_string())?;
+            if next == *ent {
+                return Ok(self.snapshot());
+            }
+            next
+        };
+        self.checkpoint_live_edit(
+            "corner_rounding_detail",
+            &[req.entity_id],
+            req.merge_with_previous,
+        );
+        if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
+            *ent = next;
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
     }
 
     pub fn add_graph_paper(&mut self, req: AddGridReq) -> Result<WorkspaceSnapshot, String> {
@@ -3532,10 +4276,23 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         ))
     }
 
+    /// Impacto paramétrico (raios/miolo editáveis; elíptico quando `size_mm` é informado).
     pub fn add_impact(&mut self, req: AddImpactReq) -> Result<WorkspaceSnapshot, String> {
-        let path = create_impact_lines(req.cx, req.cy, req.outer_r, req.inner_r, req.rays)
-            .map_err(|e| e.to_string())?;
-        Ok(self.commit_generated_path(req.pen_index, path, format!("Impacto {}r", req.rays)))
+        if !req.outer_r.is_finite() || req.outer_r < 1.0 {
+            return Err("Raio externo do impacto deve ser >= 1 mm".to_string());
+        }
+        let [w, h] = req.size_mm.unwrap_or([req.outer_r * 2.0, req.outer_r * 2.0]);
+        let inner_pct = (req.inner_r / req.outer_r) * 100.0;
+        let rays = u32::try_from(req.rays).unwrap_or(u32::MAX);
+        let meta = ImpactMeta::in_box(
+            Point2::new(req.cx - w * 0.5, req.cy - h * 0.5),
+            Point2::new(req.cx + w * 0.5, req.cy + h * 0.5),
+            rays,
+            inner_pct,
+        )
+        .map_err(|e| e.to_string())?;
+        let label = format!("Impacto {}r", meta.rays);
+        self.commit_parametric(req.pen_index, EntitySourceMeta::Impact(meta), None, Some(label))
     }
 
     pub fn list_system_fonts(&self) -> Vec<String> {
@@ -3546,14 +4303,24 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         &mut self,
         req: CornerRadii4Req,
     ) -> Result<WorkspaceSnapshot, String> {
-        self.apply_corner_radii_internal(&req.ids, req.radii, None)
+        self.apply_corner_radii_internal(&req.ids, req.radii, None, None)
+    }
+
+    /// Como [`Self::apply_corner_radii_4`], mas um arrasto contínuo (`merge_with_previous`)
+    /// gera um único passo de Undo.
+    pub fn apply_corner_radii_4_live(
+        &mut self,
+        req: CornerRadii4Req,
+        merge_with_previous: bool,
+    ) -> Result<WorkspaceSnapshot, String> {
+        self.apply_corner_radii_internal(&req.ids, req.radii, None, Some(merge_with_previous))
     }
 
     pub fn apply_corner_radii_styled(
         &mut self,
         req: CornerRadiiStyledReq,
     ) -> Result<WorkspaceSnapshot, String> {
-        self.apply_corner_radii_internal(&req.ids, req.radii, Some(req.style))
+        self.apply_corner_radii_internal(&req.ids, req.radii, Some(req.style), None)
     }
 
     pub fn apply_corner_style(
@@ -3564,7 +4331,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         if ids.is_empty() {
             return Err("Selecione um ou mais retângulos".to_string());
         }
-        let mut updates: Vec<(u64, Path2D, [f64; 4])> = Vec::new();
+        let mut updates: Vec<(u64, Path2D, [f64; 4], RectangleMeta)> = Vec::new();
         {
             let doc = &self.active_tab().doc;
             for &id in ids {
@@ -3574,21 +4341,15 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
                 let Some(radii) = ent.corner_radii else {
                     continue;
                 };
-                let Some(bb) = ent.path.bbox(0.05) else {
+                let Some(rect) = rectangle_meta_for(ent) else {
                     continue;
                 };
-                let max_r = (bb.width().min(bb.height()) * 0.5 - 1e-4).max(0.0);
+                let max_r = (rect.max_corner_radius() - 1e-4).max(0.0);
                 let clamped = radii.map(|r| r.clamp(0.0, max_r));
-                let path = rectangle_with_4_radii_styled(
-                    bb.min_x,
-                    bb.min_y,
-                    bb.width(),
-                    bb.height(),
-                    clamped,
-                    style,
-                )
-                .map_err(|e| e.to_string())?;
-                updates.push((id, path, clamped));
+                let path = rect
+                    .build_path(Some(clamped), style)
+                    .map_err(|e| e.to_string())?;
+                updates.push((id, path, clamped, rect));
             }
         }
         if updates.is_empty() {
@@ -3596,11 +4357,12 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         }
         self.checkpoint_active();
         let tab = self.active_tab_mut();
-        for (id, path, clamped) in updates {
+        for (id, path, clamped, rect) in updates {
             if let Some(ent) = tab.doc.entity_mut(id) {
                 ent.path = path;
                 ent.corner_radii = Some(clamped);
                 ent.corner_style = style;
+                ent.source_meta = Some(EntitySourceMeta::Rectangle(rect));
             }
         }
         self.recompute_cam_if_present();
@@ -3612,45 +4374,44 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         ids: &[u64],
         radii: [f64; 4],
         override_style: Option<CornerStyle>,
+        live_merge: Option<bool>,
     ) -> Result<WorkspaceSnapshot, String> {
         if ids.is_empty() {
             return Err("Selecione um ou mais objetos".to_string());
         }
-        let mut updates: Vec<(u64, Path2D, [f64; 4], CornerStyle)> = Vec::new();
+        let mut updates: Vec<(u64, Path2D, [f64; 4], CornerStyle, RectangleMeta)> = Vec::new();
         {
             let doc = &self.active_tab().doc;
             for &id in ids {
                 let Some(ent) = doc.entity(id) else {
                     continue;
                 };
-                let Some(bb) = ent.path.bbox(0.05) else {
+                let Some(rect) = rectangle_meta_for(ent) else {
                     continue;
                 };
                 let style = override_style.unwrap_or(ent.corner_style);
-                let max_r = (bb.width().min(bb.height()) * 0.5 - 1e-4).max(0.0);
+                let max_r = (rect.max_corner_radius() - 1e-4).max(0.0);
                 let clamped = radii.map(|r| r.clamp(0.0, max_r));
-                let path = rectangle_with_4_radii_styled(
-                    bb.min_x,
-                    bb.min_y,
-                    bb.width(),
-                    bb.height(),
-                    clamped,
-                    style,
-                )
-                .map_err(|e| e.to_string())?;
-                updates.push((id, path, clamped, style));
+                let path = rect
+                    .build_path(Some(clamped), style)
+                    .map_err(|e| e.to_string())?;
+                updates.push((id, path, clamped, style, rect));
             }
         }
         if updates.is_empty() {
             return Err("Nenhuma geometria válida selecionada".to_string());
         }
-        self.checkpoint_active();
+        match live_merge {
+            Some(merge) => self.checkpoint_live_edit("corner_radii4", ids, merge),
+            None => self.checkpoint_active(),
+        }
         let tab = self.active_tab_mut();
-        for (id, path, clamped, style) in updates {
+        for (id, path, clamped, style, rect) in updates {
             if let Some(ent) = tab.doc.entity_mut(id) {
                 ent.path = path;
                 ent.corner_radii = Some(clamped);
                 ent.corner_style = style;
+                ent.source_meta = Some(EntitySourceMeta::Rectangle(rect));
             }
         }
         self.recompute_cam_if_present();
@@ -3665,7 +4426,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         let tab = self.active_tab_mut();
         for &id in ids {
             if let Some(ent) = tab.doc.entity_mut(id) {
-                ent.corner_radii = None;
+                ent.clear_parametric();
                 if let Some(name) = &ent.name {
                     if !name.ends_with(" (Curva)") {
                         ent.name = Some(format!("{name} (Curva)"));
@@ -3710,7 +4471,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         self.checkpoint_active();
         if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
             ent.path = path;
-            ent.corner_radii = None;
+            ent.clear_parametric();
         }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
@@ -3732,7 +4493,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         self.checkpoint_active();
         if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
             ent.path = path;
-            ent.corner_radii = None;
+            ent.clear_parametric();
         }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
@@ -3794,7 +4555,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         self.checkpoint_active();
         if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
             ent.path = path;
-            ent.corner_radii = None;
+            ent.clear_parametric();
         }
         self.recompute_cam_if_present();
         Ok((self.snapshot(), count_changed))
@@ -3815,8 +4576,9 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
                 .entity_mut(req.entity_id)
                 .ok_or_else(|| "Entidade não encontrada".to_string())?;
             let filter_slice = req.nodes.as_deref();
-            ent.path = fillet_path_corners(&ent.path, req.radius_mm, filter_slice);
-            ent.corner_radii = None;
+            let style = req.style.unwrap_or(CornerStyle::Fillet);
+            ent.path = round_sharp_corners(&ent.path, req.radius_mm, style, filter_slice);
+            ent.clear_parametric();
         }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
@@ -6789,6 +7551,8 @@ mod tests {
                 turns: 3,
                 logarithmic: false,
                 pen_index: 0,
+                expansion: None,
+                size_mm: None,
             })
             .unwrap();
         assert_eq!(ws.entities.len(), 3);
@@ -6814,6 +7578,7 @@ mod tests {
                 inner_r: 12.0,
                 rays: 18,
                 pen_index: 0,
+                size_mm: None,
             })
             .unwrap();
         assert_eq!(ws.entities.len(), 5);
@@ -6826,6 +7591,7 @@ mod tests {
                 height: 50.0,
                 kind: CommonShapeKind::Arrow,
                 pen_index: 0,
+                glyph: None,
             })
             .unwrap();
         assert_eq!(ws.entities.len(), 6);
@@ -6996,6 +7762,670 @@ mod tests {
         let cleared = state.delete_canvas_dimensions(&all_ids);
         assert!(state.active_tab().dimensions.is_empty());
         assert!(cleared.dimensions.is_empty());
+    }
+
+    fn undo_depth(state: &AppState) -> usize {
+        state.active_tab().history.undo_depth()
+    }
+
+    #[test]
+    fn polygon_meta_updates_live_and_clears_on_convert_to_curves() {
+        let mut state = AppState::new_demo();
+        state.new_document("Fase04Poly".into(), 600.0, 400.0);
+        let ws = state
+            .add_polygon_star(AddPolygonStarReq {
+                cx: 100.0,
+                cy: 100.0,
+                radius: 30.0,
+                kind: PolygonKind::Polygon,
+                points: 6,
+                sharpness: 0,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("polygon");
+        let id = ws.entities[0].id;
+        assert_eq!(ws.entities[0].bezier_subpaths[0].nodes.len(), 6);
+        let depth0 = undo_depth(&state);
+
+        // Live drag on "Pontas" (3 frames) + switching to complex star = 2 undo steps total.
+        for (i, pts) in [7_u32, 8, 9].into_iter().enumerate() {
+            state
+                .update_polygon_star_params(UpdatePolygonStarReq {
+                    ids: vec![id],
+                    kind: None,
+                    points: Some(pts),
+                    sharpness: None,
+                    merge_with_previous: i > 0,
+                })
+                .expect("live points");
+        }
+        assert_eq!(undo_depth(&state), depth0 + 1);
+        let ws = state
+            .update_polygon_star_params(UpdatePolygonStarReq {
+                ids: vec![id],
+                kind: Some(PolygonKind::ComplexStar),
+                points: None,
+                sharpness: Some(99),
+                merge_with_previous: false,
+            })
+            .expect("complex");
+        assert_eq!(undo_depth(&state), depth0 + 2);
+        let ent = ws.entities.iter().find(|e| e.id == id).expect("ent");
+        let meta = ent
+            .source_meta
+            .as_ref()
+            .and_then(|m| m.as_polygon().copied())
+            .expect("meta");
+        assert_eq!(meta.kind, PolygonKind::ComplexStar);
+        assert_eq!(meta.points, 9);
+        assert_eq!(meta.sharpness, 3, "complex star sharpness clamps to UpdateMaxSharpness");
+        assert_eq!(ent.name.as_deref(), Some("Estrela Complexa"));
+        assert_eq!(ent.bezier_subpaths.len(), 1);
+        assert_eq!(ent.bezier_subpaths[0].nodes.len(), 9);
+
+        // Center survives every live edit.
+        let doc_ent = state.active_tab().doc.entity(id).expect("doc ent");
+        let center = doc_ent.polygon_meta().expect("meta").center_world();
+        assert!((center.x - 100.0).abs() < 1e-9 && (center.y - 100.0).abs() < 1e-9);
+
+        // Undo walks back one step per gesture.
+        state.undo();
+        let back = state
+            .active_tab()
+            .doc
+            .entity(id)
+            .and_then(|e| e.polygon_meta().copied());
+        assert_eq!(back.map(|m| (m.kind, m.points)), Some((PolygonKind::Polygon, 9)));
+        state.redo();
+
+        // Ctrl+Q removes the live meta; further parametric updates are rejected.
+        let ws = state.convert_to_curves(&[id]);
+        let ent = ws.entities.iter().find(|e| e.id == id).expect("ent");
+        assert!(ent.source_meta.is_none());
+        assert!(state
+            .update_polygon_star_params(UpdatePolygonStarReq {
+                ids: vec![id],
+                kind: None,
+                points: Some(12),
+                sharpness: None,
+                merge_with_previous: false,
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn ellipse_arc_params_toggle_modes_swap_direction_and_ignore_non_ellipses() {
+        let mut state = AppState::new_demo();
+        state.new_document("Fase04Ell".into(), 600.0, 400.0);
+        let ws = state
+            .add_ellipse(AddEllipseReq {
+                cx: 50.0,
+                cy: 60.0,
+                rx: 30.0,
+                ry: 20.0,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("ellipse");
+        let id = ws.entities[0].id;
+        let rect_ws = state
+            .add_rectangle(AddRectReq {
+                x: 200.0,
+                y: 10.0,
+                width: 40.0,
+                height: 20.0,
+                corner_radius_mm: 0.0,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("rect");
+        let rect_id = rect_ws.entities[1].id;
+        assert!(matches!(
+            rect_ws.entities[1].source_meta,
+            Some(EntitySourceMeta::Rectangle(_))
+        ));
+
+        // Full -> Pie uses the stored default 0..270 range (Corel defaults).
+        let ws = state
+            .update_ellipse_arc_params(UpdateEllipseArcReq {
+                ids: vec![id, rect_id],
+                mode: Some(EllipseMode::Pie),
+                start_deg: None,
+                end_deg: None,
+                swap_direction: false,
+                merge_with_previous: false,
+            })
+            .expect("pie");
+        let ent = ws.entities.iter().find(|e| e.id == id).expect("ent");
+        let meta = ent
+            .source_meta
+            .as_ref()
+            .and_then(|m| m.as_ellipse().copied())
+            .expect("meta");
+        assert_eq!(meta.mode, EllipseMode::Pie);
+        assert!((meta.sweep_deg() - 270.0).abs() < 1e-9);
+        assert!(ent.bezier_subpaths[0].closed);
+
+        // Change direction keeps the complementary quarter.
+        let ws = state
+            .update_ellipse_arc_params(UpdateEllipseArcReq {
+                ids: vec![id],
+                mode: Some(EllipseMode::Arc),
+                start_deg: None,
+                end_deg: None,
+                swap_direction: true,
+                merge_with_previous: false,
+            })
+            .expect("arc swapped");
+        let meta = ws
+            .entities
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.source_meta.as_ref())
+            .and_then(|m| m.as_ellipse().copied())
+            .expect("meta");
+        assert_eq!(meta.mode, EllipseMode::Arc);
+        assert!((meta.sweep_deg() - 90.0).abs() < 1e-9);
+        // Rectangle untouched by ellipse edits.
+        let rect_after = state.active_tab().doc.entity(rect_id).expect("rect");
+        assert!(rect_after.rectangle_meta().is_some());
+
+        // Only rectangles selected -> explicit error, document untouched.
+        let depth = undo_depth(&state);
+        assert!(state
+            .update_ellipse_arc_params(UpdateEllipseArcReq {
+                ids: vec![rect_id],
+                mode: Some(EllipseMode::Arc),
+                start_deg: None,
+                end_deg: None,
+                swap_direction: false,
+                merge_with_previous: false,
+            })
+            .is_err());
+        assert_eq!(undo_depth(&state), depth);
+    }
+
+    #[test]
+    fn rotated_rectangle_keeps_orientation_when_corners_are_rounded_and_duplicated() {
+        let mut state = AppState::new_demo();
+        state.new_document("Fase04Rect".into(), 600.0, 400.0);
+        let ws = state
+            .add_rect_3_points(Add3PointsReq {
+                p1: Point2::new(0.0, 0.0),
+                p2: Point2::new(30.0, 30.0),
+                p3: Point2::new(-10.0, 10.0),
+                pen_index: 0,
+            })
+            .expect("3pt rect");
+        let id = ws.entities[0].id;
+        let before = state.active_tab().doc.entity(id).expect("rect").clone();
+        let rect = *before.rectangle_meta().expect("rect meta");
+        assert!((rect.width - 1800.0_f64.sqrt()).abs() < 1e-9);
+
+        state
+            .apply_corner_radii_4(CornerRadii4Req {
+                ids: vec![id],
+                radii: [3.0; 4],
+            })
+            .expect("rounded");
+        let after = state.active_tab().doc.entity(id).expect("rect");
+        let meta_after = after.rectangle_meta().expect("still rect");
+        // The frame (rotation) is preserved: corners did not snap to an axis-aligned bbox.
+        assert_eq!(meta_after.frame, rect.frame);
+        assert_eq!(after.path.subpaths[0].nodes.len(), 8);
+
+        // Rotating + duplicating keeps the primitive live on the copy.
+        state
+            .transform_selection(TransformReq {
+                ids: vec![id],
+                dx: 0.0,
+                dy: 0.0,
+                scale_x: None,
+                scale_y: None,
+                rotate_deg: Some(20.0),
+                pivot_x: None,
+                pivot_y: None,
+                skew_x_deg: None,
+                skew_y_deg: None,
+            })
+            .expect("rotated");
+        let ws = state
+            .duplicate_selection(DuplicateReq {
+                ids: vec![id],
+                dx: 50.0,
+                dy: 0.0,
+            })
+            .expect("dup");
+        let copy = ws.entities.last().expect("copy");
+        assert_ne!(copy.id, id);
+        assert!(matches!(copy.source_meta, Some(EntitySourceMeta::Rectangle(_))));
+        assert_eq!(copy.corner_radii, Some([3.0; 4]));
+
+        // Free node edit drops the live meta (it becomes plain curves).
+        state
+            .commit_node_edit(CommitNodeEditReq {
+                entity_id: id,
+                edit: NodeEditOp::MoveNode {
+                    subpath_idx: 0,
+                    node_idx: 0,
+                    dx: 1.0,
+                    dy: 0.0,
+                },
+            })
+            .expect("node edit");
+        let edited = state.active_tab().doc.entity(id).expect("edited");
+        assert!(edited.source_meta.is_none() && edited.corner_radii.is_none());
+    }
+
+    #[test]
+    fn primitive_creation_is_one_checkpoint_and_selectable_by_kind() {
+        let mut state = AppState::new_demo();
+        state.new_document("Fase04Kinds".into(), 600.0, 400.0);
+        let d0 = undo_depth(&state);
+        state
+            .add_ellipse_3_points(Add3PointsReq {
+                p1: Point2::new(0.0, 0.0),
+                p2: Point2::new(40.0, 0.0),
+                p3: Point2::new(20.0, 10.0),
+                pen_index: 0,
+            })
+            .expect("ell 3pt");
+        state
+            .add_star_polygon(AddStarPolygonReq {
+                cx: 100.0,
+                cy: 100.0,
+                outer_r: 20.0,
+                inner_ratio: 0.45,
+                sides: 5,
+                is_star: true,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("star");
+        state
+            .add_ellipse_mode(AddEllipseModeReq {
+                cx: 200.0,
+                cy: 100.0,
+                rx: 10.0,
+                ry: 10.0,
+                start_deg: 0.0,
+                end_deg: 90.0,
+                mode: EllipseMode::Arc,
+                pen_index: 0,
+            })
+            .expect("arc");
+        assert_eq!(undo_depth(&state), d0 + 3);
+        assert_eq!(state.entity_ids_with_primitive(PrimitiveKind::Ellipse).len(), 2);
+        assert_eq!(state.entity_ids_with_primitive(PrimitiveKind::Polygon).len(), 1);
+        assert!(state
+            .entity_ids_with_primitive(PrimitiveKind::Rectangle)
+            .is_empty());
+        // Invalid parameters never create a checkpoint.
+        assert!(state
+            .add_polygon_star(AddPolygonStarReq {
+                cx: 0.0,
+                cy: 0.0,
+                radius: -1.0,
+                kind: PolygonKind::Star,
+                points: 5,
+                sharpness: 50,
+                pen_index: 0,
+                name: None,
+            })
+            .is_err());
+        assert_eq!(undo_depth(&state), d0 + 3);
+    }
+
+    fn last_id(ws: &WorkspaceSnapshot) -> u64 {
+        ws.entities.last().expect("entity").id
+    }
+
+    fn scale_req(id: u64, s: f64) -> TransformReq {
+        TransformReq {
+            ids: vec![id],
+            dx: 0.0,
+            dy: 0.0,
+            scale_x: Some(s),
+            scale_y: Some(s),
+            rotate_deg: None,
+            pivot_x: None,
+            pivot_y: None,
+            skew_x_deg: None,
+            skew_y_deg: None,
+        }
+    }
+
+    #[test]
+    fn bspline_api_creates_edits_and_extends_with_one_undo_step_per_gesture() {
+        let mut state = AppState::new_demo();
+        let cvs = vec![
+            BSplineCv::clamped(Point2::new(0.0, 0.0)),
+            BSplineCv::floating(Point2::new(20.0, 30.0)),
+            BSplineCv::floating(Point2::new(40.0, -10.0)),
+            BSplineCv::clamped(Point2::new(60.0, 20.0)),
+        ];
+        let ws = state
+            .add_bspline(AddBSplineReq {
+                control_points: cvs.clone(),
+                closed: false,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("bspline");
+        let id = last_id(&ws);
+        let ent = state.active_tab().doc.entity(id).expect("ent");
+        assert_eq!(ent.bspline_meta().expect("meta").control_points, cvs);
+        assert_eq!(ent.path.subpaths[0].nodes[0].pos, Point2::new(0.0, 0.0));
+        assert_eq!(ent.name.as_deref(), Some("B-Spline"));
+
+        // F10 drag of one CV over 3 frames = 1 undo step.
+        let d0 = undo_depth(&state);
+        for (i, y) in [32.0, 36.0, 40.0].into_iter().enumerate() {
+            let mut moved = cvs.clone();
+            moved[1].pos.y = y;
+            state
+                .update_bspline(UpdateBSplineReq {
+                    entity_id: id,
+                    control_points: moved,
+                    closed: false,
+                    merge_with_previous: i > 0,
+                })
+                .expect("drag cv");
+        }
+        assert_eq!(undo_depth(&state), d0 + 1);
+        let ent = state.active_tab().doc.entity(id).expect("ent");
+        assert_eq!(ent.bspline_meta().expect("meta").control_points[1].pos.y, 40.0);
+
+        // Extension from the end and from the start keep the CV order.
+        state
+            .extend_bspline(ExtendBSplineReq {
+                entity_id: id,
+                end: BSplineEnd::End,
+                added: vec![
+                    BSplineCv::floating(Point2::new(80.0, 0.0)),
+                    BSplineCv::clamped(Point2::new(100.0, 10.0)),
+                ],
+                close: false,
+            })
+            .expect("extend end");
+        state
+            .extend_bspline(ExtendBSplineReq {
+                entity_id: id,
+                end: BSplineEnd::Start,
+                added: vec![
+                    BSplineCv::floating(Point2::new(-20.0, 0.0)),
+                    BSplineCv::clamped(Point2::new(-40.0, 10.0)),
+                ],
+                close: false,
+            })
+            .expect("extend start");
+        assert_eq!(undo_depth(&state), d0 + 3);
+        let meta = state
+            .active_tab()
+            .doc
+            .entity(id)
+            .and_then(|e| e.bspline_meta())
+            .cloned()
+            .expect("meta");
+        assert_eq!(meta.control_points.len(), 8);
+        assert_eq!(meta.control_points[0].pos, Point2::new(-40.0, 10.0));
+        assert_eq!(meta.control_points[1].pos, Point2::new(-20.0, 0.0));
+        assert_eq!(meta.control_points[2].pos, Point2::new(0.0, 0.0));
+        assert_eq!(meta.control_points[7].pos, Point2::new(100.0, 10.0));
+
+        // Scaling keeps it a B-Spline; Ctrl+Q turns it into plain curves.
+        state.transform_selection(scale_req(id, 2.0)).expect("scale");
+        assert!(state.active_tab().doc.entity(id).expect("e").bspline_meta().is_some());
+        state.undo();
+        state.undo();
+        let meta = state
+            .active_tab()
+            .doc
+            .entity(id)
+            .and_then(|e| e.bspline_meta())
+            .cloned()
+            .expect("meta");
+        assert_eq!(meta.control_points.len(), 6);
+        state.convert_to_curves(&[id]);
+        assert!(state.active_tab().doc.entity(id).expect("e").bspline_meta().is_none());
+        assert!(state
+            .add_bspline(AddBSplineReq {
+                control_points: vec![BSplineCv::clamped(Point2::new(0.0, 0.0))],
+                closed: false,
+                pen_index: 0,
+                name: None,
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn common_shape_impact_and_spiral_are_parametric_and_live_editable() {
+        let mut state = AppState::new_demo();
+        let ws = state
+            .add_common_shape(AddCommonShapeReq {
+                x: 10.0,
+                y: 10.0,
+                width: 60.0,
+                height: 40.0,
+                kind: CommonShapeKind::Arrow,
+                pen_index: 0,
+                glyph: None,
+            })
+            .expect("arrow");
+        let id = last_id(&ws);
+        let d0 = undo_depth(&state);
+        for (i, g) in [[0.62, 0.30], [0.66, 0.34], [0.70, 0.40]].into_iter().enumerate() {
+            state
+                .update_common_shape_params(UpdateCommonShapeReq {
+                    ids: vec![id],
+                    kind: None,
+                    glyph: Some(g),
+                    glyph_axis: None,
+                    merge_with_previous: i > 0,
+                })
+                .expect("glyph drag");
+        }
+        assert_eq!(undo_depth(&state), d0 + 1);
+        let meta = *state
+            .active_tab()
+            .doc
+            .entity(id)
+            .and_then(|e| e.common_shape_meta())
+            .expect("meta");
+        assert_eq!(meta.glyph, [0.70, 0.40]);
+        state
+            .update_common_shape_params(UpdateCommonShapeReq {
+                ids: vec![id],
+                kind: Some(CommonShapeKind::Cross),
+                glyph: None,
+                glyph_axis: None,
+                merge_with_previous: false,
+            })
+            .expect("kind");
+        let ent = state.active_tab().doc.entity(id).expect("ent");
+        assert_eq!(ent.common_shape_meta().expect("m").glyph, [0.34, 0.34]);
+        assert_eq!(ent.name.as_deref(), Some("Cruz"));
+        state.transform_selection(scale_req(id, 1.5)).expect("scale");
+        let ent = state.active_tab().doc.entity(id).expect("ent");
+        let m = ent.common_shape_meta().expect("still live");
+        assert!((m.rect.width - 90.0).abs() < 1e-9 && (m.rect.height - 60.0).abs() < 1e-9);
+
+        let ws = state
+            .add_impact(AddImpactReq {
+                cx: 200.0,
+                cy: 100.0,
+                outer_r: 40.0,
+                inner_r: 12.0,
+                rays: 18,
+                pen_index: 0,
+                size_mm: Some([120.0, 60.0]),
+            })
+            .expect("impact");
+        let iid = last_id(&ws);
+        let bb = ws.entities.last().and_then(|e| e.bbox).expect("bb");
+        assert!(bb.width() > bb.height() * 1.5, "elliptical impact");
+        let ws = state
+            .update_impact_params(UpdateImpactReq {
+                ids: vec![iid],
+                rays: Some(24),
+                inner_pct: Some(50.0),
+                merge_with_previous: false,
+            })
+            .expect("rays");
+        let e = ws.entities.iter().find(|e| e.id == iid).expect("e");
+        assert_eq!(e.bezier_subpaths.len(), 24);
+        assert!(state.update_impact_params(UpdateImpactReq {
+            ids: vec![id],
+            rays: Some(8),
+            inner_pct: None,
+            merge_with_previous: false,
+        })
+        .is_err());
+
+        let ws = state
+            .add_spiral(AddSpiralReq {
+                cx: 300.0,
+                cy: 200.0,
+                radius_mm: 0.0,
+                turns: 4,
+                logarithmic: true,
+                pen_index: 0,
+                expansion: Some(90.0),
+                size_mm: Some([80.0, 50.0]),
+            })
+            .expect("spiral");
+        let bb = ws.entities.last().and_then(|e| e.bbox).expect("bb");
+        assert!((bb.width() - 80.0).abs() < 0.05 && (bb.height() - 50.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn corner_rounding_is_live_for_any_object_with_one_undo_step_per_drag() {
+        let mut state = AppState::new_demo();
+        let ws = state
+            .add_polygon_star(AddPolygonStarReq {
+                cx: 100.0,
+                cy: 100.0,
+                radius: 30.0,
+                kind: PolygonKind::Polygon,
+                points: 6,
+                sharpness: 0,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("hex");
+        let hex = last_id(&ws);
+        let d0 = undo_depth(&state);
+        let mut after_two = None;
+        for (i, r) in [2.0, 3.0, 4.0, 2.0].into_iter().enumerate() {
+            let ws = state
+                .set_corner_rounding(SetCornerRoundingReq {
+                    ids: vec![hex],
+                    radius_mm: Some(r),
+                    style: None,
+                    merge_with_previous: i > 0,
+                })
+                .expect("live radius");
+            let e = ws.entities.iter().find(|e| e.id == hex).expect("e");
+            assert_eq!(e.corner_round_mm, r);
+            if i == 0 {
+                after_two = Some(e.bezier_subpaths.clone());
+            }
+            if i == 3 {
+                assert_eq!(Some(e.bezier_subpaths.clone()), after_two, "never cumulative");
+            }
+        }
+        assert_eq!(undo_depth(&state), d0 + 1);
+        let ent = state.active_tab().doc.entity(hex).expect("hex");
+        assert!(ent.polygon_meta().is_some(), "polygon stays parametric");
+        assert_eq!(ent.path.subpaths[0].nodes.len(), 12);
+        state
+            .set_corner_rounding(SetCornerRoundingReq {
+                ids: vec![hex],
+                radius_mm: None,
+                style: Some(CornerStyle::Chamfer),
+                merge_with_previous: false,
+            })
+            .expect("style");
+        let ent = state.active_tab().doc.entity(hex).expect("hex");
+        assert_eq!(ent.corner_style, CornerStyle::Chamfer);
+        assert!(ent.path.subpaths[0].nodes.iter().all(|n| n.handle_out.is_none()));
+        assert_eq!(undo_depth(&state), d0 + 2);
+
+        // Free curve (after Ctrl+Q): rounding keeps a sharp base and scales with the object.
+        state.convert_to_curves(&[hex]);
+        state
+            .apply_corner_radius(CornerRadiusReq {
+                ids: vec![hex],
+                radius_mm: 3.0,
+            })
+            .expect("radius");
+        let once = state.active_tab().doc.entity(hex).expect("e").path.clone();
+        state
+            .apply_corner_radius(CornerRadiusReq {
+                ids: vec![hex],
+                radius_mm: 3.0,
+            })
+            .expect("radius again");
+        assert_eq!(state.active_tab().doc.entity(hex).expect("e").path, once);
+        let ws = state.transform_selection(scale_req(hex, 2.0)).expect("scale");
+        let e = ws.entities.iter().find(|e| e.id == hex).expect("e");
+        assert!((e.corner_round_mm - 6.0).abs() < 1e-9);
+
+        // Rectangles route to their 4 parametric radii.
+        let ws = state
+            .add_primitive(AddPrimitiveReq {
+                meta: EntitySourceMeta::Rectangle(
+                    RectangleMeta::axis_aligned(0.0, 0.0, 40.0, 20.0).expect("r"),
+                ),
+                corner_radii: None,
+                corner_style: CornerStyle::Fillet,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("rect");
+        let rect = last_id(&ws);
+        let ws = state
+            .set_corner_rounding(SetCornerRoundingReq {
+                ids: vec![rect, hex],
+                radius_mm: Some(5.0),
+                style: None,
+                merge_with_previous: false,
+            })
+            .expect("mixed");
+        let r = ws.entities.iter().find(|e| e.id == rect).expect("r");
+        assert_eq!(r.corner_radii, Some([5.0; 4]));
+        assert_eq!(r.corner_round_mm, 0.0);
+
+        // Lines have no sharp corner; F10 per-node rounding bakes the result.
+        let ws = state
+            .add_line(AddLineReq {
+                x1: 0.0,
+                y1: 0.0,
+                x2: 50.0,
+                y2: 0.0,
+                pen_index: 0,
+                name: None,
+            })
+            .expect("line");
+        let line = last_id(&ws);
+        assert!(state
+            .set_corner_rounding(SetCornerRoundingReq {
+                ids: vec![line],
+                radius_mm: Some(2.0),
+                style: None,
+                merge_with_previous: false,
+            })
+            .is_err());
+        state
+            .fillet_entity_corners(FilletCornersReq {
+                entity_id: hex,
+                radius_mm: 1.0,
+                nodes: Some(vec![(0, 0)]),
+                style: Some(CornerStyle::Scallop),
+            })
+            .expect("bake");
+        assert!(state.active_tab().doc.entity(hex).expect("e").corner_round.is_none());
     }
 }
 

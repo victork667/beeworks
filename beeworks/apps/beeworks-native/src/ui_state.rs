@@ -2,7 +2,10 @@ use bw_app::{
     Anchor9Dto, CanvasDimKind, DimAnchor, GuardedMachineActionReq, GuideLineDto,
     PulseCalibrationDto, RegisterDiffDto, RotaryCalibrationDto,
 };
-use bw_cad::{BBox2, BezierNode, CommonShapeKind, EllipseMode, Point2, SnapHit};
+use bw_cad::{
+    BBox2, BezierNode, CommonShapeKind, CornerStyle, EllipseArcDrag, EllipseMeta, EllipseMode,
+    Point2, PolygonKind, SnapHit,
+};
 use eframe::egui::{self, Pos2, Rect, TextureHandle};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -15,6 +18,7 @@ pub enum ToolKind {
     Pan,
     Bezier,
     Pen,
+    BSpline,
     Freehand,
     Line,
     Rect,
@@ -43,6 +47,7 @@ impl ToolKind {
             Self::Pan => "Mão / Pan (H)",
             Self::Bezier => "Caneta Bézier (B)",
             Self::Pen => "Caneta / Pen (Preview Contínuo)",
+            Self::BSpline => "B-Spline",
             Self::Freehand => "Mão Livre / Polilinha (F5)",
             Self::Line => "Linha 2 Pontos (L)",
             Self::Rect => "Retângulo (F6)",
@@ -429,6 +434,50 @@ pub enum CanvasInteraction {
         pts: Vec<Point2>,
         cur_world: Point2,
     },
+    /// 1º arrasto das ferramentas de 3 pontos: define base e inclinação (`Ctrl` = 15°).
+    Drawing3PtBase {
+        tool: ToolKind,
+        p1: Point2,
+        cur_world: Point2,
+    },
+    /// Ferramenta B-Spline em curso: CVs lançados (polígono de controle tracejado `#38BDF8`).
+    /// `extend` = continuação de uma B-Spline aberta selecionada pela ponta indicada.
+    DrawingBSpline {
+        cvs: Vec<bw_cad::BSplineCv>,
+        /// CV cujo ancorado/flutuante foi definido explicitamente com `V`.
+        explicit: Vec<bool>,
+        cur_world: Point2,
+        extend: Option<(u64, bw_cad::BSplineEnd)>,
+        /// Âncora do arrasto com o botão direito (translada todos os CVs em voo).
+        rmb_anchor: Option<Point2>,
+    },
+    /// Arrasto de um CV de B-Spline no `F10` (recalculo ao vivo, 1 passo de Undo).
+    DraggingBSplineCv {
+        entity_id: u64,
+        idx: usize,
+        started: bool,
+    },
+    /// Arrasto da alça amarela/ciano (glifo) de Forma Comum / miolo do Impacto.
+    DraggingGlyph {
+        entity_id: u64,
+        started: bool,
+    },
+    /// Arrasto da "bolinha" de arredondamento de cantos vivos na `F10` (ao vivo, 1 Undo).
+    DraggingRoundCorner {
+        entity_id: u64,
+        corner: bw_cad::SharpCorner,
+        grab_world: Point2,
+        /// Raio padrão e raios individuais no início do gesto (o arrasto parte sempre deles).
+        start_radius: f64,
+        start_overrides: Vec<bw_cad::CornerOverride>,
+        started: bool,
+    },
+    /// Arrasto da alça azul de Arco/Setor de uma elipse paramétrica (prévia congelada).
+    DraggingEllipseArc {
+        entity_id: u64,
+        drag: Box<EllipseArcDrag>,
+        preview: EllipseMeta,
+    },
     SmartDimPickedOne {
         target_a: Box<DimDraftTarget>,
         cur_world: Point2,
@@ -496,6 +545,12 @@ pub struct PropertyBarBuffers {
     pub lock_corners: bool,
     pub lock_aspect: bool,
     pub corners_ambiguous: bool,
+    /// A seleção tem algo arredondável (retângulo, cantos vivos ou arredondamento vivo).
+    pub corner_candidates: bool,
+    /// Seleção única de retângulo (habilita os 4 cantos independentes).
+    pub corner_single_rect: bool,
+    /// Estilo de canto dos objetos arredondáveis (`Ambiguous` = misto).
+    pub corner_style_state: PropValue<bw_cad::CornerStyle>,
     pub layer_state: PropValue<u32>,
     pub construction_state: PropValue<bool>,
     pub dirty_bounds: bool,
@@ -517,6 +572,9 @@ impl Default for PropertyBarBuffers {
             lock_corners: true,
             lock_aspect: true,
             corners_ambiguous: false,
+            corner_candidates: false,
+            corner_single_rect: false,
+            corner_style_state: PropValue::Uniform(bw_cad::CornerStyle::Fillet),
             layer_state: PropValue::Ambiguous,
             construction_state: PropValue::Uniform(false),
             dirty_bounds: false,
@@ -530,14 +588,25 @@ impl Default for PropertyBarBuffers {
 
 #[derive(Debug, Clone)]
 pub struct ToolCreationSettings {
+    /// Lados (Polígono) ou pontas (Estrelas) da próxima forma `Y`.
     pub polygon_sides: u32,
-    pub poly_is_star: bool,
-    pub star_inner_ratio: f64,
+    /// Tipo ativo da ferramenta `Polígono` (Polígono / Estrela / Estrela Complexa).
+    pub polygon_kind: PolygonKind,
+    /// Nitidez da Estrela simples (`1..=99`).
+    pub star_sharpness: u32,
+    /// Nitidez da Estrela Complexa (`1..=max(n)`, `UpdateMaxSharpness`).
+    pub complex_star_sharpness: u32,
+    /// Raio de canto aplicado a novos retângulos (`F6` / 3 pontos).
+    pub rect_corner_radius_mm: f64,
+    /// Estilo de canto aplicado a novos retângulos.
+    pub rect_corner_style: CornerStyle,
     pub ellipse_mode: EllipseMode,
     pub ellipse_start_deg: f64,
     pub ellipse_end_deg: f64,
     pub spiral_turns: usize,
     pub spiral_log: bool,
+    /// Fator de expansão da Espiral Logarítmica (`1..=100`, `EnableExpansion`).
+    pub spiral_expansion: f64,
     pub common_shape: CommonShapeKind,
     pub grid_cols: usize,
     pub grid_rows: usize,
@@ -560,13 +629,17 @@ impl Default for ToolCreationSettings {
     fn default() -> Self {
         Self {
             polygon_sides: 6,
-            poly_is_star: false,
-            star_inner_ratio: 0.45,
+            polygon_kind: PolygonKind::Polygon,
+            star_sharpness: bw_cad::STAR_DEFAULT_SHARPNESS,
+            complex_star_sharpness: 1,
+            rect_corner_radius_mm: 0.0,
+            rect_corner_style: CornerStyle::Fillet,
             ellipse_mode: EllipseMode::Full,
             ellipse_start_deg: 0.0,
             ellipse_end_deg: 270.0,
             spiral_turns: 4,
             spiral_log: false,
+            spiral_expansion: 50.0,
             common_shape: CommonShapeKind::Arrow,
             grid_cols: 4,
             grid_rows: 3,
@@ -659,6 +732,9 @@ pub struct PendingBezierCommit {
     pub continue_target: Option<(u64, usize)>,
 }
 
+/// B-Spline em construção guardada ao trocar de ferramenta: CVs + extensão opcional `(id, ponta)`.
+pub type PendingBSpline = (Vec<bw_cad::BSplineCv>, Option<(u64, bw_cad::BSplineEnd)>);
+
 pub struct UiState {
     pub active_tool: ToolKind,
     pub last_non_pick_tool: ToolKind,
@@ -686,6 +762,12 @@ pub struct UiState {
     pub node_elastic_mode: bool,
     pub node_reduce_tol_mm: f64,
     pub node_corner_style: bw_cad::CornerStyle,
+    /// Raio usado pelo "Arredondar cantos" dos nós selecionados no `F10`.
+    pub node_fillet_radius_mm: f64,
+    /// CV de B-Spline ativo no `F10` (`entity_id`, índice).
+    pub bspline_selected_cv: Option<(u64, usize)>,
+    /// B-Spline em curso interrompida por troca de ferramenta (gravada no próximo quadro).
+    pub pending_bspline: Option<PendingBSpline>,
     pub hovered_guide_idx: Option<usize>,
     pub selected_guide_idx: Option<usize>,
     pub selected_dim_id: Option<u64>,
@@ -767,6 +849,9 @@ impl Default for UiState {
             node_elastic_mode: false,
             node_reduce_tol_mm: 0.25,
             node_corner_style: bw_cad::CornerStyle::Fillet,
+            node_fillet_radius_mm: 2.0,
+            bspline_selected_cv: None,
+            pending_bspline: None,
             hovered_guide_idx: None,
             selected_guide_idx: None,
             selected_dim_id: None,
@@ -846,6 +931,11 @@ impl UiState {
     /// Alterna ferramenta registrando `last_non_pick_tool` para o toggle rápido via Barra de Espaço.
     pub fn set_active_tool(&mut self, tool: ToolKind) {
         if self.active_tool != tool {
+            // Antes do rascunho Bézier (que zera a interação): trocar de ferramenta conclui
+            // a B-Spline aberta em curso (Corel).
+            if let CanvasInteraction::DrawingBSpline { cvs, extend, .. } = &self.interaction {
+                self.pending_bspline = Some((cvs.clone(), *extend));
+            }
             self.preserve_active_bezier_draft();
             if !matches!(tool, ToolKind::Select | ToolKind::Zoom | ToolKind::Pan | ToolKind::Simulate) {
                 self.last_non_pick_tool = tool;
@@ -1034,16 +1124,36 @@ impl UiState {
             .filter(|e| self.selected_ids.contains(&e.id))
             .collect();
 
+        // Raios "vivos" por entidade: 4 raios do retângulo ou o arredondamento genérico.
+        let live_radii = |e: &bw_cad::Entity| -> Option<[f64; 4]> {
+            e.corner_radii
+                .or_else(|| e.corner_round.as_ref().map(|r| [r.radius; 4]))
+        };
         let radii = if selected_ents.len() == 1 {
-            selected_ents[0].corner_radii
+            live_radii(selected_ents[0]).or(Some([0.0; 4]))
         } else {
             None
         };
-        let mut corners_ambiguous = false;
+        // Objeto único com raios individuais por canto (`Ctrl` + bolinha): campo mostra "—".
+        let mut corners_ambiguous = selected_ents.len() == 1
+            && !selected_ents[0].corner_round_overrides().is_empty();
         if selected_ents.len() > 1 {
-            let first_cr = selected_ents[0].corner_radii;
-            corners_ambiguous = selected_ents[1..].iter().any(|e| e.corner_radii != first_cr);
+            let first_cr = live_radii(selected_ents[0]).unwrap_or([0.0; 4]);
+            corners_ambiguous = selected_ents[1..]
+                .iter()
+                .any(|e| live_radii(e).unwrap_or([0.0; 4]) != first_cr);
         }
+        let topo_hash = selected_ents.iter().fold(0_u64, |acc, e| {
+            let nodes: usize = e.path.subpaths.iter().map(|sp| sp.nodes.len()).sum();
+            let overrides = e.corner_round_overrides().iter().fold(0_u64, |h, o| {
+                h.rotate_left(7) ^ o.radius.to_bits() ^ ((o.subpath as u64) << 32) ^ (o.node as u64)
+            });
+            acc.rotate_left(5)
+                ^ overrides
+                ^ (nodes as u64)
+                ^ ((e.corner_style as u64) << 48)
+                ^ (e.source_meta.is_some() as u64) << 52
+        });
 
         let layer_state = match selected_ents.first() {
             Some(first) => {
@@ -1079,6 +1189,7 @@ impl UiState {
             })
             .unwrap_or(1);
         let meta_hash = (corners_ambiguous as u64)
+            ^ topo_hash.rotate_left(11)
             ^ match layer_state {
                 PropValue::Uniform(l) => (l as u64).rotate_left(31),
                 PropValue::Ambiguous => 0xAA00_0000_0000_0000,
@@ -1107,6 +1218,26 @@ impl UiState {
             && !self.prop_buf.dirty_angle
         {
             self.prop_buf.corners_ambiguous = corners_ambiguous;
+            let candidates: Vec<&&bw_cad::Entity> = selected_ents
+                .iter()
+                .filter(|e| {
+                    e.corner_radii.is_some()
+                        || e.rectangle_meta().is_some()
+                        || e.corner_round.is_some()
+                        || bw_cad::count_sharp_corners(&e.path) > 0
+                })
+                .collect();
+            self.prop_buf.corner_candidates = !candidates.is_empty();
+            self.prop_buf.corner_single_rect = selected_ents.len() == 1
+                && (selected_ents[0].corner_radii.is_some()
+                    || selected_ents[0].rectangle_meta().is_some());
+            self.prop_buf.corner_style_state = match candidates.first() {
+                Some(first) if candidates.iter().all(|e| e.corner_style == first.corner_style) => {
+                    PropValue::Uniform(first.corner_style)
+                }
+                Some(_) => PropValue::Ambiguous,
+                None => PropValue::Uniform(bw_cad::CornerStyle::Fillet),
+            };
             self.prop_buf.layer_state = layer_state;
             self.prop_buf.construction_state = construction_state;
             if let Some(b) = bbox {
@@ -1244,6 +1375,8 @@ mod tests {
             corner_radii: Some([0.0; 4]),
             corner_style: bw_cad::CornerStyle::default(),
             is_construction: false,
+            source_meta: None,
+            corner_round: None,
         };
         let first_ptr = state.cached_flatten(&ent, 0.2).as_ptr();
         let first_hash = state.entity_flatten_cache.get(&1).expect("cached").hash;

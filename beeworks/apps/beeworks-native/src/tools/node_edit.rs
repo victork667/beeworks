@@ -1,14 +1,20 @@
 //! Ferramenta Forma / Editor de Nós Bézier (`F10`).
 
-use super::{apply_magnetic_snap, draw_live_hud, ToolInputCtx};
+use super::{apply_magnetic_snap, draw_live_hud, shapes_core, ToolInputCtx};
 use crate::theme;
 use crate::ui_state::{CanvasInteraction, ToastLevel, UiState};
 use bw_app::{
     AppState, ApplyNodeBatchReq, CommitNodeEditReq, CornerRadiiStyledReq, MoveNodesEditedReq,
     NodeBatchOp, NodeEditOp, NodeTopologyOp, NodeTopologyReq, SnapJoinEndpointReq,
 };
-use bw_cad::{point_in_polygon, BBox2, NodeMirrorAxis, NodeType, Point2};
+use bw_cad::{point_in_polygon, BBox2, Entity, NodeMirrorAxis, NodeType, Point2};
 use eframe::egui::{self, CursorIcon, Pos2, Rect, Stroke, Vec2};
+
+/// Primitivas cuja `F10` não expõe nós Bézier: elipse (alça azul) e B-Spline (CVs, em
+/// [`super::bspline`]).
+fn meta_without_nodes(ent: &Entity) -> bool {
+    ent.ellipse_meta().is_some() || ent.bspline_meta().is_some()
+}
 
 fn active_entity_nodes(ui_state: &UiState, entity_id: u64) -> Vec<(usize, usize)> {
     if ui_state.selected_nodes.is_empty() {
@@ -81,13 +87,14 @@ pub fn hover_cursor(pos: Pos2, viewport: Rect, app: &AppState, ui_state: &UiStat
     let Some(ent) = app.active_tab().doc.entity(ent_id) else {
         return CursorIcon::Default;
     };
-    if let Some(radii) = ent.corner_radii {
-        if let Some(bb) = ent.path.bbox(0.05) {
-            let max_r = (bb.width().min(bb.height()) * 0.5).max(1.0);
-            for hp in rect_corner_handle_world_positions(bb, radii, max_r) {
-                if ui_state.camera.world_to_screen(hp, viewport).distance(pos) <= 11.5 {
-                    return CursorIcon::Grab;
-                }
+    if meta_without_nodes(ent) {
+        // Elipse paramétrica: apenas a alça azul de Arco/Setor (tratada antes deste ponto).
+        return CursorIcon::PointingHand;
+    }
+    if let Some((_, handles)) = corner_handles(ent, ent.corner_radii) {
+        for hp in handles {
+            if ui_state.camera.world_to_screen(hp, viewport).distance(pos) <= 11.5 {
+                return CursorIcon::Grab;
             }
         }
     }
@@ -118,18 +125,14 @@ pub fn hover_cursor(pos: Pos2, viewport: Rect, app: &AppState, ui_state: &UiStat
     CursorIcon::PointingHand
 }
 
-pub fn rect_corner_handle_world_positions(
-    bb: BBox2,
-    radii: [f64; 4],
-    max_r: f64,
-) -> [Point2; 4] {
-    let inset = |r: f64| r.clamp(3.0, max_r * 0.9);
-    [
-        Point2::new(bb.min_x + inset(radii[0]), bb.min_y + inset(radii[0])),
-        Point2::new(bb.max_x - inset(radii[1]), bb.min_y + inset(radii[1])),
-        Point2::new(bb.max_x - inset(radii[2]), bb.max_y - inset(radii[2])),
-        Point2::new(bb.min_x + inset(radii[3]), bb.max_y - inset(radii[3])),
-    ]
+/// Alças de raio de canto no referencial do retângulo (respeita rotação/inclinação do frame).
+fn corner_handles(
+    ent: &Entity,
+    radii: Option<[f64; 4]>,
+) -> Option<(bw_cad::RectangleMeta, [Point2; 4])> {
+    let radii = radii?;
+    let rect = shapes_core::rectangle_frame_of(ent)?;
+    Some((rect, shapes_core::rect_corner_handle_world_positions(&rect, radii)))
 }
 
 pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, world: Point2) {
@@ -140,29 +143,27 @@ pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, world: Point2) {
         return;
     };
 
-    if let Some(radii) = ent.corner_radii {
-        if let Some(bb) = ent.path.bbox(0.05) {
-            let max_r = (bb.width().min(bb.height()) * 0.5).max(1.0);
-            for (c_idx, hp) in rect_corner_handle_world_positions(bb, radii, max_r)
-                .into_iter()
-                .enumerate()
+    if meta_without_nodes(ent) {
+        // Elipse paramétrica na `F10`: só a alça azul (já testada pelo despachante) edita.
+        return;
+    }
+    if let (Some(radii), Some((_, handles))) = (ent.corner_radii, corner_handles(ent, ent.corner_radii)) {
+        for (c_idx, hp) in handles.into_iter().enumerate() {
+            if ctx
+                .ui_state
+                .camera
+                .world_to_screen(hp, ctx.viewport)
+                .distance(pos)
+                <= 11.5
             {
-                if ctx
-                    .ui_state
-                    .camera
-                    .world_to_screen(hp, ctx.viewport)
-                    .distance(pos)
-                    <= 11.5
-                {
-                    ctx.ui_state.interaction = CanvasInteraction::DraggingCornerHandle {
-                        entity_id: ent_id,
-                        corner_idx: c_idx,
-                        start_radii: radii,
-                        cur_radii: radii,
-                        style: ent.corner_style,
-                    };
-                    return;
-                }
+                ctx.ui_state.interaction = CanvasInteraction::DraggingCornerHandle {
+                    entity_id: ent_id,
+                    corner_idx: c_idx,
+                    start_radii: radii,
+                    cur_radii: radii,
+                    style: ent.corner_style,
+                };
+                return;
             }
         }
     }
@@ -290,21 +291,17 @@ pub fn dragged(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
             style,
             ..
         } => {
-            if let Some(bb) = ctx
+            let rect = ctx
                 .app
                 .active_tab()
                 .doc
                 .entity(entity_id)
-                .and_then(|e| e.path.bbox(0.05))
-            {
-                let max_r = (bb.width().min(bb.height()) * 0.5).max(0.5);
-                let (cx, cy) = match corner_idx {
-                    0 => ((raw_world.x - bb.min_x), (raw_world.y - bb.min_y)),
-                    1 => ((bb.max_x - raw_world.x), (raw_world.y - bb.min_y)),
-                    2 => ((bb.max_x - raw_world.x), (bb.max_y - raw_world.y)),
-                    _ => ((raw_world.x - bb.min_x), (bb.max_y - raw_world.y)),
-                };
-                let r_val = cx.min(cy).clamp(0.0, max_r);
+                .and_then(shapes_core::rectangle_frame_of);
+            if let Some((rect, r_val)) = rect.and_then(|rect| {
+                shapes_core::corner_radius_from_cursor(&rect, corner_idx, raw_world)
+                    .map(|r| (rect, r))
+            }) {
+                let max_r = rect.max_corner_radius();
                 let next_r = if ctx.ctrl_down {
                     let mut arr = start_radii;
                     arr[corner_idx] = r_val;
@@ -496,6 +493,13 @@ pub fn clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
     let Some(ent) = ctx.app.active_tab().doc.entity(ent_id) else {
         return;
     };
+    if meta_without_nodes(ent) {
+        // Elipse paramétrica: sem nós selecionáveis (apenas a alça azul de Arco/Setor).
+        ctx.ui_state.selected_nodes.clear();
+        ctx.ui_state.selected_node = None;
+        ctx.ui_state.selected_seg = None;
+        return;
+    }
     for (sp_idx, sp) in ent.path.subpaths.iter().enumerate() {
         for (n_idx, node) in sp.nodes.iter().enumerate() {
             if ctx
@@ -546,6 +550,14 @@ pub fn double_clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) 
     let Some(ent) = ctx.app.active_tab().doc.entity(ent_id).cloned() else {
         return false;
     };
+    if meta_without_nodes(&ent) {
+        // Corel: inserir nó numa elipse exige `Converter em Curvas (Ctrl+Q)` antes.
+        ctx.ui_state.notify(
+            ToastLevel::Info,
+            "Elipse paramétrica: use Ctrl+Q para editar nós livremente",
+        );
+        return true;
+    }
     for (sp_idx, sp) in ent.path.subpaths.iter().enumerate() {
         for (n_idx, n) in sp.nodes.iter().enumerate() {
             if ctx
@@ -618,21 +630,25 @@ pub fn draw_node_edit_overlay(
         }
     }
 
-    if let Some(radii) = ent.corner_radii {
-        if let Some(bb) = ent.path.bbox(0.05) {
-            let active_radii = match &ui_state.interaction {
-                CanvasInteraction::DraggingCornerHandle {
-                    entity_id,
-                    cur_radii,
-                    ..
-                } if *entity_id == ent_id => *cur_radii,
-                _ => radii,
-            };
-            let max_r = (bb.width().min(bb.height()) * 0.5).max(1.0);
-            let pts = rect_corner_handle_world_positions(bb, active_radii, max_r);
+    if meta_without_nodes(ent) {
+        // Corel: elipse paramétrica na `F10` mostra apenas a alça de Arco/Setor
+        // (desenhada por `shapes_core::draw_arc_handles`), sem nós Bézier.
+        return;
+    }
+
+    if ent.corner_radii.is_some() {
+        let active_radii = match &ui_state.interaction {
+            CanvasInteraction::DraggingCornerHandle {
+                entity_id,
+                cur_radii,
+                ..
+            } if *entity_id == ent_id => Some(*cur_radii),
+            _ => ent.corner_radii,
+        };
+        if let Some((_, pts)) = corner_handles(ent, active_radii) {
             for p in pts {
                 let sp = ui_state.camera.world_to_screen(p, viewport);
-                let hr = Rect::from_center_size(sp, Vec2::splat(7.5));
+                let hr = Rect::from_center_size(sp, shapes_core::handle_size());
                 painter.rect_filled(hr, 1.5, pal.gold_primary);
                 painter.rect_stroke(
                     hr,
