@@ -93,9 +93,11 @@ fn linux_button(
     let btn = egui::Button::new(rt)
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(6.0)
-        .min_size(Vec2::new(width.max(24.0), height));
-    ui.add_enabled(enabled, btn)
+        .corner_radius(6.0);
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.add_sized(Vec2::new(width.max(24.0), height), btn)
+    })
+    .inner
 }
 
 fn row_widths(total_w: f32, count: usize, gap: f32) -> f32 {
@@ -105,6 +107,53 @@ fn row_widths(total_w: f32, count: usize, gap: f32) -> f32 {
     ((total_w - gap * (count as f32 - 1.0)) / count as f32)
         .floor()
         .max(24.0)
+}
+
+struct LayerCols {
+    cor: egui::Rect,
+    modo: egui::Rect,
+    vel: egui::Rect,
+    pot: egui::Rect,
+    saida: egui::Rect,
+}
+
+fn layer_col_rects(row: egui::Rect) -> LayerCols {
+    let x0 = row.min.x + 6.0;
+    let x_end = row.max.x - 6.0;
+    let gap = 6.0;
+    let w_cor = 24.0;
+    let w_saida = 36.0;
+    let w_pot = 34.0;
+    let w_vel = 46.0;
+
+    let x_saida = x_end - w_saida;
+    let x_pot = x_saida - gap - w_pot;
+    let x_vel = x_pot - gap - w_vel;
+    let x_modo = x0 + w_cor + gap;
+    let w_modo = (x_vel - gap - x_modo).max(40.0);
+
+    LayerCols {
+        cor: egui::Rect::from_min_max(
+            egui::pos2(x0, row.min.y),
+            egui::pos2(x0 + w_cor, row.max.y),
+        ),
+        modo: egui::Rect::from_min_max(
+            egui::pos2(x_modo, row.min.y),
+            egui::pos2(x_modo + w_modo, row.max.y),
+        ),
+        vel: egui::Rect::from_min_max(
+            egui::pos2(x_vel, row.min.y),
+            egui::pos2(x_vel + w_vel, row.max.y),
+        ),
+        pot: egui::Rect::from_min_max(
+            egui::pos2(x_pot, row.min.y),
+            egui::pos2(x_pot + w_pot, row.max.y),
+        ),
+        saida: egui::Rect::from_min_max(
+            egui::pos2(x_saida, row.min.y),
+            egui::pos2(x_end, row.max.y),
+        ),
+    }
 }
 
 pub fn show_right_dock(
@@ -117,18 +166,21 @@ pub fn show_right_dock(
 
     // GNOME/Adwaita ViewSwitcher: pílula única escura com aba ativa elevada
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        let switcher_w = (ui.available_width() - 28.0).max(160.0);
+        let gap_out = 5.0;
+        let toggle_w = 26.0;
+        ui.spacing_mut().item_spacing.x = gap_out;
+        let switcher_outer_w = (ui.available_width() - toggle_w - gap_out).max(160.0);
+        let switcher_inner_w = (switcher_outer_w - 6.0).max(150.0);
         egui::Frame::new()
             .fill(BG_OBSIDIAN)
             .corner_radius(7.0)
             .inner_margin(egui::Margin::same(3))
             .show(ui, |ui| {
-                ui.set_width(switcher_w);
+                ui.set_width(switcher_inner_w);
                 ui.horizontal(|ui| {
                     let gap = 3.0;
                     ui.spacing_mut().item_spacing.x = gap;
-                    let bw = row_widths(switcher_w - 6.0, 3, gap);
+                    let bw = row_widths(switcher_inner_w, 3, gap);
                     for (tab, label) in [
                         (DockTab::Laser, "Laser".to_string()),
                         (DockTab::Objects, format!("Obj ({ent_count})")),
@@ -138,12 +190,12 @@ pub fn show_right_dock(
                         let fill = if active { BG_ELEVATED } else { Color32::TRANSPARENT };
                         let txt = if active { GOLD_HOVER } else { INK_MUTED };
                         if ui
-                            .add(
+                            .add_sized(
+                                Vec2::new(bw, 22.0),
                                 egui::Button::new(RichText::new(label).color(txt).size(10.5).strong())
                                     .fill(fill)
                                     .stroke(Stroke::NONE)
-                                    .corner_radius(5.0)
-                                    .min_size(Vec2::new(bw, 22.0)),
+                                    .corner_radius(5.0),
                             )
                             .clicked()
                         {
@@ -154,12 +206,12 @@ pub fn show_right_dock(
             });
 
         if ui
-            .add(
+            .add_sized(
+                Vec2::new(toggle_w, 28.0),
                 egui::Button::new(RichText::new("»").color(INK_SECONDARY).size(11.5))
                     .fill(BG_SURFACE)
                     .stroke(Stroke::NONE)
-                    .corner_radius(6.0)
-                    .min_size(Vec2::new(24.0, 26.0)),
+                    .corner_radius(6.0),
             )
             .on_hover_text("Recolher painel lateral (F9)")
             .clicked()
@@ -195,57 +247,54 @@ fn show_laser_dock(
             .corner_radius(6.0)
             .inner_margin(egui::Margin::same(5))
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.set_min_height(layers_list_h);
                 ui.set_max_height(layers_list_h);
                 draw_honeycomb_watermark(ui.painter(), ui.max_rect());
 
-                let gap = 4.0;
-                let row_w = ui.available_width();
-                let w_col = 20.0;
-                let w_vel = 42.0;
-                let w_pot = 32.0;
-                let w_out = 36.0;
-                let w_mode = (row_w - w_col - w_vel - w_pot - w_out - gap * 4.0 - 6.0).max(46.0);
-
-                ui.horizontal(|ui| {
-                    ui.add_space(3.0);
-                    ui.spacing_mut().item_spacing.x = gap;
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(w_col, 14.0),
-                        Layout::centered_and_justified(egui::Direction::LeftToRight),
-                        |ui| {
-                            ui.label(RichText::new("Cor").color(INK_MUTED).size(9.5));
-                        },
+                let table_w = ui.available_width();
+                let (hdr_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(table_w, 16.0), egui::Sense::hover());
+                let hdr_cols = layer_col_rects(hdr_rect);
+                let hdr_font = egui::FontId::proportional(9.5);
+                {
+                    let p = ui.painter();
+                    p.text(
+                        hdr_cols.cor.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Cor",
+                        hdr_font.clone(),
+                        INK_MUTED,
                     );
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(w_mode, 14.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.label(RichText::new("Modo").color(INK_MUTED).size(9.5));
-                        },
+                    p.text(
+                        egui::pos2(hdr_cols.modo.min.x, hdr_cols.modo.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "Modo",
+                        hdr_font.clone(),
+                        INK_MUTED,
                     );
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(w_vel, 14.0),
-                        Layout::right_to_left(Align::Center),
-                        |ui| {
-                            ui.label(RichText::new("Vel.").color(INK_MUTED).size(9.5));
-                        },
+                    p.text(
+                        egui::pos2(hdr_cols.vel.max.x, hdr_cols.vel.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        "Vel.",
+                        hdr_font.clone(),
+                        INK_MUTED,
                     );
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(w_pot, 14.0),
-                        Layout::right_to_left(Align::Center),
-                        |ui| {
-                            ui.label(RichText::new("Pot.").color(INK_MUTED).size(9.5));
-                        },
+                    p.text(
+                        egui::pos2(hdr_cols.pot.max.x, hdr_cols.pot.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        "Pot.",
+                        hdr_font.clone(),
+                        INK_MUTED,
                     );
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(w_out, 14.0),
-                        Layout::centered_and_justified(egui::Direction::LeftToRight),
-                        |ui| {
-                            ui.label(RichText::new("Saída").color(INK_MUTED).size(9.5));
-                        },
+                    p.text(
+                        hdr_cols.saida.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Saída",
+                        hdr_font,
+                        INK_MUTED,
                     );
-                });
+                }
                 ui.add_space(2.0);
                 ui.separator();
 
@@ -253,126 +302,117 @@ fn show_laser_dock(
                 egui::ScrollArea::vertical()
                     .id_salt("layers_table_scroll")
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        let inner_w = ui.available_width();
                         for layer in &layers {
                             let selected = ui_state.selected_layer_id == layer.id;
                             let col = color_from_hex(&layer.color_hex);
                             let p = &layer.params;
-                            let row_fill = if selected {
-                                GOLD_TINT
-                            } else {
-                                Color32::TRANSPARENT
+                            let (row_rect, _) = ui.allocate_exact_size(
+                                Vec2::new(inner_w, 24.0),
+                                egui::Sense::hover(),
+                            );
+                            let cols = layer_col_rects(row_rect);
+
+                            let sw_resp = ui.interact(
+                                cols.saida,
+                                ui.scope_id().with(("layer_sw", layer.id)),
+                                egui::Sense::click(),
+                            );
+                            let row_body_rect = egui::Rect::from_min_max(
+                                row_rect.min,
+                                egui::pos2(cols.saida.min.x - 2.0, row_rect.max.y),
+                            );
+                            let row_resp = ui.interact(
+                                row_body_rect,
+                                ui.scope_id().with(("layer_row", layer.id)),
+                                egui::Sense::click(),
+                            );
+
+                            let hovered = row_resp.hovered() || sw_resp.hovered();
+                            if selected {
+                                ui.painter().rect_filled(row_rect, 5.0, GOLD_TINT);
+                                let bar = egui::Rect::from_min_size(
+                                    egui::pos2(row_rect.min.x + 1.0, row_rect.min.y + 4.0),
+                                    Vec2::new(2.5, row_rect.height() - 8.0),
+                                );
+                                ui.painter().rect_filled(bar, 1.2, GOLD_PRIMARY);
+                            } else if hovered {
+                                ui.painter().rect_filled(
+                                    row_rect,
+                                    5.0,
+                                    BG_ELEVATED.gamma_multiply(0.5),
+                                );
+                            }
+
+                            let swatch = egui::Rect::from_center_size(
+                                cols.cor.center(),
+                                Vec2::new(16.0, 11.0),
+                            );
+                            ui.painter().rect_filled(swatch, 3.0, col);
+
+                            let mode_lbl = match p.work_mode {
+                                bw_protocol::WorkMode::Cut => "Cut",
+                                bw_protocol::WorkMode::Engrave => "Engrave",
+                                bw_protocol::WorkMode::Hole => "Hole",
+                                bw_protocol::WorkMode::CenterHole => "CtrHole",
+                                bw_protocol::WorkMode::EngraveThenCut => "Eng+Cut",
                             };
-                            let row_resp = egui::Frame::new()
-                                .fill(row_fill)
-                                .corner_radius(5.0)
-                                .inner_margin(egui::Margin::symmetric(3, 3))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = gap;
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(w_col, 18.0),
-                                            Layout::centered_and_justified(
-                                                egui::Direction::LeftToRight,
-                                            ),
-                                            |ui| {
-                                                let (sw_r, _) = ui.allocate_exact_size(
-                                                    Vec2::new(16.0, 11.0),
-                                                    egui::Sense::hover(),
-                                                );
-                                                ui.painter().rect_filled(sw_r, 3.0, col);
-                                            },
-                                        );
+                            let text_y = row_rect.center().y;
+                            ui.painter().text(
+                                egui::pos2(cols.modo.min.x, text_y),
+                                egui::Align2::LEFT_CENTER,
+                                mode_lbl,
+                                egui::FontId::proportional(10.5),
+                                INK_PRIMARY,
+                            );
+                            ui.painter().text(
+                                egui::pos2(cols.vel.max.x, text_y),
+                                egui::Align2::RIGHT_CENTER,
+                                format!("{:.1}", p.speed_mms),
+                                egui::FontId::monospace(10.5),
+                                INK_SECONDARY,
+                            );
+                            ui.painter().text(
+                                egui::pos2(cols.pot.max.x, text_y),
+                                egui::Align2::RIGHT_CENTER,
+                                format!("{:.0}%", p.laser1_work_power_pct),
+                                egui::FontId::monospace(10.5),
+                                GOLD_HOVER,
+                            );
 
-                                        let mode_lbl = match p.work_mode {
-                                            bw_protocol::WorkMode::Cut => "Cut",
-                                            bw_protocol::WorkMode::Engrave => "Engrave",
-                                            bw_protocol::WorkMode::Hole => "Hole",
-                                            bw_protocol::WorkMode::CenterHole => "CtrHole",
-                                            bw_protocol::WorkMode::EngraveThenCut => "Eng+Cut",
-                                        };
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(w_mode, 18.0),
-                                            Layout::left_to_right(Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(mode_lbl)
-                                                        .color(INK_PRIMARY)
-                                                        .size(10.5),
-                                                );
-                                            },
-                                        );
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(w_vel, 18.0),
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(format!("{:.1}", p.speed_mms))
-                                                        .monospace()
-                                                        .color(INK_SECONDARY)
-                                                        .size(10.5),
-                                                );
-                                            },
-                                        );
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(w_pot, 18.0),
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{:.0}%",
-                                                        p.laser1_work_power_pct
-                                                    ))
-                                                    .monospace()
-                                                    .color(GOLD_HOVER)
-                                                    .size(10.5),
-                                                );
-                                            },
-                                        );
-                                        // Switch estilo GTK4 / Libadwaita
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(w_out, 18.0),
-                                            Layout::centered_and_justified(
-                                                egui::Direction::LeftToRight,
-                                            ),
-                                            |ui| {
-                                                let sw_sz = Vec2::new(32.0, 16.0);
-                                                let (sw_r, sw_resp) = ui
-                                                    .allocate_exact_size(sw_sz, egui::Sense::click());
-                                                let track = if p.is_output {
-                                                    Color32::from_rgb(0x19, 0x6F, 0x66)
-                                                } else {
-                                                    BG_ELEVATED
-                                                };
-                                                ui.painter().rect_filled(sw_r, 8.0, track);
-                                                let knob_x = if p.is_output {
-                                                    sw_r.max.x - 8.0
-                                                } else {
-                                                    sw_r.min.x + 8.0
-                                                };
-                                                ui.painter().circle_filled(
-                                                    egui::Pos2::new(knob_x, sw_r.center().y),
-                                                    5.5,
-                                                    if p.is_output {
-                                                        INK_PRIMARY
-                                                    } else {
-                                                        INK_MUTED
-                                                    },
-                                                );
-                                                if sw_resp.clicked() {
-                                                    let _ = app.toggle_layer_output(
-                                                        ToggleLayerOutputReq {
-                                                            layer_id: layer.id,
-                                                            is_output: !p.is_output,
-                                                        },
-                                                    );
-                                                }
-                                            },
-                                        );
-                                    });
-                                })
-                                .response
-                                .interact(egui::Sense::click());
+                            // Switch estilo GTK4 / Libadwaita
+                            let sw_r = egui::Rect::from_center_size(
+                                cols.saida.center(),
+                                Vec2::new(30.0, 16.0),
+                            );
+                            let track = if p.is_output {
+                                Color32::from_rgb(0x19, 0x6F, 0x66)
+                            } else {
+                                BG_ELEVATED
+                            };
+                            ui.painter().rect_filled(sw_r, 8.0, track);
+                            let knob_x = if p.is_output {
+                                sw_r.max.x - 8.0
+                            } else {
+                                sw_r.min.x + 8.0
+                            };
+                            ui.painter().circle_filled(
+                                egui::pos2(knob_x, sw_r.center().y),
+                                5.5,
+                                if p.is_output {
+                                    INK_PRIMARY
+                                } else {
+                                    INK_MUTED
+                                },
+                            );
 
+                            if sw_resp.clicked() {
+                                let _ = app.toggle_layer_output(ToggleLayerOutputReq {
+                                    layer_id: layer.id,
+                                    is_output: !p.is_output,
+                                });
+                            }
                             if row_resp.clicked() {
                                 ui_state.selected_layer_id = layer.id;
                                 ui_state.active_pen_index = layer.params.pen_index;
@@ -537,9 +577,14 @@ fn show_laser_dock(
                     )
                     .fill(conn_fill)
                     .stroke(Stroke::NONE)
-                    .corner_radius(6.0)
-                    .min_size(Vec2::new(w_conn, 23.0));
-                    if ui.add_enabled(!worker.busy, conn_btn).clicked() {
+                    .corner_radius(6.0);
+                    if ui
+                        .add_enabled_ui(!worker.busy, |ui| {
+                            ui.add_sized(Vec2::new(w_conn, 23.0), conn_btn)
+                        })
+                        .inner
+                        .clicked()
+                    {
                         if is_connected {
                             worker.send(MachineTask::Disconnect, Some(ctx.clone()));
                         } else {
@@ -551,7 +596,13 @@ fn show_laser_dock(
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new("Arquivo").color(INK_MUTED).size(10.5));
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(46.0, 20.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(RichText::new("Arquivo").color(INK_MUTED).size(10.5));
+                        },
+                    );
                     ui.add(
                         egui::TextEdit::singleline(&mut ui_state.machine_ui.download_name)
                             .desired_width(ui.available_width())
@@ -564,7 +615,8 @@ fn show_laser_dock(
                 ui.horizontal(|ui| {
                     let gap = 4.0;
                     ui.spacing_mut().item_spacing.x = gap;
-                    let half_w = row_widths(ui.available_width(), 2, gap);
+                    let total_w = ui.available_width();
+                    let half_w = row_widths(total_w, 2, gap);
                     if linux_button(ui, half_w, 25.0, "Parâmetros", true, DockBtnTone::Neutral)
                         .clicked()
                     {
@@ -573,8 +625,9 @@ fn show_laser_dock(
                         });
                     }
 
+                    let right_w = (total_w - half_w - gap).max(80.0);
                     let menu_w = 24.0;
-                    let dl_w = (half_w - menu_w - 2.0).max(58.0);
+                    let dl_w = (right_w - menu_w - 2.0).max(54.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         if linux_button(
@@ -589,40 +642,48 @@ fn show_laser_dock(
                         {
                             queue_download_confirm(ui_state, is_connected, false);
                         }
-                        ui.scope(|ui| {
-                            let s = ui.style_mut();
-                            s.visuals.widgets.inactive.bg_fill = GOLD_TINT;
-                            s.visuals.widgets.inactive.weak_bg_fill = GOLD_TINT;
-                            s.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-                            s.visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x42, 0x36, 0x10);
-                            s.visuals.widgets.hovered.weak_bg_fill =
-                                Color32::from_rgb(0x42, 0x36, 0x10);
-                            s.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-                            s.spacing.button_padding = Vec2::new(6.0, 4.0);
-                            ui.menu_button(
-                                RichText::new("▾").color(GOLD_HOVER).strong().size(11.0),
-                                |ui| {
-                                    if ui.button("Enviar para Controladora (COM5/UDP)").clicked() {
-                                        queue_download_confirm(ui_state, is_connected, false);
-                                        ui.close();
-                                    }
-                                    if ui.button("Enviar e Iniciar Corte").clicked() {
-                                        queue_download_confirm(ui_state, is_connected, true);
-                                        ui.close();
-                                    }
-                                    if ui.button("Salvar Arquivo de Máquina (.RD)").clicked() {
-                                        crate::ui::bars::open_export_modal(ui_state, "rd");
-                                        ui.close();
-                                    }
-                                    if ui.button("Memória Interna & Telemetria...").clicked() {
-                                        ui_state.modal = Some(ActiveModal::MachineSetup {
-                                            tab: MachineTab::Calib,
-                                        });
-                                        ui.close();
-                                    }
-                                },
-                            );
-                        });
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(menu_w, 25.0),
+                            Layout::centered_and_justified(egui::Direction::LeftToRight),
+                            |ui| {
+                                let s = ui.style_mut();
+                                s.visuals.widgets.inactive.bg_fill = GOLD_TINT;
+                                s.visuals.widgets.inactive.weak_bg_fill = GOLD_TINT;
+                                s.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+                                s.visuals.widgets.hovered.bg_fill =
+                                    Color32::from_rgb(0x42, 0x36, 0x10);
+                                s.visuals.widgets.hovered.weak_bg_fill =
+                                    Color32::from_rgb(0x42, 0x36, 0x10);
+                                s.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+                                s.spacing.button_padding = Vec2::new(4.0, 4.0);
+                                ui.menu_button(
+                                    RichText::new("▾").color(GOLD_HOVER).strong().size(11.0),
+                                    |ui| {
+                                        if ui
+                                            .button("Enviar para Controladora (COM5/UDP)")
+                                            .clicked()
+                                        {
+                                            queue_download_confirm(ui_state, is_connected, false);
+                                            ui.close();
+                                        }
+                                        if ui.button("Enviar e Iniciar Corte").clicked() {
+                                            queue_download_confirm(ui_state, is_connected, true);
+                                            ui.close();
+                                        }
+                                        if ui.button("Salvar Arquivo de Máquina (.RD)").clicked() {
+                                            crate::ui::bars::open_export_modal(ui_state, "rd");
+                                            ui.close();
+                                        }
+                                        if ui.button("Memória Interna & Telemetria...").clicked() {
+                                            ui_state.modal = Some(ActiveModal::MachineSetup {
+                                                tab: MachineTab::Calib,
+                                            });
+                                            ui.close();
+                                        }
+                                    },
+                                );
+                            },
+                        );
                     });
                 });
 
@@ -788,7 +849,13 @@ fn show_laser_dock(
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new("Origem").color(INK_MUTED).size(10.5));
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(46.0, 20.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(RichText::new("Origem").color(INK_MUTED).size(10.5));
+                        },
+                    );
                     egui::ComboBox::from_id_salt("cam_origin_combo")
                         .selected_text(
                             RichText::new(origin_label(ui_state.cam_origin_mode)).size(10.5),
@@ -869,18 +936,25 @@ fn show_laser_dock(
                 // Segmented pill para Passo Jog
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new("Jog").color(INK_MUTED).size(10.5));
-                    let seg_w = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(46.0, 22.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(RichText::new("Jog").color(INK_MUTED).size(10.5));
+                        },
+                    );
+                    let seg_outer_w = ui.available_width();
+                    let seg_inner_w = (seg_outer_w - 4.0).max(100.0);
                     egui::Frame::new()
                         .fill(BG_OBSIDIAN)
                         .corner_radius(6.0)
                         .inner_margin(egui::Margin::same(2))
                         .show(ui, |ui| {
-                            ui.set_width(seg_w);
+                            ui.set_width(seg_inner_w);
                             ui.horizontal(|ui| {
                                 let gap = 2.0;
                                 ui.spacing_mut().item_spacing.x = gap;
-                                let bw = row_widths(seg_w - 4.0, 4, gap);
+                                let bw = row_widths(seg_inner_w, 4, gap);
                                 for s in [1.0_f64, 5.0, 10.0, 50.0] {
                                     let act = (ui_state.machine_ui.jog_step_mm - s).abs() < 0.01;
                                     let btn = egui::Button::new(
@@ -891,9 +965,8 @@ fn show_laser_dock(
                                     )
                                     .fill(if act { BG_ELEVATED } else { Color32::TRANSPARENT })
                                     .stroke(Stroke::NONE)
-                                    .corner_radius(4.0)
-                                    .min_size(Vec2::new(bw, 19.0));
-                                    if ui.add(btn).clicked() {
+                                    .corner_radius(4.0);
+                                    if ui.add_sized(Vec2::new(bw, 19.0), btn).clicked() {
                                         ui_state.machine_ui.jog_step_mm = s;
                                     }
                                 }
