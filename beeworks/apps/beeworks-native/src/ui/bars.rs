@@ -1347,6 +1347,184 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                 }
                 return;
             }
+            ToolKind::Bezier | ToolKind::Pen => {
+                let is_pen = ui_state.active_tool == ToolKind::Pen;
+                ui.label(
+                    RichText::new(if is_pen {
+                        "Caneta Contínua (Pen)"
+                    } else {
+                        "Caneta Bézier (B)"
+                    })
+                    .color(pal.gold_hover)
+                    .strong()
+                    .size(11.0),
+                );
+                if is_pen {
+                    v_divider(ui, &pal);
+                    if icon_text_btn(
+                        ui,
+                        &pal,
+                        StdIcon::NodeAdd,
+                        "Auto +/- Nó",
+                        ui_state.tool_cfg.pen_auto_add_del,
+                        true,
+                        "Clicar no segmento insere nó; clicar em nó existente remove",
+                    ) {
+                        ui_state.tool_cfg.pen_auto_add_del = !ui_state.tool_cfg.pen_auto_add_del;
+                    }
+                }
+                let mut undo_last = false;
+                let mut finish_open = false;
+                if let crate::ui_state::CanvasInteraction::DrawingBezier {
+                    nodes,
+                    force_next_cusp,
+                    next_symmetric,
+                    ..
+                } = &mut ui_state.interaction
+                {
+                    v_divider(ui, &pal);
+                    ui.label(
+                        RichText::new(format!("Nós: {}", nodes.len()))
+                            .monospace()
+                            .color(pal.ink_secondary)
+                            .size(10.5),
+                    );
+                    if icon_toggle_btn(
+                        ui,
+                        &pal,
+                        StdIcon::NodeCusp,
+                        *force_next_cusp,
+                        !nodes.is_empty(),
+                        "Nó Cúspide (C) — quebra independência das alças",
+                    ) {
+                        *force_next_cusp = !*force_next_cusp;
+                        if *force_next_cusp {
+                            *next_symmetric = false;
+                        }
+                        if let Some(last) = nodes.last_mut() {
+                            last.node_type = if *force_next_cusp {
+                                bw_cad::NodeType::Cusp
+                            } else {
+                                bw_cad::NodeType::Smooth
+                            };
+                        }
+                    }
+                    if icon_toggle_btn(
+                        ui,
+                        &pal,
+                        StdIcon::NodeSymmetrical,
+                        *next_symmetric && !*force_next_cusp,
+                        !nodes.is_empty(),
+                        "Nó Simétrico/Suave (S) — alças alinhadas continuamente",
+                    ) {
+                        *next_symmetric = true;
+                        *force_next_cusp = false;
+                        if let Some(last) = nodes.last_mut() {
+                            last.node_type = bw_cad::NodeType::Symmetrical;
+                        }
+                    }
+                    if !nodes.is_empty()
+                        && prop_flat_btn(
+                            ui,
+                            &pal,
+                            "Desfazer Nó",
+                            "Remover último nó inserido (Backspace)",
+                        )
+                    {
+                        undo_last = true;
+                    }
+                    if nodes.len() >= 2
+                        && prop_flat_btn(
+                            ui,
+                            &pal,
+                            "Finalizar",
+                            "Concluir curva aberta agora (Duplo clique ou Esc)",
+                        )
+                    {
+                        finish_open = true;
+                    }
+                }
+                if undo_last {
+                    if let crate::ui_state::CanvasInteraction::DrawingBezier { nodes, .. } =
+                        &mut ui_state.interaction
+                    {
+                        if nodes.len() > 1 {
+                            nodes.pop();
+                        } else {
+                            ui_state.interaction = crate::ui_state::CanvasInteraction::Idle;
+                        }
+                    }
+                } else if finish_open {
+                    ui_state.preserve_active_bezier_draft();
+                    crate::tools::curves::flush_pending_bezier(app, ui_state);
+                    ui_state.paused_bezier_anchor = None;
+                } else {
+                    v_divider(ui, &pal);
+                    ui.label(
+                        RichText::new(if is_pen {
+                            "Prévia ciano ao vivo · Alt: Cúspide · Duplo clique/Esc: Concluir"
+                        } else {
+                            "Arraste p/ alça · Alt: Quebrar · C/S: Nó · Duplo clique/Esc: Concluir"
+                        })
+                        .color(pal.ink_secondary)
+                        .size(10.5),
+                    );
+                }
+                return;
+            }
+            ToolKind::Freehand => {
+                ui.label(
+                    RichText::new("Mão Livre (F5)")
+                        .color(pal.gold_hover)
+                        .strong()
+                        .size(11.0),
+                );
+                v_divider(ui, &pal);
+                prop_input_scope(ui, &pal, |ui| {
+                    ui.label(RichText::new("Suavidade:").color(pal.ink_muted).size(11.0));
+                    ui.add(
+                        egui::DragValue::new(&mut ui_state.tool_cfg.freehand_smooth_mm)
+                            .range(0.15..=2.50)
+                            .speed(0.05)
+                            .fixed_decimals(2)
+                            .suffix(" mm"),
+                    )
+                    .on_hover_text("Tolerância de simplificação e ajuste cúbico (0.15 a 2.50 mm)");
+                });
+                if icon_text_btn(
+                    ui,
+                    &pal,
+                    StdIcon::PathClose,
+                    "Auto-Fechar",
+                    ui_state.tool_cfg.freehand_auto_close,
+                    true,
+                    "Fecha o traçado automaticamente ao terminar próximo ao ponto inicial",
+                ) {
+                    ui_state.tool_cfg.freehand_auto_close = !ui_state.tool_cfg.freehand_auto_close;
+                }
+                v_divider(ui, &pal);
+                ui.label(
+                    RichText::new("Shift+Voltar: Apagar trecho · Tab: Alternar reta")
+                        .color(pal.ink_secondary)
+                        .size(10.5),
+                );
+                return;
+            }
+            ToolKind::Line => {
+                ui.label(
+                    RichText::new("Linha 2 Pontos (L)")
+                        .color(pal.gold_hover)
+                        .strong()
+                        .size(11.0),
+                );
+                v_divider(ui, &pal);
+                ui.label(
+                    RichText::new("Clique ou arraste 2 pontos · Ctrl: Trava ângulo em 15°")
+                        .color(pal.ink_secondary)
+                        .size(10.5),
+                );
+                return;
+            }
             ToolKind::Text => {
                 ui.label(
                     RichText::new("Texto Vetorial (F8)")

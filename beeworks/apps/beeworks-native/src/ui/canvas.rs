@@ -1,6 +1,6 @@
 use crate::theme::{self, color_from_hex, BeePalette};
 use crate::tools::{
-    self, apply_magnetic_snap, compute_preview_transform, creators, draw_flat_polylines,
+    self, apply_magnetic_snap, compute_preview_transform, draw_flat_polylines,
     draw_tool_interaction_overlay, node_edit, pick, resolve_tool_cursor, smart_dim, ToolInputCtx,
 };
 use crate::ui::icons::{draw_origin_reticle, draw_tool_icon};
@@ -709,6 +709,7 @@ fn handle_canvas_input(
     let secondary_down = ui.input(|i| i.pointer.secondary_down());
 
     pick::poll_in_flight_modifiers(ui, ui_state);
+    crate::tools::curves::poll_in_flight_keys(ui, ui_state);
 
     if let Some(hover_pos) = response.hover_pos() {
         ui_state.hovered_guide_idx = find_hovered_guide(hover_pos, viewport, app, ui_state);
@@ -748,6 +749,14 @@ fn handle_canvas_input(
         {
             *cur_world = snapped;
         }
+        if let CanvasInteraction::DrawingShape {
+            tool: ToolKind::Line,
+            cur_world,
+            ..
+        } = &mut ui_state.interaction
+        {
+            *cur_world = snapped;
+        }
         if let CanvasInteraction::Picking3Points { cur_world, .. } = &mut ui_state.interaction {
             *cur_world = snapped;
         }
@@ -769,7 +778,13 @@ fn handle_canvas_input(
             ..
         } = std::mem::replace(&mut ui_state.interaction, CanvasInteraction::Idle)
         {
-            creators::commit_bezier_with_target(app, ui_state, nodes, false, continue_target);
+            crate::tools::curves::commit_bezier_with_target(
+                app,
+                ui_state,
+                nodes,
+                false,
+                continue_target,
+            );
         }
     }
 

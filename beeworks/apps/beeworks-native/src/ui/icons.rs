@@ -1197,6 +1197,36 @@ pub fn draw_tool_icon(
             painter.line_segment([tip, hole], Stroke::new(1.2, accent_gold));
             painter.circle_filled(hole, 2.0, accent_gold);
         }
+        ToolKind::Pen => {
+            // Pen nib + live preview guide curve & anchor node in cyan (#38BDF8)
+            let tip = Pos2::new(c.x - s * 0.18, c.y - s * 0.18);
+            let p_prev = Pos2::new(c.x - s * 0.72, c.y + s * 0.45);
+            let mut curve = Vec::with_capacity(9);
+            for i in 0..=8 {
+                let t = i as f32 / 8.0;
+                curve.push(eval_cubic_ui(
+                    p_prev,
+                    Pos2::new(c.x - s * 0.68, c.y - s * 0.25),
+                    Pos2::new(c.x - s * 0.38, c.y - s * 0.22),
+                    tip,
+                    t,
+                ));
+            }
+            painter.add(egui::Shape::line(curve, Stroke::new(1.3, pal.state_preview)));
+            painter.circle_filled(p_prev, 2.0, pal.state_preview);
+
+            let nib = vec![
+                tip,
+                Pos2::new(c.x + s * 0.08, c.y + s * 0.50),
+                Pos2::new(c.x + s * 0.48, c.y + s * 0.50),
+                Pos2::new(c.x + s * 0.58, c.y + s * 0.16),
+                tip,
+            ];
+            painter.add(egui::Shape::line(nib, st));
+            let hole = Pos2::new(c.x + s * 0.18, c.y + s * 0.14);
+            painter.line_segment([tip, hole], Stroke::new(1.1, accent_gold));
+            painter.circle_filled(tip, 2.1, accent_gold);
+        }
         ToolKind::Freehand => {
             // Fluid S-curve via Bezier
             let p0 = Pos2::new(c.x - s * 0.72, c.y + s * 0.48);

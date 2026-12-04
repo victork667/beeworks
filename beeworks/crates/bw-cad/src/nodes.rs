@@ -1495,6 +1495,202 @@ pub fn point_in_polygon(pt: Point2, poly: &[Point2]) -> bool {
     inside
 }
 
+/// Fits tangent cubic Bézier handles along a simplified polyline while preserving sharp corners.
+fn fit_smooth_subpath_from_points(
+    raw_points: &[Point2],
+    closed: bool,
+    smooth_tol_mm: f64,
+) -> Result<SubPath> {
+    if raw_points.len() < 2 {
+        return Err(CadError::InvalidGeometry(
+            "polyline needs at least 2 points".into(),
+        ));
+    }
+    let tol = if smooth_tol_mm.is_finite() {
+        smooth_tol_mm.clamp(0.02, 10.0)
+    } else {
+        return Err(CadError::InvalidGeometry(
+            "smooth tolerance must be finite".into(),
+        ));
+    };
+
+    let mut simp = simplify_polyline_rdp(raw_points, tol);
+    if simp.len() < 2 {
+        simp = vec![raw_points[0], raw_points[raw_points.len() - 1]];
+    }
+    if closed && simp.len() >= 3 && simp[0].distance_to(simp[simp.len() - 1]) <= tol.max(0.5) {
+        simp.pop();
+    }
+
+    let n = simp.len();
+    let mut nodes: Vec<BezierNode> = simp.iter().copied().map(BezierNode::corner).collect();
+    if n < 3 || tol <= 0.10 {
+        return Ok(SubPath { nodes, closed });
+    }
+
+    // Estimate smooth Catmull-Rom-style cubic handles on non-sharp vertices
+    for i in 0..n {
+        if !closed && (i == 0 || i + 1 == n) {
+            continue;
+        }
+        let prev = simp[(i + n - 1) % n];
+        let cur = simp[i];
+        let next = simp[(i + 1) % n];
+        let v_in = Point2::new(cur.x - prev.x, cur.y - prev.y);
+        let v_out = Point2::new(next.x - cur.x, next.y - cur.y);
+        let len_in = (v_in.x * v_in.x + v_in.y * v_in.y).sqrt();
+        let len_out = (v_out.x * v_out.x + v_out.y * v_out.y).sqrt();
+        if len_in < 1e-5 || len_out < 1e-5 {
+            continue;
+        }
+        let cos_ang = (v_in.x * v_out.x + v_in.y * v_out.y) / (len_in * len_out);
+        if cos_ang < 0.55 {
+            // Sharp corner (>= ~56 deg turn): preserve crisp cusp
+            continue;
+        }
+        let tx = v_in.x / len_in + v_out.x / len_out;
+        let ty = v_in.y / len_in + v_out.y / len_out;
+        let t_len = (tx * tx + ty * ty).sqrt();
+        if t_len < 1e-6 {
+            continue;
+        }
+        let ux = tx / t_len;
+        let uy = ty / t_len;
+        let h_in_len = (len_in / 3.2).min(len_in * 0.45);
+        let h_out_len = (len_out / 3.2).min(len_out * 0.45);
+        nodes[i].handle_in = Some(Point2::new(cur.x - ux * h_in_len, cur.y - uy * h_in_len));
+        nodes[i].handle_out = Some(Point2::new(cur.x + ux * h_out_len, cur.y + uy * h_out_len));
+        nodes[i].node_type = NodeType::Smooth;
+    }
+
+    // Clamp endpoint tangents smoothly when open
+    if !closed && n >= 3 {
+        if let Some(h1_in) = nodes[1].handle_in {
+            let d = nodes[0].pos.distance_to(nodes[1].pos);
+            let dir = Point2::new(h1_in.x - nodes[0].pos.x, h1_in.y - nodes[0].pos.y);
+            let dl = (dir.x * dir.x + dir.y * dir.y).sqrt();
+            if dl > 1e-6 && d > 1e-6 {
+                let h0 = (d / 3.2).min(dl);
+                nodes[0].handle_out = Some(Point2::new(
+                    nodes[0].pos.x + (dir.x / dl) * h0,
+                    nodes[0].pos.y + (dir.y / dl) * h0,
+                ));
+            }
+        }
+        if let Some(h_prev_out) = nodes[n - 2].handle_out {
+            let d = nodes[n - 2].pos.distance_to(nodes[n - 1].pos);
+            let dir = Point2::new(h_prev_out.x - nodes[n - 1].pos.x, h_prev_out.y - nodes[n - 1].pos.y);
+            let dl = (dir.x * dir.x + dir.y * dir.y).sqrt();
+            if dl > 1e-6 && d > 1e-6 {
+                let hn = (d / 3.2).min(dl);
+                nodes[n - 1].handle_in = Some(Point2::new(
+                    nodes[n - 1].pos.x + (dir.x / dl) * hn,
+                    nodes[n - 1].pos.y + (dir.y / dl) * hn,
+                ));
+            }
+        }
+    }
+
+    Ok(SubPath { nodes, closed })
+}
+
+/// Converts a noisy freehand polyline into clean cubic Bézier nodes within `smooth_tol_mm`.
+pub fn auto_reduce_polyline_to_cubic_beziers(
+    points: &[Point2],
+    closed: bool,
+    smooth_tol_mm: f64,
+) -> Result<Path2D> {
+    let sp = fit_smooth_subpath_from_points(points, closed, smooth_tol_mm)?;
+    Ok(Path2D {
+        subpaths: vec![sp],
+    })
+}
+
+/// Combines freehand curve segments and explicit straight segments (from `Tab` toggle) into one `Path2D`.
+pub fn fit_freehand_strokes_with_corners(
+    segments: &[(Vec<Point2>, bool)],
+    closed: bool,
+    smooth_tol_mm: f64,
+) -> Result<Path2D> {
+    let mut combined: Vec<BezierNode> = Vec::new();
+    for (pts, is_straight) in segments {
+        if pts.len() < 2 {
+            continue;
+        }
+        let seg_nodes: Vec<BezierNode> = if *is_straight {
+            pts.iter().copied().map(BezierNode::corner).collect()
+        } else {
+            fit_smooth_subpath_from_points(pts, false, smooth_tol_mm)?.nodes
+        };
+        if combined.is_empty() {
+            combined.extend(seg_nodes);
+        } else {
+            let first = seg_nodes[0];
+            if let Some(last) = combined.last_mut() {
+                if last.pos.distance_to(first.pos) <= 0.1 {
+                    last.handle_out = first.handle_out;
+                    last.node_type = NodeType::Cusp;
+                    combined.extend(seg_nodes.into_iter().skip(1));
+                    continue;
+                }
+            }
+            combined.extend(seg_nodes);
+        }
+    }
+    if combined.len() < 2 {
+        return Err(CadError::InvalidGeometry(
+            "freehand strokes need at least 2 points".into(),
+        ));
+    }
+    if closed
+        && combined.len() >= 3
+        && combined[0]
+            .pos
+            .distance_to(combined[combined.len() - 1].pos)
+            <= smooth_tol_mm.max(1.0)
+    {
+        combined.pop();
+    }
+    Ok(Path2D {
+        subpaths: vec![SubPath {
+            nodes: combined,
+            closed,
+        }],
+    })
+}
+
+/// Trims trailing points when the user drags backward along a freehand stroke (`Shift` backtrack erase).
+/// Scans recent trailing points within `tol_mm` so both smooth drag-back and fast jumps erase cleanly,
+/// always preserving at least the initial anchor point (`points.len() >= 1`).
+pub fn backtrack_trim_polyline(points: &mut Vec<Point2>, cursor: Point2, tol_mm: f64) -> usize {
+    if points.len() < 2 {
+        return 0;
+    }
+    let tol = tol_mm.max(0.25);
+    let last_idx = points.len() - 1;
+    let d_last = cursor.distance_to(points[last_idx]);
+    let scan_start = points.len().saturating_sub(32);
+
+    let mut cut_idx: Option<(usize, f64)> = None;
+    for i in (scan_start..last_idx).rev() {
+        let d = point_to_segment_distance(cursor, points[i], points[i + 1]);
+        let d_pt = cursor.distance_to(points[i]);
+        let dist = d.min(d_pt);
+        if dist <= tol && d_pt + 1e-4 < d_last && cut_idx.map(|c| dist < c.1).unwrap_or(true) {
+            cut_idx = Some((i, dist));
+        }
+    }
+
+    if let Some((idx, _)) = cut_idx {
+        let keep = (idx + 1).max(1).min(points.len());
+        let removed = points.len().saturating_sub(keep);
+        points.truncate(keep);
+        removed
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod phase02_tests {
     use super::*;
@@ -1621,5 +1817,64 @@ mod phase02_tests {
         assert!(wave.subpaths[0].nodes[1].pos.y > wave.subpaths[0].nodes[2].pos.y);
         assert!(wave.subpaths[0].nodes[2].pos.y > 0.0);
         assert!(wave.subpaths[0].nodes[3].pos.y.abs() < 1e-6);
+    }
+
+    #[test]
+    fn freehand_auto_reduce_reduces_node_count_within_tolerance() {
+        // Noisy sine wave of 120 points -> should become clean Bézier with far fewer nodes
+        let mut pts = Vec::with_capacity(120);
+        for i in 0..120 {
+            let x = i as f64 * 0.5;
+            let jitter = if i % 2 == 0 { 0.04 } else { -0.04 };
+            let y = (x * 0.12).sin() * 8.0 + jitter;
+            pts.push(Point2::new(x, y));
+        }
+        let path = auto_reduce_polyline_to_cubic_beziers(&pts, false, 0.35).expect("reduce");
+        let n_out = path.subpaths[0].nodes.len();
+        assert!((3..30).contains(&n_out), "expected <30 nodes, got {n_out}");
+        assert!(path.subpaths[0]
+            .nodes
+            .iter()
+            .any(|n| n.handle_out.is_some() || n.handle_in.is_some()));
+    }
+
+    #[test]
+    fn freehand_backtrack_trims_trailing_points() {
+        let mut pts = vec![
+            Point2::new(0.0, 0.0),
+            Point2::new(10.0, 0.0),
+            Point2::new(20.0, 0.0),
+            Point2::new(30.0, 0.0),
+            Point2::new(40.0, 0.0),
+        ];
+        // Dragging backward near (19.5, 0.2) trims trailing points back to (10, 0)/(20, 0)
+        let trimmed = backtrack_trim_polyline(&mut pts, Point2::new(18.0, 0.1), 2.5);
+        assert!(trimmed >= 2, "expected >= 2 points trimmed, got {trimmed}");
+        assert!(!pts.is_empty());
+    }
+
+    #[test]
+    fn freehand_with_straight_segments_and_closed_contour() {
+        let segs = vec![
+            (
+                vec![
+                    Point2::new(0.0, 0.0),
+                    Point2::new(10.0, 4.0),
+                    Point2::new(20.0, 0.0),
+                ],
+                false,
+            ),
+            (
+                vec![Point2::new(20.0, 0.0), Point2::new(20.0, 20.0)],
+                true,
+            ),
+            (
+                vec![Point2::new(20.0, 20.0), Point2::new(0.0, 0.0)],
+                true,
+            ),
+        ];
+        let p = fit_freehand_strokes_with_corners(&segs, true, 0.25).expect("mixed strokes");
+        assert!(p.subpaths[0].closed);
+        assert_eq!(p.subpaths[0].nodes.len(), 4);
     }
 }

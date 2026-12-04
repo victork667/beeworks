@@ -28,7 +28,7 @@ const TOOL_GROUPS: &[ToolGroup] = &[
     // sep 1 after index 3
     ToolGroup {
         main: ToolKind::Bezier,
-        sub: &[ToolKind::Bezier],
+        sub: &[ToolKind::Bezier, ToolKind::Pen],
     },
     ToolGroup {
         main: ToolKind::Freehand,

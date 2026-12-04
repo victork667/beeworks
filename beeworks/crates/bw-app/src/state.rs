@@ -5,8 +5,8 @@ use bw_cad::{
     close_subpath, combine_entities, create_common_shape, create_ellipse_3_points,
     create_ellipse_mode, create_grid_lines_no_duplicates, create_impact_lines,
     create_rect_3_points, create_spiral, create_star_or_polygon, delete_node, distribute_entities,
-    distribute_nodes, eval_sketch_expr, fillet_path_corners, group_entities,
-    insert_node_de_casteljau, join_end_nodes, list_system_fonts, move_node, move_node_handle,
+    distribute_nodes, eval_sketch_expr, fillet_path_corners, fit_freehand_strokes_with_corners,
+    group_entities, insert_node_de_casteljau, join_end_nodes, list_system_fonts, move_node, move_node_handle,
     move_node_handle_mirror, move_nodes_edited, offset_copies, offset_path,
     rectangle_with_4_radii_styled, reverse_subpath, segment_to_curve,
     segment_to_line, set_node_type, set_segment_handles, set_start_node, simplify_polyline_rdp,
@@ -505,6 +505,14 @@ pub struct AddBezierPathReq {
 pub struct AddFreehandReq {
     pub points: Vec<Point2>,
     pub simplify_tol_mm: f64,
+    pub closed: bool,
+    pub pen_index: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddFreehandStrokesReq {
+    pub segments: Vec<(Vec<Point2>, bool)>,
+    pub smooth_tol_mm: f64,
     pub closed: bool,
     pub pen_index: u8,
 }
@@ -3362,6 +3370,26 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             ent.path = path;
             ent.corner_radii = None;
         }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    /// Creates a smoothed Bézier curve from mixed freehand & straight (`Tab`) segments atomically.
+    pub fn add_freehand_strokes(
+        &mut self,
+        req: AddFreehandStrokesReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let path = fit_freehand_strokes_with_corners(
+            &req.segments,
+            req.closed,
+            req.smooth_tol_mm.clamp(0.05, 5.0),
+        )
+        .map_err(|e| e.to_string())?;
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        let layer_id = tab.doc.ensure_layer_for_pen(req.pen_index);
+        tab.doc
+            .add_entity(layer_id, path, Some("Mão Livre".to_string()));
         self.recompute_cam_if_present();
         Ok(self.snapshot())
     }

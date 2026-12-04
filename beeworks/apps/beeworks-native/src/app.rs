@@ -68,7 +68,7 @@ impl BeeWorksNativeApp {
             if !matches!(self.ui_state.interaction, CanvasInteraction::Idle) {
                 if matches!(self.ui_state.interaction, CanvasInteraction::DrawingBezier { .. }) {
                     self.ui_state.preserve_active_bezier_draft();
-                    crate::tools::creators::flush_pending_bezier(&mut self.app, &mut self.ui_state);
+                    crate::tools::curves::flush_pending_bezier(&mut self.app, &mut self.ui_state);
                     self.ui_state.paused_bezier_anchor = None;
                 } else {
                     self.ui_state.interaction = CanvasInteraction::Idle;
@@ -248,7 +248,13 @@ impl BeeWorksNativeApp {
                     clear_non_text_focus = true;
                     bars::open_quick_nudge_modal(&mut self.ui_state);
                 }
-            } else if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
+            } else if (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
+                && !matches!(
+                    self.ui_state.interaction,
+                    CanvasInteraction::DrawingBezier { .. }
+                        | CanvasInteraction::DrawingFreehand { .. }
+                )
+            {
                 let mut dim_ids = self.ui_state.collect_selected_dim_ids();
                 if dim_ids.is_empty() && self.ui_state.selected_ids.is_empty() {
                     if let Some(hid) = self.ui_state.hovered_dim_id {
@@ -400,65 +406,67 @@ impl BeeWorksNativeApp {
                     return;
                 }
 
-                // Alignment keys (CorelDRAW-style)
-                if !self.ui_state.selected_ids.is_empty() && i.key_pressed(Key::P) {
-                    let _ = self.app.align_selection(AlignReq {
-                        ids: self.ui_state.selected_ids.clone(),
-                        op: AlignOpDto::CenterOnBed,
-                    });
-                    return;
-                }
-                if self.ui_state.selected_ids.len() >= 2 {
-                    for (k, op) in [
-                        (Key::L, AlignOpDto::Left),
-                        (Key::R, AlignOpDto::Right),
-                        (Key::T, AlignOpDto::Top),
-                        (Key::B, AlignOpDto::Bottom),
-                        (Key::C, AlignOpDto::CenterHorizontal),
-                        (Key::E, AlignOpDto::CenterVertical),
-                    ] {
-                        if i.key_pressed(k) {
-                            let _ = self.app.align_selection(AlignReq {
-                                ids: self.ui_state.selected_ids.clone(),
-                                op,
-                            });
-                            return;
+                if matches!(self.ui_state.interaction, CanvasInteraction::Idle) {
+                    // Alignment keys (CorelDRAW-style)
+                    if !self.ui_state.selected_ids.is_empty() && i.key_pressed(Key::P) {
+                        let _ = self.app.align_selection(AlignReq {
+                            ids: self.ui_state.selected_ids.clone(),
+                            op: AlignOpDto::CenterOnBed,
+                        });
+                        return;
+                    }
+                    if self.ui_state.selected_ids.len() >= 2 {
+                        for (k, op) in [
+                            (Key::L, AlignOpDto::Left),
+                            (Key::R, AlignOpDto::Right),
+                            (Key::T, AlignOpDto::Top),
+                            (Key::B, AlignOpDto::Bottom),
+                            (Key::C, AlignOpDto::CenterHorizontal),
+                            (Key::E, AlignOpDto::CenterVertical),
+                        ] {
+                            if i.key_pressed(k) {
+                                let _ = self.app.align_selection(AlignReq {
+                                    ids: self.ui_state.selected_ids.clone(),
+                                    op,
+                                });
+                                return;
+                            }
                         }
                     }
-                }
 
-                // Single-letter tool shortcuts
-                if i.key_pressed(Key::U) {
-                    self.ui_state.snap.popup_open = !self.ui_state.snap.popup_open;
-                } else if i.key_pressed(Key::X) && !self.ui_state.selected_ids.is_empty() {
-                    self.app.toggle_construction(&self.ui_state.selected_ids);
-                } else if i.key_pressed(Key::S) {
-                    bars::run_cam_now(&mut self.app, &mut self.ui_state);
-                    self.ui_state.active_tool = ToolKind::Simulate;
-                    self.ui_state.camera.show_cam_overlay = true;
-                    self.ui_state.sim_playing = true;
-                } else {
-                    for (k, t) in [
-                        (Key::V, ToolKind::Select),
-                        (Key::N, ToolKind::NodeEdit),
-                        (Key::Z, ToolKind::Zoom),
-                        (Key::H, ToolKind::Pan),
-                        (Key::B, ToolKind::Bezier),
-                        (Key::F, ToolKind::Freehand),
-                        (Key::L, ToolKind::Line),
-                        (Key::R, ToolKind::Rect),
-                        (Key::O, ToolKind::Ellipse),
-                        (Key::E, ToolKind::Ellipse),
-                        (Key::Y, ToolKind::Polygon),
-                        (Key::A, ToolKind::Spiral),
-                        (Key::G, ToolKind::GraphPaper),
-                        (Key::T, ToolKind::Text),
-                        (Key::D, ToolKind::SmartDim),
-                        (Key::M, ToolKind::Measure),
-                    ] {
-                        if i.key_pressed(k) {
-                            self.ui_state.set_active_tool(t);
-                            break;
+                    // Single-letter tool shortcuts
+                    if i.key_pressed(Key::U) {
+                        self.ui_state.snap.popup_open = !self.ui_state.snap.popup_open;
+                    } else if i.key_pressed(Key::X) && !self.ui_state.selected_ids.is_empty() {
+                        self.app.toggle_construction(&self.ui_state.selected_ids);
+                    } else if i.key_pressed(Key::S) {
+                        bars::run_cam_now(&mut self.app, &mut self.ui_state);
+                        self.ui_state.active_tool = ToolKind::Simulate;
+                        self.ui_state.camera.show_cam_overlay = true;
+                        self.ui_state.sim_playing = true;
+                    } else {
+                        for (k, t) in [
+                            (Key::V, ToolKind::Select),
+                            (Key::N, ToolKind::NodeEdit),
+                            (Key::Z, ToolKind::Zoom),
+                            (Key::H, ToolKind::Pan),
+                            (Key::B, ToolKind::Bezier),
+                            (Key::F, ToolKind::Freehand),
+                            (Key::L, ToolKind::Line),
+                            (Key::R, ToolKind::Rect),
+                            (Key::O, ToolKind::Ellipse),
+                            (Key::E, ToolKind::Ellipse),
+                            (Key::Y, ToolKind::Polygon),
+                            (Key::A, ToolKind::Spiral),
+                            (Key::G, ToolKind::GraphPaper),
+                            (Key::T, ToolKind::Text),
+                            (Key::D, ToolKind::SmartDim),
+                            (Key::M, ToolKind::Measure),
+                        ] {
+                            if i.key_pressed(k) {
+                                self.ui_state.set_active_tool(t);
+                                break;
+                            }
                         }
                     }
                 }
@@ -562,12 +570,12 @@ impl eframe::App for BeeWorksNativeApp {
         let pal = theme::palette(self.ui_state.dark_theme);
 
         self.drain_worker_events();
-        if self.ui_state.active_tool != ToolKind::Bezier
+        if !matches!(self.ui_state.active_tool, ToolKind::Bezier | ToolKind::Pen)
             && matches!(self.ui_state.interaction, CanvasInteraction::DrawingBezier { .. })
         {
             self.ui_state.preserve_active_bezier_draft();
         }
-        crate::tools::creators::flush_pending_bezier(&mut self.app, &mut self.ui_state);
+        crate::tools::curves::flush_pending_bezier(&mut self.app, &mut self.ui_state);
         self.handle_shortcuts(&ctx);
 
         let bar_frame = egui::Frame::new()
@@ -1024,14 +1032,16 @@ mod tests {
                 alt_down: false,
                 secondary_down: false,
             };
-            crate::tools::creators::clicked(&mut tctx, bw_cad::Point2::new(10.0, 10.0));
-            crate::tools::creators::clicked(&mut tctx, bw_cad::Point2::new(50.0, 10.0));
+            let p0 = tctx.ui_state.camera.world_to_screen(bw_cad::Point2::new(10.0, 10.0), vp);
+            let p1 = tctx.ui_state.camera.world_to_screen(bw_cad::Point2::new(50.0, 10.0), vp);
+            crate::tools::curves::clicked(&mut tctx, p0, bw_cad::Point2::new(10.0, 10.0));
+            crate::tools::curves::clicked(&mut tctx, p1, bw_cad::Point2::new(50.0, 10.0));
         });
         assert_eq!(native.app.active_tab().doc.entities.len(), before);
 
         // Switching to Pick tool preserves the 2-node open curve automatically!
         native.ui_state.set_active_tool(ToolKind::Select);
-        crate::tools::creators::flush_pending_bezier(&mut native.app, &mut native.ui_state);
+        crate::tools::curves::flush_pending_bezier(&mut native.app, &mut native.ui_state);
         assert_eq!(native.app.active_tab().doc.entities.len(), before + 1);
         let saved_id = native.app.active_tab().doc.entities.last().unwrap().id;
         assert_eq!(
@@ -1059,9 +1069,10 @@ mod tests {
                 alt_down: false,
                 secondary_down: false,
             };
-            crate::tools::creators::clicked(&mut tctx, end_world);
-            crate::tools::creators::clicked(&mut tctx, bw_cad::Point2::new(80.0, 40.0));
-            assert!(crate::tools::creators::double_clicked(&mut tctx));
+            let next_screen = tctx.ui_state.camera.world_to_screen(bw_cad::Point2::new(80.0, 40.0), vp);
+            crate::tools::curves::clicked(&mut tctx, end_screen, end_world);
+            crate::tools::curves::clicked(&mut tctx, next_screen, bw_cad::Point2::new(80.0, 40.0));
+            assert!(crate::tools::curves::double_clicked(&mut tctx));
         });
         assert_eq!(native.app.active_tab().doc.entities.len(), before + 1);
         assert_eq!(
@@ -1098,12 +1109,12 @@ mod tests {
                 secondary_down: false,
             };
             // Node 0: click + drag pulls smooth tangent handles
-            crate::tools::creators::start_bezier_drag(
+            crate::tools::curves::start_drag(
                 &mut tctx,
                 egui::pos2(100.0, 100.0),
                 bw_cad::Point2::new(20.0, 20.0),
             );
-            crate::tools::creators::dragged(&mut tctx, bw_cad::Point2::new(35.0, 10.0));
+            crate::tools::curves::dragged(&mut tctx, bw_cad::Point2::new(35.0, 10.0));
             crate::tools::dispatch_drag_stopped(&mut tctx, Some(egui::pos2(140.0, 80.0)));
         });
 
@@ -1126,14 +1137,228 @@ mod tests {
                 secondary_down: false,
             };
             // Add second node + double-click to finish open curve
-            crate::tools::creators::clicked(&mut tctx, bw_cad::Point2::new(80.0, 40.0));
-            assert!(crate::tools::creators::double_clicked(&mut tctx));
+            let p_next = tctx.ui_state.camera.world_to_screen(bw_cad::Point2::new(80.0, 40.0), vp);
+            crate::tools::curves::clicked(&mut tctx, p_next, bw_cad::Point2::new(80.0, 40.0));
+            assert!(crate::tools::curves::double_clicked(&mut tctx));
         });
 
         assert_eq!(native.ui_state.active_tool, ToolKind::Bezier);
         assert_eq!(native.app.active_tab().doc.entities.len(), before_count + 1);
         let created = native.app.active_tab().doc.entities.last().expect("bezier entity");
         assert!(created.path.subpaths[0].nodes[0].handle_out.is_some());
+    }
+
+    #[test]
+    fn bezier_cusp_and_smooth_shortcuts_produce_valid_handles() {
+        let ctx = egui::Context::default();
+        let mut native = BeeWorksNativeApp {
+            app: AppState::new_demo(),
+            ui_state: UiState::default(),
+            worker: MachineWorkerHandle::spawn(),
+            theme_applied: true,
+        };
+        let before_count = native.app.active_tab().doc.entities.len();
+        native.ui_state.set_active_tool(ToolKind::Bezier);
+        let vp = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        native.ui_state.last_viewport = Some(vp);
+
+        // Node 0 with drag -> Symmetric/Smooth handle
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: false,
+                ctrl_down: false,
+                alt_down: false,
+                secondary_down: false,
+            };
+            crate::tools::curves::start_drag(
+                &mut tctx,
+                egui::pos2(120.0, 120.0),
+                bw_cad::Point2::new(10.0, 10.0),
+            );
+            crate::tools::curves::dragged(&mut tctx, bw_cad::Point2::new(22.0, 10.0));
+            crate::tools::dispatch_drag_stopped(&mut tctx, Some(egui::pos2(150.0, 120.0)));
+        });
+
+        // Press C -> marks node as Cusp while drawing, then click Node 1 + Alt-drag Node 2 -> asymmetric handles
+        let press_c = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::C,
+                physical_key: Some(Key::C),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        run_frame(&ctx, press_c, |ui| {
+            crate::tools::curves::poll_in_flight_keys(ui, &mut native.ui_state);
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: false,
+                ctrl_down: false,
+                alt_down: true,
+                secondary_down: false,
+            };
+            let p1 = tctx.ui_state.camera.world_to_screen(bw_cad::Point2::new(50.0, 10.0), vp);
+            crate::tools::curves::start_drag(&mut tctx, p1, bw_cad::Point2::new(50.0, 10.0));
+            crate::tools::curves::dragged(&mut tctx, bw_cad::Point2::new(62.0, 26.0));
+            crate::tools::dispatch_drag_stopped(&mut tctx, Some(p1 + egui::vec2(18.0, 24.0)));
+        });
+
+        // First S switches tail from Cusp -> Smooth (first toggle from next_symmetric=true -> false)
+        let press_s = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::S,
+                physical_key: Some(Key::S),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        run_frame(&ctx, press_s.clone(), |ui| {
+            crate::tools::curves::poll_in_flight_keys(ui, &mut native.ui_state);
+        });
+        if let CanvasInteraction::DrawingBezier { nodes, .. } = &native.ui_state.interaction {
+            assert_eq!(nodes[1].node_type, bw_cad::NodeType::Smooth);
+        } else {
+            panic!("expected active DrawingBezier");
+        }
+
+        // Second S toggles Smooth -> Symmetrical and mirrors handle_in, then click temporary node & Backspace it
+        run_frame(&ctx, press_s, |ui| {
+            crate::tools::curves::poll_in_flight_keys(ui, &mut native.ui_state);
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: false,
+                ctrl_down: false,
+                alt_down: false,
+                secondary_down: false,
+            };
+            let p_tmp = tctx.ui_state.camera.world_to_screen(bw_cad::Point2::new(90.0, 50.0), vp);
+            crate::tools::curves::clicked(&mut tctx, p_tmp, bw_cad::Point2::new(90.0, 50.0));
+        });
+
+        let press_bs = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::Backspace,
+                physical_key: Some(Key::Backspace),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        run_frame(&ctx, press_bs, |ui| {
+            crate::tools::curves::poll_in_flight_keys(ui, &mut native.ui_state);
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: false,
+                ctrl_down: false,
+                alt_down: false,
+                secondary_down: false,
+            };
+            assert!(crate::tools::curves::double_clicked(&mut tctx));
+        });
+
+        assert_eq!(native.app.active_tab().doc.entities.len(), before_count + 1);
+        let ent = native.app.active_tab().doc.entities.last().expect("bezier");
+        assert_eq!(ent.path.subpaths[0].nodes.len(), 2);
+        assert_eq!(ent.path.subpaths[0].nodes[0].node_type, bw_cad::NodeType::Cusp);
+        assert_eq!(ent.path.subpaths[0].nodes[1].node_type, bw_cad::NodeType::Symmetrical);
+        assert!(ent.path.subpaths[0].nodes[1].handle_in.is_some());
+        assert!(ent.path.subpaths[0].nodes[1].handle_out.is_some());
+    }
+
+    #[test]
+    fn pen_preview_and_esc_preserves_open_curve() {
+        let ctx = egui::Context::default();
+        let mut native = BeeWorksNativeApp {
+            app: AppState::new_demo(),
+            ui_state: UiState::default(),
+            worker: MachineWorkerHandle::spawn(),
+            theme_applied: true,
+        };
+        let before_count = native.app.active_tab().doc.entities.len();
+        native.ui_state.set_active_tool(ToolKind::Pen);
+        let vp = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        native.ui_state.last_viewport = Some(vp);
+
+        // Two clicks in Pen build an open curve in progress
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: false,
+                ctrl_down: false,
+                alt_down: false,
+                secondary_down: false,
+            };
+            let p0 = tctx.ui_state.camera.world_to_screen(bw_cad::Point2::new(20.0, 20.0), vp);
+            let p1 = tctx.ui_state.camera.world_to_screen(bw_cad::Point2::new(70.0, 35.0), vp);
+            crate::tools::curves::clicked(&mut tctx, p0, bw_cad::Point2::new(20.0, 20.0));
+            crate::tools::curves::clicked(&mut tctx, p1, bw_cad::Point2::new(70.0, 35.0));
+        });
+        assert!(matches!(native.ui_state.interaction, CanvasInteraction::DrawingBezier { .. }));
+
+        // Esc preserves & commits open curve instead of discarding it, keeping Pen tool ready
+        let esc = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        run_frame(&ctx, esc, |ui| {
+            native.handle_shortcuts(ui.ctx());
+        });
+
+        assert_eq!(native.ui_state.active_tool, ToolKind::Pen);
+        assert!(matches!(native.ui_state.interaction, CanvasInteraction::Idle));
+        assert_eq!(native.app.active_tab().doc.entities.len(), before_count + 1);
+        let created_id = {
+            let created = native.app.active_tab().doc.entities.last().expect("pen curve");
+            assert!(!created.path.subpaths[0].closed);
+            assert_eq!(created.path.subpaths[0].nodes.len(), 2);
+            created.id
+        };
+
+        // AutoAddDel: clicking near midpoint on created segment inserts a 3rd node
+        let mid_world = bw_cad::Point2::new(45.0, 27.5);
+        let mid_screen = native.ui_state.camera.world_to_screen(mid_world, vp);
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: false,
+                ctrl_down: false,
+                alt_down: false,
+                secondary_down: false,
+            };
+            crate::tools::curves::clicked(&mut tctx, mid_screen, mid_world);
+        });
+        let updated = native.app.active_tab().doc.entity(created_id).expect("updated pen curve");
+        assert_eq!(updated.path.subpaths[0].nodes.len(), 3);
     }
 
     #[test]

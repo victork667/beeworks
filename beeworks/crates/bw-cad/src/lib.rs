@@ -15,10 +15,11 @@ pub use geometry::{
     BBox2, BezierNode, CadError, NodeType, Path2D, Point2, Result, SubPath, Transform2D,
 };
 pub use nodes::{
-    align_nodes, auto_reduce_bezier_nodes, break_subpath_at_node, close_subpath,
-    create_common_shape, create_ellipse_3_points, create_ellipse_mode,
-    create_grid_lines_no_duplicates, create_impact_lines, create_rect_3_points, create_spiral,
-    create_star_or_polygon, delete_node, distribute_nodes, fillet_path_corners,
+    align_nodes, auto_reduce_bezier_nodes, auto_reduce_polyline_to_cubic_beziers,
+    backtrack_trim_polyline, break_subpath_at_node, close_subpath, create_common_shape,
+    create_ellipse_3_points, create_ellipse_mode, create_grid_lines_no_duplicates,
+    create_impact_lines, create_rect_3_points, create_spiral, create_star_or_polygon, delete_node,
+    distribute_nodes, fillet_path_corners, fit_freehand_strokes_with_corners,
     insert_node_de_casteljau, join_end_nodes, move_node, move_node_handle,
     move_node_handle_mirror, move_nodes_batch, move_nodes_edited, point_in_polygon,
     rectangle_with_4_radii, rectangle_with_4_radii_styled, reverse_subpath, segment_to_curve,

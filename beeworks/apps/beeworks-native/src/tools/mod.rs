@@ -4,6 +4,7 @@
 //! lógica de máquinas de estado ao loop de renderização do viewport.
 
 pub mod creators;
+pub mod curves;
 pub mod nav;
 pub mod node_edit;
 pub mod pick;
@@ -564,8 +565,9 @@ pub fn dispatch_drag_started(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: P
         ToolKind::Zoom => nav::start_zoom_drag(ctx, pos),
         ToolKind::Pan => nav::start_pan_drag(ctx, pos),
         ToolKind::NodeEdit => node_edit::start_drag(ctx, pos, snapped),
-        ToolKind::Bezier => creators::start_bezier_drag(ctx, pos, snapped),
-        ToolKind::Freehand => creators::start_freehand_drag(ctx, snapped),
+        ToolKind::Bezier | ToolKind::Pen | ToolKind::Freehand | ToolKind::Line => {
+            curves::start_drag(ctx, pos, snapped)
+        }
         ToolKind::Select => pick::start_drag(ctx, pos, raw_world),
         ToolKind::SmartDim => smart_dim::start_drag(ctx, raw_world),
         _ => creators::start_shape_drag(ctx, snapped),
@@ -590,9 +592,15 @@ pub fn dispatch_dragged(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2
         | CanvasInteraction::DraggingCornerHandle { .. }
         | CanvasInteraction::MarqueeNodes { .. }
         | CanvasInteraction::LassoNodes { .. } => node_edit::dragged(ctx, pos, raw_world),
-        CanvasInteraction::DrawingShape { .. }
+        CanvasInteraction::DrawingShape {
+            tool: ToolKind::Line,
+            ..
+        }
         | CanvasInteraction::DrawingFreehand { .. }
         | CanvasInteraction::DrawingBezier { .. } => {
+            curves::dragged(ctx, raw_world);
+        }
+        CanvasInteraction::DrawingShape { .. } => {
             creators::dragged(ctx, raw_world);
         }
         CanvasInteraction::SmartDimPickedOne { .. } => {
@@ -631,17 +639,16 @@ pub fn dispatch_drag_stopped(ctx: &mut ToolInputCtx<'_>, end_pos: Option<Pos2>) 
         | CanvasInteraction::DraggingCornerHandle { .. }
         | CanvasInteraction::MarqueeNodes { .. }
         | CanvasInteraction::LassoNodes { .. } => node_edit::finish_interaction(ctx, finished),
-        CanvasInteraction::DrawingShape { .. } | CanvasInteraction::DrawingFreehand { .. } => {
-            creators::finish_interaction(ctx, finished);
-        }
-        CanvasInteraction::DrawingBezier {
-            nodes,
-            cur_world,
-            close_on_release,
-            continue_target,
+        CanvasInteraction::DrawingShape {
+            tool: ToolKind::Line,
             ..
-        } => {
-            creators::finish_bezier_drag(ctx, nodes, cur_world, close_on_release, continue_target);
+        }
+        | CanvasInteraction::DrawingFreehand { .. }
+        | CanvasInteraction::DrawingBezier { .. } => {
+            curves::finish_drag(ctx, finished);
+        }
+        CanvasInteraction::DrawingShape { .. } => {
+            creators::finish_interaction(ctx, finished);
         }
         _ => {}
     }
@@ -655,6 +662,7 @@ pub fn dispatch_clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2
         ToolKind::Select => pick::clicked(ctx, raw_world),
         ToolKind::NodeEdit => node_edit::clicked(ctx, pos, raw_world),
         ToolKind::SmartDim => smart_dim::clicked(ctx, raw_world),
+        ToolKind::Bezier | ToolKind::Pen | ToolKind::Line => curves::clicked(ctx, pos, snapped),
         _ => creators::clicked(ctx, snapped),
     }
 }
@@ -664,7 +672,7 @@ pub fn dispatch_double_clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world:
     match ctx.ui_state.active_tool {
         ToolKind::Select => pick::double_clicked(ctx, raw_world),
         ToolKind::NodeEdit => node_edit::double_clicked(ctx, pos, raw_world),
-        ToolKind::Bezier => creators::double_clicked(ctx),
+        ToolKind::Bezier | ToolKind::Pen => curves::double_clicked(ctx),
         _ => false,
     }
 }
@@ -779,9 +787,15 @@ pub fn draw_tool_interaction_overlay(
         | CanvasInteraction::DraggingNode { .. } => {
             node_edit::draw_interaction_overlay(ui, painter, ui_state, f, u);
         }
-        CanvasInteraction::DrawingShape { .. }
+        CanvasInteraction::DrawingShape {
+            tool: ToolKind::Line,
+            ..
+        }
         | CanvasInteraction::DrawingFreehand { .. }
-        | CanvasInteraction::DrawingBezier { .. }
+        | CanvasInteraction::DrawingBezier { .. } => {
+            curves::draw_overlay(ui, painter, viewport, app, ui_state, f, u);
+        }
+        CanvasInteraction::DrawingShape { .. }
         | CanvasInteraction::Picking3Points { .. } => {
             creators::draw_interaction_overlay(ui, painter, viewport, app, ui_state, f, u);
         }
@@ -790,8 +804,8 @@ pub fn draw_tool_interaction_overlay(
             smart_dim::draw_overlay(ui, painter, viewport, app, ui_state, f, u);
         }
         _ => {
-            if ui_state.active_tool == ToolKind::Bezier {
-                creators::draw_interaction_overlay(ui, painter, viewport, app, ui_state, f, u);
+            if matches!(ui_state.active_tool, ToolKind::Bezier | ToolKind::Pen) {
+                curves::draw_overlay(ui, painter, viewport, app, ui_state, f, u);
             } else if ui_state.active_tool == ToolKind::SmartDim {
                 smart_dim::draw_overlay(ui, painter, viewport, app, ui_state, f, u);
             }
