@@ -11,28 +11,28 @@ pub fn show_vertical_palette(ui: &mut egui::Ui, app: &mut AppState, ui_state: &m
         for sw in BEEWORKS_DEFAULT_PALETTE {
             let color = Color32::from_rgb(sw.rgb.0, sw.rgb.1, sw.rgb.2);
             let is_active = ui_state.active_pen_index == sw.pen_index;
-            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(16.0, 14.0), egui::Sense::click());
             let painter = ui.painter();
-            painter.rect_filled(rect, 2.0, color);
+            painter.rect_filled(rect, 4.0, color);
             if is_active {
                 painter.rect_stroke(
                     rect.expand(1.5),
-                    2.0,
+                    5.0,
                     Stroke::new(1.5, GOLD_PRIMARY),
                     egui::StrokeKind::Outside,
                 );
             } else if resp.hovered() {
                 painter.rect_stroke(
                     rect.expand(1.0),
-                    2.0,
+                    4.5,
                     Stroke::new(1.0, INK_PRIMARY),
                     egui::StrokeKind::Outside,
                 );
             } else {
                 painter.rect_stroke(
                     rect,
-                    2.0,
-                    Stroke::new(1.0, BORDER_HAIR),
+                    4.0,
+                    Stroke::new(0.8, BORDER_HAIR),
                     egui::StrokeKind::Inside,
                 );
             }

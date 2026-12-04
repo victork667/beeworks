@@ -911,10 +911,7 @@ pub fn show_doc_tabs(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
                 .size(11.0),
         )
         .fill(if home_active { GOLD_TINT } else { BG_ELEVATED })
-        .stroke(Stroke::new(
-            1.0,
-            if home_active { GOLD_PRIMARY } else { BORDER_HAIR },
-        ))
+        .corner_radius(6.0)
         .small();
         if ui
             .add(home_btn)
@@ -1787,10 +1784,10 @@ pub fn show_status_bar(ui: &mut egui::Ui, app: &AppState, ui_state: &mut UiState
                         RichText::new(format!("Desloc.: {:.2} {u} (Enter)", ui_state.tool_cfg.nudge_mm * f))
                             .monospace()
                             .color(INK_SECONDARY)
-                            .size(11.0),
+                            .size(10.5),
                     )
                     .fill(BG_ELEVATED)
-                    .stroke(Stroke::new(1.0, BORDER_HAIR))
+                    .corner_radius(6.0)
                     .small(),
                 )
                 .on_hover_text("Clique ou pressione Enter no canvas para editar o deslocamento pelas setas")
@@ -1804,10 +1801,9 @@ pub fn show_status_bar(ui: &mut egui::Ui, app: &AppState, ui_state: &mut UiState
 
 fn capsule(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(BG_OBSIDIAN)
-        .stroke(Stroke::new(1.0, BORDER_HAIR))
-        .corner_radius(3.0)
-        .inner_margin(egui::Margin::symmetric(4, 2))
+        .fill(crate::theme::BG_SURFACE)
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(5, 2))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -1825,7 +1821,7 @@ fn icon_btn(ui: &mut egui::Ui, icon: StdIcon, enabled: bool, tip: &str) -> bool 
             Color32::TRANSPARENT
         };
         if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, 2.0, bg);
+            ui.painter().rect_filled(rect, 5.0, bg);
         }
         let col = if !enabled {
             INK_MUTED.gamma_multiply(0.45)

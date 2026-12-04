@@ -1,7 +1,7 @@
 use crate::machine_worker::{MachineTask, MachineWorkerHandle};
 use crate::theme::{
-    color_from_hex, BG_ELEVATED, BG_GRAPHITE, BG_OBSIDIAN, BORDER_HAIR, GOLD_HOVER, GOLD_PRIMARY,
-    GOLD_TINT, INK_MUTED, INK_PRIMARY, INK_SECONDARY, STATE_ALERT, STATE_READY,
+    color_from_hex, BG_ELEVATED, BG_OBSIDIAN, BG_SURFACE, BORDER_HAIR, GOLD_HOVER, GOLD_PRIMARY,
+    GOLD_TINT, INK_MUTED, INK_PRIMARY, INK_SECONDARY, STATE_READY,
 };
 use crate::ui::bars::{open_array_modal, open_sketch_modal, run_cam_now};
 use crate::ui::icons::{draw_bee_hex, draw_honeycomb_watermark};
@@ -20,15 +20,15 @@ use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke, Vec2};
 enum DockBtnTone {
     Neutral,
     PrimaryGold,
-    AmberAlert,
+    AmberSoft,
 }
 
-fn dock_card(ui: &mut egui::Ui, fill: Color32, add_contents: impl FnOnce(&mut egui::Ui)) {
+fn adwaita_group(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0, BORDER_HAIR))
-        .corner_radius(4.0)
-        .inner_margin(egui::Margin::same(6))
+        .fill(BG_SURFACE)
+        .stroke(Stroke::new(0.8, BORDER_HAIR.gamma_multiply(0.75)))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add_contents(ui);
@@ -43,20 +43,22 @@ fn dock_section_header(
     busy: bool,
 ) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().item_spacing.x = 6.0;
         let (hr, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
         draw_bee_hex(ui.painter(), hr.center(), 4.5, GOLD_PRIMARY, 1.3);
-        ui.label(RichText::new(title).color(INK_PRIMARY).strong().size(11.0));
+        ui.label(RichText::new(title).color(INK_PRIMARY).strong().size(11.5));
         if busy {
             ui.spinner();
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(right_hint).color(right_color).size(9.5));
-        });
+        if !right_hint.is_empty() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(right_hint).color(right_color).size(9.5));
+            });
+        }
     });
 }
 
-fn dock_button(
+fn linux_button(
     ui: &mut egui::Ui,
     width: f32,
     height: f32,
@@ -67,20 +69,20 @@ fn dock_button(
     let (fill, stroke, txt_col, bold) = match tone {
         DockBtnTone::Neutral => (
             BG_ELEVATED,
-            Stroke::new(1.0, BORDER_HAIR),
-            if enabled { INK_PRIMARY } else { INK_MUTED },
+            Stroke::NONE,
+            if enabled { INK_PRIMARY } else { INK_MUTED.gamma_multiply(0.65) },
             false,
         ),
         DockBtnTone::PrimaryGold => (
             GOLD_PRIMARY,
-            Stroke::new(1.0, GOLD_HOVER),
+            Stroke::NONE,
             BG_OBSIDIAN,
             true,
         ),
-        DockBtnTone::AmberAlert => (
-            Color32::from_rgb(0x21, 0x1A, 0x0C),
-            Stroke::new(1.0, if enabled { STATE_ALERT } else { BORDER_HAIR }),
-            if enabled { STATE_ALERT } else { INK_MUTED },
+        DockBtnTone::AmberSoft => (
+            Color32::from_rgb(0x27, 0x20, 0x10),
+            Stroke::new(1.0, Color32::from_rgb(0x52, 0x3D, 0x14)),
+            if enabled { GOLD_HOVER } else { INK_MUTED },
             true,
         ),
     };
@@ -91,7 +93,7 @@ fn dock_button(
     let btn = egui::Button::new(rt)
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(3.0)
+        .corner_radius(6.0)
         .min_size(Vec2::new(width.max(24.0), height));
     ui.add_enabled(enabled, btn)
 }
@@ -112,47 +114,60 @@ pub fn show_right_dock(
     worker: &mut MachineWorkerHandle,
 ) {
     let ent_count = app.active_tab().doc.entities.len();
+
+    // GNOME/Adwaita ViewSwitcher: pílula única escura com aba ativa elevada
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        for (tab, label) in [
-            (DockTab::Laser, "Laser".to_string()),
-            (DockTab::Objects, format!("Objetos ({ent_count})")),
-            (DockTab::Align, "Alinhar".to_string()),
-        ] {
-            let active = ui_state.dock_tab == tab;
-            let fill = if active { GOLD_TINT } else { BG_ELEVATED };
-            let stroke = Stroke::new(1.0, if active { GOLD_PRIMARY } else { BORDER_HAIR });
-            let txt = if active { GOLD_PRIMARY } else { INK_SECONDARY };
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(label).color(txt).size(10.5).strong())
-                        .fill(fill)
-                        .stroke(stroke)
-                        .corner_radius(3.0)
-                        .min_size(Vec2::new(0.0, 22.0)),
-                )
-                .clicked()
-            {
-                ui_state.dock_tab = tab;
-            }
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let switcher_w = (ui.available_width() - 28.0).max(160.0);
+        egui::Frame::new()
+            .fill(BG_OBSIDIAN)
+            .corner_radius(7.0)
+            .inner_margin(egui::Margin::same(3))
+            .show(ui, |ui| {
+                ui.set_width(switcher_w);
+                ui.horizontal(|ui| {
+                    let gap = 3.0;
+                    ui.spacing_mut().item_spacing.x = gap;
+                    let bw = row_widths(switcher_w - 6.0, 3, gap);
+                    for (tab, label) in [
+                        (DockTab::Laser, "Laser".to_string()),
+                        (DockTab::Objects, format!("Obj ({ent_count})")),
+                        (DockTab::Align, "Alinhar".to_string()),
+                    ] {
+                        let active = ui_state.dock_tab == tab;
+                        let fill = if active { BG_ELEVATED } else { Color32::TRANSPARENT };
+                        let txt = if active { GOLD_HOVER } else { INK_MUTED };
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(label).color(txt).size(10.5).strong())
+                                    .fill(fill)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(5.0)
+                                    .min_size(Vec2::new(bw, 22.0)),
+                            )
+                            .clicked()
+                        {
+                            ui_state.dock_tab = tab;
+                        }
+                    }
+                });
+            });
+
+        if ui
+            .add(
+                egui::Button::new(RichText::new("»").color(INK_SECONDARY).size(11.5))
+                    .fill(BG_SURFACE)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(6.0)
+                    .min_size(Vec2::new(24.0, 26.0)),
+            )
+            .on_hover_text("Recolher painel lateral (F9)")
+            .clicked()
+        {
+            ui_state.right_dock_collapsed = true;
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("»").color(INK_SECONDARY).size(11.0))
-                        .fill(BG_ELEVATED)
-                        .stroke(Stroke::new(1.0, BORDER_HAIR))
-                        .corner_radius(3.0)
-                        .min_size(Vec2::new(22.0, 22.0)),
-                )
-                .on_hover_text("Recolher painel Laser & Camadas (F9)")
-                .clicked()
-            {
-                ui_state.right_dock_collapsed = true;
-            }
-        });
     });
-    ui.add_space(4.0);
+    ui.add_space(6.0);
 
     match ui_state.dock_tab {
         DockTab::Laser => show_laser_dock(ui, app, ui_state, worker),
@@ -167,231 +182,236 @@ fn show_laser_dock(
     ui_state: &mut UiState,
     worker: &mut MachineWorkerHandle,
 ) {
-    dock_section_header(
-        ui,
-        "Camadas",
-        "Duplo clique: editar",
-        INK_MUTED,
-        false,
-    );
-    ui.add_space(2.0);
-
     let avail_h = ui.available_height();
-    let layers_box_h = (avail_h * 0.30).clamp(120.0, 200.0);
+    let layers_list_h = (avail_h * 0.25).clamp(108.0, 180.0);
 
-    egui::Frame::new()
-        .fill(BG_OBSIDIAN)
-        .stroke(Stroke::new(1.0, BORDER_HAIR))
-        .corner_radius(4.0)
-        .inner_margin(egui::Margin::same(4))
-        .show(ui, |ui| {
-            ui.set_min_height(layers_box_h);
-            ui.set_max_height(layers_box_h);
-            draw_honeycomb_watermark(ui.painter(), ui.max_rect());
+    // Grupo 1: Camadas (Adwaita PreferencesGroup)
+    adwaita_group(ui, |ui| {
+        dock_section_header(ui, "Camadas", "Duplo clique edita", INK_MUTED, false);
+        ui.add_space(5.0);
 
-            let gap = 4.0;
-            let row_w = ui.available_width();
-            let w_col = 22.0;
-            let w_vel = 44.0;
-            let w_pot = 34.0;
-            let w_out = 40.0;
-            let w_mode = (row_w - w_col - w_vel - w_pot - w_out - gap * 4.0 - 8.0).max(48.0);
+        egui::Frame::new()
+            .fill(BG_OBSIDIAN)
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::same(5))
+            .show(ui, |ui| {
+                ui.set_min_height(layers_list_h);
+                ui.set_max_height(layers_list_h);
+                draw_honeycomb_watermark(ui.painter(), ui.max_rect());
 
-            // Cabeçalho perfeitamente alinhado com as mesmas larguras fixas das linhas
-            ui.horizontal(|ui| {
-                ui.add_space(3.0);
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui_with_layout(Vec2::new(w_col, 15.0), Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
-                    ui.label(RichText::new("Cor").color(INK_MUTED).size(9.5));
-                });
-                ui.allocate_ui_with_layout(Vec2::new(w_mode, 15.0), Layout::left_to_right(Align::Center), |ui| {
-                    ui.label(RichText::new("Modo").color(INK_MUTED).size(9.5));
-                });
-                ui.allocate_ui_with_layout(Vec2::new(w_vel, 15.0), Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new("Vel.").color(INK_MUTED).size(9.5));
-                });
-                ui.allocate_ui_with_layout(Vec2::new(w_pot, 15.0), Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new("Pot.").color(INK_MUTED).size(9.5));
-                });
-                ui.allocate_ui_with_layout(Vec2::new(w_out, 15.0), Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
-                    ui.label(RichText::new("Saída").color(INK_MUTED).size(9.5));
-                });
-            });
-            ui.separator();
+                let gap = 4.0;
+                let row_w = ui.available_width();
+                let w_col = 20.0;
+                let w_vel = 42.0;
+                let w_pot = 32.0;
+                let w_out = 36.0;
+                let w_mode = (row_w - w_col - w_vel - w_pot - w_out - gap * 4.0 - 6.0).max(46.0);
 
-            let layers = app.active_tab().doc.layers.clone();
-            egui::ScrollArea::vertical()
-                .id_salt("layers_table_scroll")
-                .show(ui, |ui| {
-                    for layer in &layers {
-                        let selected = ui_state.selected_layer_id == layer.id;
-                        let col = color_from_hex(&layer.color_hex);
-                        let p = &layer.params;
-                        let row_fill = if selected {
-                            GOLD_TINT
-                        } else {
-                            Color32::TRANSPARENT
-                        };
-                        let row_stroke = if selected {
-                            Stroke::new(1.0, GOLD_PRIMARY.gamma_multiply(0.6))
-                        } else {
-                            Stroke::NONE
-                        };
-                        let row_resp = egui::Frame::new()
-                            .fill(row_fill)
-                            .stroke(row_stroke)
-                            .corner_radius(3.0)
-                            .inner_margin(egui::Margin::symmetric(3, 2))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = gap;
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w_col, 17.0),
-                                        Layout::centered_and_justified(egui::Direction::LeftToRight),
-                                        |ui| {
-                                            let (sw_r, _) = ui.allocate_exact_size(
-                                                Vec2::new(18.0, 11.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            ui.painter().rect_filled(sw_r, 2.0, col);
-                                        },
-                                    );
+                ui.horizontal(|ui| {
+                    ui.add_space(3.0);
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(w_col, 14.0),
+                        Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        |ui| {
+                            ui.label(RichText::new("Cor").color(INK_MUTED).size(9.5));
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(w_mode, 14.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(RichText::new("Modo").color(INK_MUTED).size(9.5));
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(w_vel, 14.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.label(RichText::new("Vel.").color(INK_MUTED).size(9.5));
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(w_pot, 14.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.label(RichText::new("Pot.").color(INK_MUTED).size(9.5));
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(w_out, 14.0),
+                        Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        |ui| {
+                            ui.label(RichText::new("Saída").color(INK_MUTED).size(9.5));
+                        },
+                    );
+                });
+                ui.add_space(2.0);
+                ui.separator();
 
-                                    let mode_lbl = match p.work_mode {
-                                        bw_protocol::WorkMode::Cut => "Cut",
-                                        bw_protocol::WorkMode::Engrave => "Engrave",
-                                        bw_protocol::WorkMode::Hole => "Hole",
-                                        bw_protocol::WorkMode::CenterHole => "CtrHole",
-                                        bw_protocol::WorkMode::EngraveThenCut => "Eng+Cut",
-                                    };
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w_mode, 17.0),
-                                        Layout::left_to_right(Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(mode_lbl)
-                                                    .color(INK_PRIMARY)
-                                                    .size(10.5),
-                                            );
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w_vel, 17.0),
-                                        Layout::right_to_left(Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(format!("{:.1}", p.speed_mms))
-                                                    .monospace()
-                                                    .color(INK_SECONDARY)
-                                                    .size(10.5),
-                                            );
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w_pot, 17.0),
-                                        Layout::right_to_left(Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(format!("{:.0}%", p.laser1_work_power_pct))
+                let layers = app.active_tab().doc.layers.clone();
+                egui::ScrollArea::vertical()
+                    .id_salt("layers_table_scroll")
+                    .show(ui, |ui| {
+                        for layer in &layers {
+                            let selected = ui_state.selected_layer_id == layer.id;
+                            let col = color_from_hex(&layer.color_hex);
+                            let p = &layer.params;
+                            let row_fill = if selected {
+                                GOLD_TINT
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let row_resp = egui::Frame::new()
+                                .fill(row_fill)
+                                .corner_radius(5.0)
+                                .inner_margin(egui::Margin::symmetric(3, 3))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = gap;
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(w_col, 18.0),
+                                            Layout::centered_and_justified(
+                                                egui::Direction::LeftToRight,
+                                            ),
+                                            |ui| {
+                                                let (sw_r, _) = ui.allocate_exact_size(
+                                                    Vec2::new(16.0, 11.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                ui.painter().rect_filled(sw_r, 3.0, col);
+                                            },
+                                        );
+
+                                        let mode_lbl = match p.work_mode {
+                                            bw_protocol::WorkMode::Cut => "Cut",
+                                            bw_protocol::WorkMode::Engrave => "Engrave",
+                                            bw_protocol::WorkMode::Hole => "Hole",
+                                            bw_protocol::WorkMode::CenterHole => "CtrHole",
+                                            bw_protocol::WorkMode::EngraveThenCut => "Eng+Cut",
+                                        };
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(w_mode, 18.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(mode_lbl)
+                                                        .color(INK_PRIMARY)
+                                                        .size(10.5),
+                                                );
+                                            },
+                                        );
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(w_vel, 18.0),
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!("{:.1}", p.speed_mms))
+                                                        .monospace()
+                                                        .color(INK_SECONDARY)
+                                                        .size(10.5),
+                                                );
+                                            },
+                                        );
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(w_pot, 18.0),
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{:.0}%",
+                                                        p.laser1_work_power_pct
+                                                    ))
                                                     .monospace()
                                                     .color(GOLD_HOVER)
                                                     .size(10.5),
-                                            );
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w_out, 17.0),
-                                        Layout::centered_and_justified(egui::Direction::LeftToRight),
-                                        |ui| {
-                                            let pill_sz = Vec2::new(38.0, 16.0);
-                                            let (pill_r, pill_resp) =
-                                                ui.allocate_exact_size(pill_sz, egui::Sense::click());
-                                            let bg = if p.is_output {
-                                                Color32::from_rgb(0x13, 0x35, 0x32)
-                                            } else {
-                                                BG_ELEVATED
-                                            };
-                                            let brd = if p.is_output { STATE_READY } else { BORDER_HAIR };
-                                            ui.painter().rect(
-                                                pill_r,
-                                                8.0,
-                                                bg,
-                                                Stroke::new(1.0, brd),
-                                                egui::StrokeKind::Inside,
-                                            );
-                                            let knob_x = if p.is_output {
-                                                pill_r.min.x + 8.0
-                                            } else {
-                                                pill_r.max.x - 8.0
-                                            };
-                                            ui.painter().circle_filled(
-                                                egui::Pos2::new(knob_x, pill_r.center().y),
-                                                4.0,
-                                                if p.is_output { STATE_READY } else { INK_MUTED },
-                                            );
-                                            let txt_x = if p.is_output {
-                                                pill_r.max.x - 13.0
-                                            } else {
-                                                pill_r.min.x + 13.0
-                                            };
-                                            ui.painter().text(
-                                                egui::Pos2::new(txt_x, pill_r.center().y),
-                                                egui::Align2::CENTER_CENTER,
-                                                if p.is_output { "ON" } else { "OFF" },
-                                                egui::FontId::proportional(8.5),
-                                                if p.is_output { STATE_READY } else { INK_MUTED },
-                                            );
-                                            if pill_resp.clicked() {
-                                                let _ = app.toggle_layer_output(ToggleLayerOutputReq {
-                                                    layer_id: layer.id,
-                                                    is_output: !p.is_output,
-                                                });
-                                            }
-                                        },
-                                    );
-                                });
-                            })
-                            .response
-                            .interact(egui::Sense::click());
+                                                );
+                                            },
+                                        );
+                                        // Switch estilo GTK4 / Libadwaita
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(w_out, 18.0),
+                                            Layout::centered_and_justified(
+                                                egui::Direction::LeftToRight,
+                                            ),
+                                            |ui| {
+                                                let sw_sz = Vec2::new(32.0, 16.0);
+                                                let (sw_r, sw_resp) = ui
+                                                    .allocate_exact_size(sw_sz, egui::Sense::click());
+                                                let track = if p.is_output {
+                                                    Color32::from_rgb(0x19, 0x6F, 0x66)
+                                                } else {
+                                                    BG_ELEVATED
+                                                };
+                                                ui.painter().rect_filled(sw_r, 8.0, track);
+                                                let knob_x = if p.is_output {
+                                                    sw_r.max.x - 8.0
+                                                } else {
+                                                    sw_r.min.x + 8.0
+                                                };
+                                                ui.painter().circle_filled(
+                                                    egui::Pos2::new(knob_x, sw_r.center().y),
+                                                    5.5,
+                                                    if p.is_output {
+                                                        INK_PRIMARY
+                                                    } else {
+                                                        INK_MUTED
+                                                    },
+                                                );
+                                                if sw_resp.clicked() {
+                                                    let _ = app.toggle_layer_output(
+                                                        ToggleLayerOutputReq {
+                                                            layer_id: layer.id,
+                                                            is_output: !p.is_output,
+                                                        },
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    });
+                                })
+                                .response
+                                .interact(egui::Sense::click());
 
-                        if row_resp.clicked() {
-                            ui_state.selected_layer_id = layer.id;
-                            ui_state.active_pen_index = layer.params.pen_index;
+                            if row_resp.clicked() {
+                                ui_state.selected_layer_id = layer.id;
+                                ui_state.active_pen_index = layer.params.pen_index;
+                            }
+                            if row_resp.double_clicked() {
+                                ui_state.selected_layer_id = layer.id;
+                                ui_state.modal = Some(ActiveModal::LayerEdit(layer.id));
+                            }
                         }
-                        if row_resp.double_clicked() {
-                            ui_state.selected_layer_id = layer.id;
-                            ui_state.modal = Some(ActiveModal::LayerEdit(layer.id));
-                        }
-                    }
+                    });
+            });
+
+        ui.add_space(5.0);
+        let sel_id = ui_state.selected_layer_id;
+        ui.horizontal(|ui| {
+            let gap = 4.0;
+            ui.spacing_mut().item_spacing.x = gap;
+            let bw = row_widths(ui.available_width(), 3, gap);
+            if linux_button(ui, bw, 23.0, "↑ Subir", true, DockBtnTone::Neutral).clicked() {
+                let _ = app.move_layer_order(MoveLayerReq {
+                    layer_id: sel_id,
+                    delta: -1,
                 });
+            }
+            if linux_button(ui, bw, 23.0, "↓ Descer", true, DockBtnTone::Neutral).clicked() {
+                let _ = app.move_layer_order(MoveLayerReq {
+                    layer_id: sel_id,
+                    delta: 1,
+                });
+            }
+            if linux_button(ui, bw, 23.0, "Editar", true, DockBtnTone::Neutral).clicked() {
+                ui_state.modal = Some(ActiveModal::LayerEdit(sel_id));
+            }
         });
-
-    ui.add_space(3.0);
-    let sel_id = ui_state.selected_layer_id;
-    ui.horizontal(|ui| {
-        let gap = 4.0;
-        ui.spacing_mut().item_spacing.x = gap;
-        let bw = row_widths(ui.available_width(), 3, gap);
-        if dock_button(ui, bw, 22.0, "Subir", true, DockBtnTone::Neutral).clicked() {
-            let _ = app.move_layer_order(MoveLayerReq {
-                layer_id: sel_id,
-                delta: -1,
-            });
-        }
-        if dock_button(ui, bw, 22.0, "Descer", true, DockBtnTone::Neutral).clicked() {
-            let _ = app.move_layer_order(MoveLayerReq {
-                layer_id: sel_id,
-                delta: 1,
-            });
-        }
-        if dock_button(ui, bw, 22.0, "Editar", true, DockBtnTone::Neutral).clicked() {
-            ui_state.modal = Some(ActiveModal::LayerEdit(sel_id));
-        }
     });
 
-    ui.add_space(5.0);
+    ui.add_space(6.0);
 
-    // Seção Controle da Máquina em card padronizado BeeWorks
+    // Grupo 2: Controle da Máquina (Adwaita PreferencesGroup)
     egui::ScrollArea::vertical()
         .id_salt("machine_scroll")
         .show(ui, |ui| {
@@ -402,33 +422,31 @@ fn show_laser_dock(
                 .as_deref()
                 .map(|w| w.to_lowercase().contains("pausad"))
                 .unwrap_or(false);
-
             let ctx = ui.ctx().clone();
 
-            dock_card(ui, BG_OBSIDIAN, |ui| {
+            adwaita_group(ui, |ui| {
                 let st_txt = if is_connected {
                     format!(
-                        "{} ({:?})",
-                        app.machine_status.machine_key.as_deref().unwrap_or("Online"),
-                        app.machine_status.state
+                        "● {}",
+                        app.machine_status.machine_key.as_deref().unwrap_or("Online")
                     )
                 } else {
-                    "Modo Seguro".to_string()
+                    "● Modo Seguro".to_string()
                 };
                 let st_col = if is_connected { STATE_READY } else { INK_MUTED };
-                dock_section_header(ui, "Controle da Máquina", &st_txt, st_col, worker.busy);
-                ui.add_space(4.0);
+                dock_section_header(ui, "Controladora", &st_txt, st_col, worker.busy);
+                ui.add_space(5.0);
 
-                // Row 1: Buscar | Combo | On/Off alinhados na largura exata
+                // Conexão: [Buscar] [Combo] [On/Off]
                 ui.horizontal(|ui| {
                     let gap = 4.0;
                     ui.spacing_mut().item_spacing.x = gap;
                     let total_w = ui.available_width();
-                    let w_scan = 54.0;
-                    let w_conn = 34.0;
-                    let w_combo = (total_w - w_scan - w_conn - gap * 2.0).max(80.0);
+                    let w_scan = 52.0;
+                    let w_conn = 38.0;
+                    let w_combo = (total_w - w_scan - w_conn - gap * 2.0).max(76.0);
 
-                    if dock_button(ui, w_scan, 22.0, "Buscar", true, DockBtnTone::Neutral)
+                    if linux_button(ui, w_scan, 23.0, "Buscar", true, DockBtnTone::Neutral)
                         .on_hover_text("Buscar portas USB FTDI")
                         .clicked()
                     {
@@ -448,7 +466,7 @@ fn show_laser_dock(
                     } else if ui_state.machine_ui.use_udp {
                         format!("UDP: {}", ui_state.machine_ui.udp_ip)
                     } else {
-                        format!("USB: {} (FTDI)", ui_state.machine_ui.port_name)
+                        format!("USB: {}", ui_state.machine_ui.port_name)
                     };
                     egui::ComboBox::from_id_salt("conn_target_combo")
                         .selected_text(RichText::new(target_lbl).size(10.5))
@@ -507,11 +525,10 @@ fn show_laser_dock(
 
                     let conn_lbl = if is_connected { "Off" } else { "On" };
                     let conn_fill = if is_connected {
-                        Color32::from_rgb(0x13, 0x35, 0x32)
+                        Color32::from_rgb(0x16, 0x45, 0x40)
                     } else {
                         BG_ELEVATED
                     };
-                    let conn_brd = if is_connected { STATE_READY } else { BORDER_HAIR };
                     let conn_btn = egui::Button::new(
                         RichText::new(conn_lbl)
                             .color(if is_connected { STATE_READY } else { INK_PRIMARY })
@@ -519,18 +536,10 @@ fn show_laser_dock(
                             .strong(),
                     )
                     .fill(conn_fill)
-                    .stroke(Stroke::new(1.0, conn_brd))
-                    .corner_radius(3.0)
-                    .min_size(Vec2::new(w_conn, 22.0));
-                    if ui
-                        .add_enabled(!worker.busy, conn_btn)
-                        .on_hover_text(if is_connected {
-                            "Desconectar sessão segura"
-                        } else {
-                            "Conectar em modo somente leitura"
-                        })
-                        .clicked()
-                    {
+                    .stroke(Stroke::NONE)
+                    .corner_radius(6.0)
+                    .min_size(Vec2::new(w_conn, 23.0));
+                    if ui.add_enabled(!worker.busy, conn_btn).clicked() {
                         if is_connected {
                             worker.send(MachineTask::Disconnect, Some(ctx.clone()));
                         } else {
@@ -539,11 +548,10 @@ fn show_laser_dock(
                     }
                 });
 
-                // Row 2: Arquivo: [BEEWORK]
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.label(RichText::new("Arquivo:").color(INK_MUTED).size(10.5));
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new("Arquivo").color(INK_MUTED).size(10.5));
                     ui.add(
                         egui::TextEdit::singleline(&mut ui_state.machine_ui.download_name)
                             .desired_width(ui.available_width())
@@ -551,13 +559,13 @@ fn show_laser_dock(
                     );
                 });
 
-                // Row 3: Parâmetros | Split Download [⬇ Download | ▾]
-                ui.add_space(4.0);
+                // Row: Parâmetros | Split Download
+                ui.add_space(5.0);
                 ui.horizontal(|ui| {
                     let gap = 4.0;
                     ui.spacing_mut().item_spacing.x = gap;
                     let half_w = row_widths(ui.available_width(), 2, gap);
-                    if dock_button(ui, half_w, 24.0, "Parâmetros", true, DockBtnTone::Neutral)
+                    if linux_button(ui, half_w, 25.0, "Parâmetros", true, DockBtnTone::Neutral)
                         .clicked()
                     {
                         ui_state.modal = Some(ActiveModal::MachineSetup {
@@ -566,13 +574,13 @@ fn show_laser_dock(
                     }
 
                     let menu_w = 24.0;
-                    let dl_w = (half_w - menu_w - 2.0).max(60.0);
+                    let dl_w = (half_w - menu_w - 2.0).max(58.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        if dock_button(
+                        if linux_button(
                             ui,
                             dl_w,
-                            24.0,
+                            25.0,
                             "⬇ Download",
                             !worker.busy,
                             DockBtnTone::PrimaryGold,
@@ -585,11 +593,12 @@ fn show_laser_dock(
                             let s = ui.style_mut();
                             s.visuals.widgets.inactive.bg_fill = GOLD_TINT;
                             s.visuals.widgets.inactive.weak_bg_fill = GOLD_TINT;
-                            s.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, GOLD_PRIMARY);
-                            s.visuals.widgets.hovered.bg_fill = GOLD_TINT;
-                            s.visuals.widgets.hovered.weak_bg_fill = GOLD_TINT;
-                            s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, GOLD_HOVER);
-                            s.spacing.button_padding = Vec2::new(6.0, 3.0);
+                            s.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+                            s.visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x42, 0x36, 0x10);
+                            s.visuals.widgets.hovered.weak_bg_fill =
+                                Color32::from_rgb(0x42, 0x36, 0x10);
+                            s.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+                            s.spacing.button_padding = Vec2::new(6.0, 4.0);
                             ui.menu_button(
                                 RichText::new("▾").color(GOLD_HOVER).strong().size(11.0),
                                 |ui| {
@@ -617,13 +626,13 @@ fn show_laser_dock(
                     });
                 });
 
-                // Row 4: Iniciar | Pausar | Parar (3 colunas idênticas)
+                // Execução: Iniciar | Pausar | Parar
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let gap = 4.0;
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 3, gap);
-                    if dock_button(
+                    if linux_button(
                         ui,
                         bw,
                         23.0,
@@ -642,7 +651,7 @@ fn show_laser_dock(
                             None,
                         );
                     }
-                    if dock_button(
+                    if linux_button(
                         ui,
                         bw,
                         23.0,
@@ -666,27 +675,20 @@ fn show_laser_dock(
                             None,
                         );
                     }
-                    if dock_button(
-                        ui,
-                        bw,
-                        23.0,
-                        "Parar",
-                        !worker.busy,
-                        DockBtnTone::AmberAlert,
-                    )
-                    .clicked()
+                    if linux_button(ui, bw, 23.0, "Parar", !worker.busy, DockBtnTone::AmberSoft)
+                        .clicked()
                     {
                         send_stop_now(worker, &ctx);
                     }
                 });
 
-                // Row 5: Run Box | Clip Box | Pulso (3 colunas idênticas)
-                ui.add_space(3.0);
+                // Enquadramento: Run Box | Clip Box | Pulso
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let gap = 4.0;
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 3, gap);
-                    if dock_button(ui, bw, 23.0, "Run Box", true, DockBtnTone::Neutral).clicked() {
+                    if linux_button(ui, bw, 23.0, "Run Box", true, DockBtnTone::Neutral).clicked() {
                         ui_state.camera.needs_initial_fit = true;
                         if is_connected {
                             ask_physical(
@@ -704,7 +706,7 @@ fn show_laser_dock(
                             );
                         }
                     }
-                    if dock_button(
+                    if linux_button(
                         ui,
                         bw,
                         23.0,
@@ -723,7 +725,7 @@ fn show_laser_dock(
                             None,
                         );
                     }
-                    if dock_button(
+                    if linux_button(
                         ui,
                         bw,
                         23.0,
@@ -731,7 +733,6 @@ fn show_laser_dock(
                         is_connected && !worker.busy,
                         DockBtnTone::Neutral,
                     )
-                    .on_hover_text("Disparar pulso óptico de alinhamento (Luz / Pulso)")
                     .clicked()
                     {
                         ask_physical(
@@ -745,8 +746,8 @@ fn show_laser_dock(
                     }
                 });
 
-                // Row 6: Simular CAM | Defeitos (N) (2 colunas idênticas)
-                ui.add_space(3.0);
+                // CAM: Simular CAM | Defeitos
+                ui.add_space(4.0);
                 let issue_count = app
                     .active_tab()
                     .cam_plan
@@ -757,18 +758,19 @@ fn show_laser_dock(
                     let gap = 4.0;
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 2, gap);
-                    if dock_button(ui, bw, 23.0, "Simular CAM", true, DockBtnTone::Neutral).clicked()
+                    if linux_button(ui, bw, 23.0, "Simular CAM", true, DockBtnTone::Neutral)
+                        .clicked()
                     {
                         run_cam_now(app, ui_state);
                         ui_state.camera.show_cam_overlay = true;
                         ui_state.sim_playing = true;
                     }
                     let def_tone = if issue_count > 0 {
-                        DockBtnTone::AmberAlert
+                        DockBtnTone::AmberSoft
                     } else {
                         DockBtnTone::Neutral
                     };
-                    if dock_button(
+                    if linux_button(
                         ui,
                         bw,
                         23.0,
@@ -783,13 +785,14 @@ fn show_laser_dock(
                     }
                 });
 
-                // Row 7: Origem Corte combo preenchendo largura exata
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.label(RichText::new("Origem:").color(INK_MUTED).size(10.5));
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new("Origem").color(INK_MUTED).size(10.5));
                     egui::ComboBox::from_id_salt("cam_origin_combo")
-                        .selected_text(RichText::new(origin_label(ui_state.cam_origin_mode)).size(10.5))
+                        .selected_text(
+                            RichText::new(origin_label(ui_state.cam_origin_mode)).size(10.5),
+                        )
                         .width(ui.available_width())
                         .show_ui(ui, |ui| {
                             for m in [
@@ -804,24 +807,27 @@ fn show_laser_dock(
                                 JobOriginMode::BottomRightOfJob,
                                 JobOriginMode::AbsoluteBed,
                             ] {
-                                ui.selectable_value(&mut ui_state.cam_origin_mode, m, origin_label(m));
+                                ui.selectable_value(
+                                    &mut ui_state.cam_origin_mode,
+                                    m,
+                                    origin_label(m),
+                                );
                             }
                         });
                 });
 
-                // Row 8: CAM / Compiled Stats (quando disponível)
                 if app.active_tab().cam_plan.is_some() || ui_state.compiled_summary.is_some() {
-                    ui.add_space(4.0);
+                    ui.add_space(5.0);
                     ui.horizontal(|ui| {
                         let gap = 4.0;
                         ui.spacing_mut().item_spacing.x = gap;
                         let cw = row_widths(ui.available_width(), 2, gap);
-                        ui.allocate_ui(Vec2::new(cw, 36.0), |ui| {
-                            dock_card(ui, BG_GRAPHITE, |ui| {
-                                ui.label(RichText::new("Tempo / Custo").color(INK_MUTED).size(9.0));
-                                let txt = if let Some(plan) = &app.active_tab().cam_plan {
+                        for (title, val, col) in [
+                            (
+                                "Estimativa",
+                                if let Some(plan) = &app.active_tab().cam_plan {
                                     if plan.toolpath.segments.is_empty() {
-                                        "Somente Área".to_string()
+                                        "Área".to_string()
                                     } else {
                                         format!(
                                             "{:.1}s · R${:.2}",
@@ -830,67 +836,85 @@ fn show_laser_dock(
                                     }
                                 } else {
                                     "--".to_string()
-                                };
-                                ui.label(RichText::new(txt).monospace().color(INK_PRIMARY).size(10.0));
-                            });
-                        });
-                        ui.allocate_ui(Vec2::new(cw, 36.0), |ui| {
-                            dock_card(ui, BG_GRAPHITE, |ui| {
-                                ui.label(RichText::new("PhSoft34").color(INK_MUTED).size(9.0));
-                                let txt = if let Some(sum) = &ui_state.compiled_summary {
-                                    format!("{}B ({}p)", sum.raw_bytes_len, sum.packet_count)
+                                },
+                                INK_PRIMARY,
+                            ),
+                            (
+                                "PhSoft34",
+                                if let Some(sum) = &ui_state.compiled_summary {
+                                    format!("{}B · {}p", sum.raw_bytes_len, sum.packet_count)
                                 } else {
-                                    "Não compilado".to_string()
-                                };
-                                ui.label(RichText::new(txt).monospace().color(STATE_READY).size(10.0));
-                            });
-                        });
+                                    "Pronto".to_string()
+                                },
+                                STATE_READY,
+                            ),
+                        ] {
+                            egui::Frame::new()
+                                .fill(BG_OBSIDIAN)
+                                .corner_radius(6.0)
+                                .inner_margin(egui::Margin::symmetric(7, 5))
+                                .show(ui, |ui| {
+                                    ui.set_width((cw - 14.0).max(60.0));
+                                    ui.label(RichText::new(title).color(INK_MUTED).size(9.0));
+                                    ui.label(RichText::new(val).monospace().color(col).size(10.0));
+                                });
+                        }
                     });
                 }
 
-                ui.add_space(5.0);
+                ui.add_space(6.0);
                 ui.separator();
-                ui.add_space(3.0);
+                ui.add_space(4.0);
 
-                // Row 9: Passo Jog uniforme alinhado
+                // Segmented pill para Passo Jog
                 ui.horizontal(|ui| {
-                    let gap = 3.0;
-                    ui.spacing_mut().item_spacing.x = gap;
-                    ui.label(RichText::new("Jog:").color(INK_MUTED).size(10.5));
-                    let bw = row_widths(ui.available_width(), 4, gap);
-                    for s in [1.0_f64, 5.0, 10.0, 50.0] {
-                        let act = (ui_state.machine_ui.jog_step_mm - s).abs() < 0.01;
-                        let btn = egui::Button::new(
-                            RichText::new(format!("{s:.0}mm"))
-                                .monospace()
-                                .color(if act { GOLD_PRIMARY } else { INK_SECONDARY })
-                                .size(9.5),
-                        )
-                        .fill(if act { GOLD_TINT } else { BG_ELEVATED })
-                        .stroke(Stroke::new(1.0, if act { GOLD_PRIMARY } else { BORDER_HAIR }))
-                        .corner_radius(3.0)
-                        .min_size(Vec2::new(bw, 20.0));
-                        if ui.add(btn).clicked() {
-                            ui_state.machine_ui.jog_step_mm = s;
-                        }
-                    }
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new("Jog").color(INK_MUTED).size(10.5));
+                    let seg_w = ui.available_width();
+                    egui::Frame::new()
+                        .fill(BG_OBSIDIAN)
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::same(2))
+                        .show(ui, |ui| {
+                            ui.set_width(seg_w);
+                            ui.horizontal(|ui| {
+                                let gap = 2.0;
+                                ui.spacing_mut().item_spacing.x = gap;
+                                let bw = row_widths(seg_w - 4.0, 4, gap);
+                                for s in [1.0_f64, 5.0, 10.0, 50.0] {
+                                    let act = (ui_state.machine_ui.jog_step_mm - s).abs() < 0.01;
+                                    let btn = egui::Button::new(
+                                        RichText::new(format!("{s:.0}mm"))
+                                            .monospace()
+                                            .color(if act { GOLD_HOVER } else { INK_MUTED })
+                                            .size(9.5),
+                                    )
+                                    .fill(if act { BG_ELEVATED } else { Color32::TRANSPARENT })
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(4.0)
+                                    .min_size(Vec2::new(bw, 19.0));
+                                    if ui.add(btn).clicked() {
+                                        ui_state.machine_ui.jog_step_mm = s;
+                                    }
+                                }
+                            });
+                        });
                 });
 
-                // Row 10: Jog D-Pad (3x3 simétrico) + Coluna Z/Datum alinhada
-                ui.add_space(4.0);
+                // D-Pad + Coluna Z/Datum
+                ui.add_space(5.0);
                 let step = ui_state.machine_ui.jog_step_mm;
                 let total_w = ui.available_width();
                 let gap = 4.0;
                 let col_w = row_widths(total_w, 4, gap);
-                let btn_h = 22.0;
+                let btn_h = 23.0;
 
                 ui.add_enabled_ui(is_connected && !worker.busy, |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(gap, 3.0);
+                    ui.spacing_mut().item_spacing = Vec2::new(gap, 4.0);
 
-                    // Linha 1: [ vazio ] [ Y+ ] [ vazio ] [ Z+ ]
                     ui.horizontal(|ui| {
                         ui.allocate_exact_size(Vec2::new(col_w, btn_h), egui::Sense::hover());
-                        if dock_button(ui, col_w, btn_h, "▲ Y+", true, DockBtnTone::Neutral)
+                        if linux_button(ui, col_w, btn_h, "▲ Y+", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -903,12 +927,11 @@ fn show_laser_dock(
                             );
                         }
                         ui.allocate_exact_size(Vec2::new(col_w, btn_h), egui::Sense::hover());
-                        dock_button(ui, col_w, btn_h, "Z+", false, DockBtnTone::Neutral);
+                        linux_button(ui, col_w, btn_h, "Z+", false, DockBtnTone::Neutral);
                     });
 
-                    // Linha 2: [ X- ] [ Origem ] [ X+ ] [ Datum ]
                     ui.horizontal(|ui| {
-                        if dock_button(ui, col_w, btn_h, "◀ X-", true, DockBtnTone::Neutral)
+                        if linux_button(ui, col_w, btn_h, "◀ X-", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -920,7 +943,7 @@ fn show_laser_dock(
                                 Some(-step),
                             );
                         }
-                        if dock_button(ui, col_w, btn_h, "Origem", true, DockBtnTone::Neutral)
+                        if linux_button(ui, col_w, btn_h, "Origem", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -932,7 +955,7 @@ fn show_laser_dock(
                                 None,
                             );
                         }
-                        if dock_button(ui, col_w, btn_h, "X+ ▶", true, DockBtnTone::Neutral)
+                        if linux_button(ui, col_w, btn_h, "X+ ▶", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -944,7 +967,7 @@ fn show_laser_dock(
                                 Some(step),
                             );
                         }
-                        if dock_button(ui, col_w, btn_h, "Datum", true, DockBtnTone::Neutral)
+                        if linux_button(ui, col_w, btn_h, "Datum", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -958,10 +981,9 @@ fn show_laser_dock(
                         }
                     });
 
-                    // Linha 3: [ vazio ] [ Y- ] [ vazio ] [ Z- ]
                     ui.horizontal(|ui| {
                         ui.allocate_exact_size(Vec2::new(col_w, btn_h), egui::Sense::hover());
-                        if dock_button(ui, col_w, btn_h, "▼ Y-", true, DockBtnTone::Neutral)
+                        if linux_button(ui, col_w, btn_h, "▼ Y-", true, DockBtnTone::Neutral)
                             .clicked()
                         {
                             ask_physical(
@@ -974,22 +996,21 @@ fn show_laser_dock(
                             );
                         }
                         ui.allocate_exact_size(Vec2::new(col_w, btn_h), egui::Sense::hover());
-                        dock_button(ui, col_w, btn_h, "Z-", false, DockBtnTone::Neutral);
+                        linux_button(ui, col_w, btn_h, "Z-", false, DockBtnTone::Neutral);
                     });
                 });
 
-                ui.add_space(5.0);
-                let stop_btn = egui::Button::new(
-                    RichText::new("Parada de Segurança (Esc)")
-                        .color(GOLD_PRIMARY)
-                        .strong()
-                        .size(11.0),
+                ui.add_space(6.0);
+                if linux_button(
+                    ui,
+                    ui.available_width(),
+                    26.0,
+                    "Parada de Segurança (Esc)",
+                    !worker.busy,
+                    DockBtnTone::AmberSoft,
                 )
-                .fill(Color32::from_rgb(0x23, 0x1D, 0x0C))
-                .stroke(Stroke::new(1.0, GOLD_PRIMARY))
-                .corner_radius(3.0)
-                .min_size(Vec2::new(ui.available_width(), 25.0));
-                if ui.add_enabled(!worker.busy, stop_btn).clicked() {
+                .clicked()
+                {
                     send_stop_now(worker, &ctx);
                 }
             });
@@ -1122,17 +1143,17 @@ fn show_objects_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
             if items.is_empty() {
                 continue;
             }
-            dock_card(ui, BG_OBSIDIAN, |ui| {
+            adwaita_group(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
                     ui.painter()
-                        .rect_filled(r, 2.0, color_from_hex(&layer.color_hex));
+                        .rect_filled(r, 3.0, color_from_hex(&layer.color_hex));
                     ui.label(RichText::new(&layer.name).strong().size(11.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!("{} obj", items.len()))
                                 .color(INK_MUTED)
-                                .size(10.0),
+                                .size(9.5),
                         );
                     });
                 });
@@ -1229,11 +1250,11 @@ fn show_objects_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
                     });
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(5.0);
         }
 
         if !rasters.is_empty() {
-            dock_card(ui, BG_OBSIDIAN, |ui| {
+            adwaita_group(ui, |ui| {
                 ui.label(
                     RichText::new(format!("Imagens Raster ({})", rasters.len()))
                         .color(GOLD_PRIMARY)
@@ -1311,13 +1332,13 @@ fn show_objects_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiSta
                     }
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(5.0);
         }
 
-        if dock_button(
+        if linux_button(
             ui,
             ui.available_width(),
-            24.0,
+            25.0,
             "Parâmetros & Variáveis Globais (fx)...",
             true,
             DockBtnTone::Neutral,
@@ -1335,7 +1356,7 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
     let exact_two = ui_state.selected_ids.len() == 2;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
-        dock_card(ui, BG_OBSIDIAN, |ui| {
+        adwaita_group(ui, |ui| {
             dock_section_header(
                 ui,
                 "Alinhamento",
@@ -1343,7 +1364,7 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
                 GOLD_HOVER,
                 false,
             );
-            ui.add_space(4.0);
+            ui.add_space(5.0);
 
             for row in [
                 [
@@ -1362,7 +1383,8 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 3, gap);
                     for (op, lbl) in row {
-                        if dock_button(ui, bw, 22.0, lbl, has_two, DockBtnTone::Neutral).clicked() {
+                        if linux_button(ui, bw, 23.0, lbl, has_two, DockBtnTone::Neutral).clicked()
+                        {
                             let _ = app.align_selection(AlignReq {
                                 ids: ui_state.selected_ids.clone(),
                                 op,
@@ -1373,10 +1395,10 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
                 ui.add_space(3.0);
             }
 
-            if dock_button(
+            if linux_button(
                 ui,
                 ui.available_width(),
-                23.0,
+                24.0,
                 "Centralizar na Mesa (P)",
                 has_sel,
                 DockBtnTone::Neutral,
@@ -1412,7 +1434,8 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 2, gap);
                     for (dop, lbl) in row {
-                        if dock_button(ui, bw, 22.0, lbl, has_two, DockBtnTone::Neutral).clicked() {
+                        if linux_button(ui, bw, 23.0, lbl, has_two, DockBtnTone::Neutral).clicked()
+                        {
                             let _ = app.distribute_selection(DistributeReq {
                                 ids: ui_state.selected_ids.clone(),
                                 op: dop,
@@ -1425,11 +1448,11 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
             }
         });
 
-        ui.add_space(5.0);
+        ui.add_space(6.0);
 
-        dock_card(ui, BG_OBSIDIAN, |ui| {
+        adwaita_group(ui, |ui| {
             dock_section_header(ui, "Booleanos & Limite", "2 objetos", INK_MUTED, false);
-            ui.add_space(4.0);
+            ui.add_space(5.0);
             for row in [
                 [(BooleanOpDto::Weld, "Soldar"), (BooleanOpDto::Trim, "Aparar")],
                 [
@@ -1446,7 +1469,8 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 2, gap);
                     for (op, lbl) in row {
-                        if dock_button(ui, bw, 22.0, lbl, exact_two, DockBtnTone::Neutral).clicked()
+                        if linux_button(ui, bw, 23.0, lbl, exact_two, DockBtnTone::Neutral)
+                            .clicked()
                         {
                             let _ = app.boolean_selection(BooleanReq {
                                 target_id: ui_state.selected_ids[0],
@@ -1458,10 +1482,10 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
                 });
                 ui.add_space(3.0);
             }
-            if dock_button(
+            if linux_button(
                 ui,
                 ui.available_width(),
-                23.0,
+                24.0,
                 "Gerar Limite Automático",
                 has_sel,
                 DockBtnTone::Neutral,
@@ -1472,15 +1496,15 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
             }
         });
 
-        ui.add_space(5.0);
+        ui.add_space(6.0);
 
-        dock_card(ui, BG_OBSIDIAN, |ui| {
+        adwaita_group(ui, |ui| {
             dock_section_header(ui, "Lote & Restrições", "", INK_MUTED, false);
-            ui.add_space(4.0);
-            if dock_button(
+            ui.add_space(5.0);
+            if linux_button(
                 ui,
                 ui.available_width(),
-                23.0,
+                24.0,
                 "Matriz Retangular / Circular...",
                 has_sel,
                 DockBtnTone::Neutral,
@@ -1490,10 +1514,10 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
                 open_array_modal(ui_state, ArrayTab::Rect);
             }
             ui.add_space(3.0);
-            if dock_button(
+            if linux_button(
                 ui,
                 ui.available_width(),
-                23.0,
+                24.0,
                 "Contorno Múltiplo (Kerf)...",
                 has_sel,
                 DockBtnTone::Neutral,
@@ -1502,7 +1526,7 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
             {
                 open_array_modal(ui_state, ArrayTab::Offset);
             }
-            ui.add_space(4.0);
+            ui.add_space(5.0);
             for row in [
                 [
                     (QuickConstraintOp::Horizontal, "Horizontal"),
@@ -1518,7 +1542,8 @@ fn show_align_dock(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut UiState
                     ui.spacing_mut().item_spacing.x = gap;
                     let bw = row_widths(ui.available_width(), 2, gap);
                     for (op, lbl) in row {
-                        if dock_button(ui, bw, 22.0, lbl, has_two, DockBtnTone::Neutral).clicked() {
+                        if linux_button(ui, bw, 23.0, lbl, has_two, DockBtnTone::Neutral).clicked()
+                        {
                             let _ = app.apply_quick_constraint(QuickConstraintReq {
                                 op,
                                 entity_ids: ui_state.selected_ids.clone(),

@@ -1,6 +1,6 @@
 use crate::machine_worker::MachineWorkerHandle;
 use crate::theme::{
-    apply_beeworks_theme, BG_ELEVATED, BG_GRAPHITE, BG_OBSIDIAN, BORDER_HAIR, GOLD_PRIMARY,
+    apply_beeworks_theme, BG_ELEVATED, BG_GRAPHITE, BG_OBSIDIAN, BG_SURFACE, GOLD_PRIMARY,
     INK_SECONDARY,
 };
 use crate::ui::{bars, canvas, modals, palette, right_dock, toolbar, welcome};
@@ -12,7 +12,7 @@ use bw_app::{
     AlignOpDto, AlignReq, AppState, CommitNodeEditReq, CreateTabReq, DuplicateReq,
     MoveNodesBatchReq, NodeEditOp, PasteReq, TransformReq,
 };
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText, Stroke};
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
 
 pub struct BeeWorksNativeApp {
     pub app: AppState,
@@ -517,41 +517,49 @@ impl eframe::App for BeeWorksNativeApp {
 
         let bar_frame = egui::Frame::new()
             .fill(BG_GRAPHITE)
-            .stroke(Stroke::new(1.0, BORDER_HAIR))
-            .inner_margin(egui::Margin::symmetric(8, 3));
+            .inner_margin(egui::Margin::symmetric(10, 4));
 
         egui::Panel::top("menu_bar")
             .frame(bar_frame)
+            .show_separator_line(false)
             .show(ui, |ui| {
                 bars::show_menu_bar(&ctx, ui, &mut self.app, &mut self.ui_state);
             });
 
         egui::Panel::top("standard_bar")
             .frame(bar_frame)
+            .show_separator_line(false)
             .show(ui, |ui| {
                 bars::show_standard_bar(ui, &mut self.app, &mut self.ui_state);
             });
 
         egui::Panel::top("property_bar")
-            .frame(bar_frame)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_SURFACE)
+                    .inner_margin(egui::Margin::symmetric(10, 4)),
+            )
             .show(ui, |ui| {
                 bars::show_property_bar(ui, &mut self.app, &mut self.ui_state);
             });
 
         egui::Panel::bottom("status_bar")
-            .frame(bar_frame)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_GRAPHITE)
+                    .inner_margin(egui::Margin::symmetric(10, 4)),
+            )
             .show(ui, |ui| {
                 bars::show_status_bar(ui, &self.app, &mut self.ui_state);
             });
 
-        // Keep Toolbar, Palette, and RightDock always visible (matching Image 2 Desktop layout!)
+        // Keep Toolbar, Palette, and RightDock always visible
         egui::Panel::left("toolbar")
-            .exact_size(38.0)
+            .exact_size(42.0)
             .frame(
                 egui::Frame::new()
                     .fill(BG_GRAPHITE)
-                    .stroke(Stroke::new(1.0, BORDER_HAIR))
-                    .inner_margin(egui::Margin::symmetric(4, 6)),
+                    .inner_margin(egui::Margin::symmetric(5, 8)),
             )
             .show(ui, |ui| {
                 toolbar::show_toolbar(ui, &mut self.ui_state);
@@ -562,21 +570,20 @@ impl eframe::App for BeeWorksNativeApp {
             .frame(
                 egui::Frame::new()
                     .fill(BG_GRAPHITE)
-                    .stroke(Stroke::new(1.0, BORDER_HAIR))
-                    .inner_margin(egui::Margin::symmetric(3, 4)),
+                    .inner_margin(egui::Margin::symmetric(4, 5)),
             )
+            .show_separator_line(false)
             .show(ui, |ui| {
                 palette::show_vertical_palette(ui, &mut self.app, &mut self.ui_state);
             });
 
         if self.ui_state.right_dock_collapsed {
             egui::Panel::right("right_dock_collapsed")
-                .exact_size(26.0)
+                .exact_size(28.0)
                 .frame(
                     egui::Frame::new()
                         .fill(BG_GRAPHITE)
-                        .stroke(Stroke::new(1.0, BORDER_HAIR))
-                        .inner_margin(egui::Margin::symmetric(2, 6)),
+                        .inner_margin(egui::Margin::symmetric(3, 8)),
                 )
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
@@ -584,6 +591,7 @@ impl eframe::App for BeeWorksNativeApp {
                             .add(
                                 egui::Button::new(RichText::new("◀").color(GOLD_PRIMARY).size(12.0))
                                     .fill(BG_ELEVATED)
+                                    .corner_radius(6.0)
                                     .small(),
                             )
                             .on_hover_text("Expandir painel Laser & Camadas (F9)")
@@ -610,8 +618,7 @@ impl eframe::App for BeeWorksNativeApp {
                 .frame(
                     egui::Frame::new()
                         .fill(BG_GRAPHITE)
-                        .stroke(Stroke::new(1.0, BORDER_HAIR))
-                        .inner_margin(egui::Margin::same(5)),
+                        .inner_margin(egui::Margin::symmetric(7, 6)),
                 )
                 .show(ui, |ui| {
                     right_dock::show_right_dock(
@@ -630,8 +637,7 @@ impl eframe::App for BeeWorksNativeApp {
                     .frame(
                         egui::Frame::new()
                             .fill(BG_GRAPHITE)
-                            .stroke(Stroke::new(1.0, BORDER_HAIR))
-                            .inner_margin(egui::Margin::symmetric(6, 3)),
+                            .inner_margin(egui::Margin::symmetric(8, 4)),
                     )
                     .show(ui, |ui| {
                         bars::show_doc_tabs(ui, &mut self.app, &mut self.ui_state);

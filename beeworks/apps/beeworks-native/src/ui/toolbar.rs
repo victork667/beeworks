@@ -103,7 +103,7 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
                 .unwrap_or(group.main);
 
             let is_selected = group.sub.contains(&ui_state.active_tool);
-            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
             let fill = if is_selected {
                 GOLD_TINT
             } else if resp.hovered() {
@@ -111,17 +111,17 @@ pub fn show_toolbar(ui: &mut egui::Ui, ui_state: &mut UiState) {
             } else {
                 BG_GRAPHITE
             };
-            let stroke = if is_selected {
-                Stroke::new(1.0, GOLD_PRIMARY)
-            } else if resp.hovered() {
-                Stroke::new(1.0, BORDER_HAIR)
-            } else {
-                Stroke::NONE
-            };
             let icon_col = if is_selected { GOLD_PRIMARY } else { INK_PRIMARY };
 
             ui.painter()
-                .rect(rect, 3.0, fill, stroke, egui::StrokeKind::Inside);
+                .rect_filled(rect, 7.0, fill);
+            if is_selected {
+                let pill_bar = egui::Rect::from_min_max(
+                    egui::Pos2::new(rect.min.x + 1.5, rect.min.y + 6.0),
+                    egui::Pos2::new(rect.min.x + 4.0, rect.max.y - 6.0),
+                );
+                ui.painter().rect_filled(pill_bar, 2.0, GOLD_PRIMARY);
+            }
             draw_tool_icon(
                 ui.painter(),
                 rect,
