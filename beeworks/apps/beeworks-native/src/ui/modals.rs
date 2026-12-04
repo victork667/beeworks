@@ -315,55 +315,35 @@ pub fn show_modals(
             mut text_buf,
             mut focused_once,
         } => {
-            egui::Window::new("Deslocamento Rápido")
+            egui::Window::new("quick_nudge_input")
+                .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -40.0])
                 .show(ctx, |ui| {
-                    let u = ui_state.unit_mode.label();
                     let enter_before = ctx.input(|i| i.key_pressed(Key::Enter));
                     let mut enter_commit = false;
 
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Deslocamento:").color(INK_MUTED));
-                        let te = ui.add(
-                            egui::TextEdit::singleline(&mut text_buf)
-                                .desired_width(86.0)
-                                .font(egui::FontId::monospace(12.0)),
-                        );
-                        if !focused_once {
-                            te.request_focus();
-                            if let Some(mut state) = egui::TextEdit::load_state(ctx, te.id) {
-                                let ccursor = egui::text::CCursorRange::two(
-                                    egui::text::CCursor::new(0),
-                                    egui::text::CCursor::new(text_buf.chars().count()),
-                                );
-                                state.cursor.set_char_range(Some(ccursor));
-                                state.store(ctx, te.id);
-                            }
-                            focused_once = true;
-                        }
-                        ui.label(RichText::new(u).color(GOLD_HOVER));
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("OK").color(BG_OBSIDIAN).strong(),
-                                )
-                                .fill(GOLD_PRIMARY),
-                            )
-                            .clicked()
-                        {
-                            enter_commit = true;
-                        }
-                        if enter_before && (te.has_focus() || te.lost_focus()) {
-                            enter_commit = true;
-                        }
-                    });
-                    ui.label(
-                        RichText::new("Define a medida para X e Y · ←↑↓→ mover · Enter OK")
-                            .color(INK_MUTED)
-                            .size(10.5),
+                    let te = ui.add(
+                        egui::TextEdit::singleline(&mut text_buf)
+                            .desired_width(86.0)
+                            .font(egui::FontId::monospace(12.5)),
                     );
+                    if !focused_once {
+                        te.request_focus();
+                        if let Some(mut state) = egui::TextEdit::load_state(ctx, te.id) {
+                            let ccursor = egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(text_buf.chars().count()),
+                            );
+                            state.cursor.set_char_range(Some(ccursor));
+                            state.store(ctx, te.id);
+                        }
+                        focused_once = true;
+                    }
+                    if enter_before && (te.has_focus() || te.lost_focus()) {
+                        enter_commit = true;
+                    }
 
                     let parsed_mm = parse_distance_to_mm(&text_buf, ui_state.unit_mode);
                     let active_mm = parsed_mm.unwrap_or(ui_state.tool_cfg.nudge_mm).max(0.01);
