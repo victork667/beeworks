@@ -1359,6 +1359,59 @@ mod tests {
         });
         let updated = native.app.active_tab().doc.entity(created_id).expect("updated pen curve");
         assert_eq!(updated.path.subpaths[0].nodes.len(), 3);
+
+        // Pen: dragging node 0 pulls handle_out, clicking back on it retracts handle_out -> Cusp,
+        // and Ctrl+click locks next segment angle to 15 degrees.
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: false,
+                ctrl_down: false,
+                alt_down: false,
+                secondary_down: false,
+            };
+            let a0 = bw_cad::Point2::new(200.0, 200.0);
+            let s0 = tctx.ui_state.camera.world_to_screen(a0, vp);
+            crate::tools::curves::start_drag(&mut tctx, s0, a0);
+            crate::tools::curves::dragged(&mut tctx, bw_cad::Point2::new(220.0, 185.0));
+            crate::tools::dispatch_drag_stopped(&mut tctx, Some(s0 + egui::vec2(25.0, -18.0)));
+            // Click back on anchor 0 retracts handle_out
+            crate::tools::curves::clicked(&mut tctx, s0, a0);
+        });
+        if let CanvasInteraction::DrawingBezier { nodes, .. } = &native.ui_state.interaction {
+            assert_eq!(nodes[0].node_type, bw_cad::NodeType::Cusp);
+            assert!(nodes[0].handle_out.is_none());
+        } else {
+            panic!("expected active DrawingBezier in Pen");
+        }
+        run_frame(&ctx, egui::RawInput::default(), |ui| {
+            let mut tctx = crate::tools::ToolInputCtx {
+                ui,
+                viewport: vp,
+                app: &mut native.app,
+                ui_state: &mut native.ui_state,
+                shift_down: false,
+                ctrl_down: true,
+                alt_down: false,
+                secondary_down: false,
+            };
+            // Almost 15 deg target -> constrained strictly to 15 deg from (200, 200)
+            let p_raw = bw_cad::Point2::new(240.0, 209.5);
+            let s_raw = tctx.ui_state.camera.world_to_screen(p_raw, vp);
+            crate::tools::curves::clicked(&mut tctx, s_raw, p_raw);
+        });
+        if let CanvasInteraction::DrawingBezier { nodes, .. } = &native.ui_state.interaction {
+            let ang = (nodes[1].pos.y - nodes[0].pos.y)
+                .atan2(nodes[1].pos.x - nodes[0].pos.x)
+                .to_degrees();
+            assert!((ang - 15.0).abs() < 0.01, "expected 15 deg lock, got {ang}");
+        } else {
+            panic!("expected second node with 15 deg lock");
+        }
+        native.ui_state.interaction = CanvasInteraction::Idle;
     }
 
     #[test]

@@ -1462,9 +1462,9 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
                     v_divider(ui, &pal);
                     ui.label(
                         RichText::new(if is_pen {
-                            "Prévia ciano ao vivo · Alt: Cúspide · Duplo clique/Esc: Concluir"
+                            "Prévia curva ciano · Ctrl: Trava 15° · Clique no nó: Recolher alça"
                         } else {
-                            "Arraste p/ alça · Alt: Quebrar · C/S: Nó · Duplo clique/Esc: Concluir"
+                            "Clique: Canto · Arraste: Curva (sem prévia elástica) · C/S: Tipo"
                         })
                         .color(pal.ink_secondary)
                         .size(10.5),

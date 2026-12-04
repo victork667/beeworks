@@ -87,7 +87,12 @@ fn find_pen_auto_add_del_hit(
 
     for ent in &candidates {
         for (sp_idx, sp) in ent.path.subpaths.iter().enumerate() {
+            let last_idx = sp.nodes.len().saturating_sub(1);
             for (n_idx, n) in sp.nodes.iter().enumerate() {
+                // Keep open endpoints reserved for resuming the open curve
+                if !sp.closed && (n_idx == 0 || n_idx == last_idx) {
+                    continue;
+                }
                 if ui_state.camera.world_to_screen(n.pos, viewport).distance(pos) <= 9.5 {
                     let min_keep = if sp.closed { 3 } else { 2 };
                     if sp.nodes.len() > min_keep {
@@ -282,6 +287,29 @@ pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, snapped: Point2) {
     }
 }
 
+fn pen_constrain_point(
+    active_tool: ToolKind,
+    nodes: &[BezierNode],
+    pt: Point2,
+    ctrl_down: bool,
+) -> Point2 {
+    if active_tool != ToolKind::Pen || !ctrl_down {
+        return pt;
+    }
+    let Some(last) = nodes.last() else {
+        return pt;
+    };
+    let dx = pt.x - last.pos.x;
+    let dy = pt.y - last.pos.y;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 1e-4 {
+        return pt;
+    }
+    let step = std::f64::consts::PI / 12.0; // 15 deg
+    let ang = (dy.atan2(dx) / step).round() * step;
+    Point2::new(last.pos.x + len * ang.cos(), last.pos.y + len * ang.sin())
+}
+
 fn start_bezier_or_pen_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, snapped: Point2) {
     // Ctrl+Alt+Drag in Pen duplicates selected/clicked object rapidly (Corel Pen shortcut)
     if ctx.ui_state.active_tool == ToolKind::Pen
@@ -300,6 +328,8 @@ fn start_bezier_or_pen_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, snapped: Poin
         return;
     }
 
+    let active_tool = ctx.ui_state.active_tool;
+    let ctrl_down = ctx.ctrl_down;
     match &mut ctx.ui_state.interaction {
         CanvasInteraction::DrawingBezier {
             nodes,
@@ -322,7 +352,8 @@ fn start_bezier_or_pen_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, snapped: Poin
                 *dragging_handle = true;
                 *close_on_release = true;
             } else {
-                let mut n = BezierNode::corner(snapped);
+                let target_pt = pen_constrain_point(active_tool, nodes, snapped, ctrl_down);
+                let mut n = BezierNode::corner(target_pt);
                 if *force_next_cusp {
                     n.node_type = NodeType::Cusp;
                 } else {
@@ -333,7 +364,7 @@ fn start_bezier_or_pen_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, snapped: Poin
                     };
                 }
                 nodes.push(n);
-                *cur_world = snapped;
+                *cur_world = target_pt;
                 *dragging_handle = true;
                 *close_on_release = false;
                 *force_next_cusp = false;
@@ -618,6 +649,24 @@ pub fn clicked(ctx: &mut ToolInputCtx<'_>, pos: Pos2, world: Point2) {
 }
 
 fn handle_bezier_or_pen_click(ctx: &mut ToolInputCtx<'_>, pos: Pos2, world: Point2) {
+    if matches!(ctx.ui_state.interaction, CanvasInteraction::Idle) {
+        if let Some((ent_id, sp_idx, node_idx, _)) =
+            find_open_bezier_endpoint(ctx.app, ctx.ui_state, pos, ctx.viewport)
+        {
+            if load_open_curve_for_bezier(
+                ctx.app,
+                ctx.ui_state,
+                ent_id,
+                sp_idx,
+                node_idx,
+                world,
+                false,
+            ) {
+                return;
+            }
+        }
+    }
+
     // Pen AutoAddDel when clicking directly on existing path nodes/segments while Idle
     if ctx.ui_state.active_tool == ToolKind::Pen
         && matches!(ctx.ui_state.interaction, CanvasInteraction::Idle)
@@ -660,24 +709,7 @@ fn handle_bezier_or_pen_click(ctx: &mut ToolInputCtx<'_>, pos: Pos2, world: Poin
         }
     }
 
-    if matches!(ctx.ui_state.interaction, CanvasInteraction::Idle) {
-        if let Some((ent_id, sp_idx, node_idx, _)) =
-            find_open_bezier_endpoint(ctx.app, ctx.ui_state, pos, ctx.viewport)
-        {
-            if load_open_curve_for_bezier(
-                ctx.app,
-                ctx.ui_state,
-                ent_id,
-                sp_idx,
-                node_idx,
-                world,
-                false,
-            ) {
-                return;
-            }
-        }
-    }
-
+    let is_pen = ctx.ui_state.active_tool == ToolKind::Pen;
     match &mut ctx.ui_state.interaction {
         CanvasInteraction::DrawingBezier {
             nodes,
@@ -697,8 +729,28 @@ fn handle_bezier_or_pen_click(ctx: &mut ToolInputCtx<'_>, pos: Pos2, world: Poin
                 let target = *continue_target;
                 ctx.ui_state.interaction = CanvasInteraction::Idle;
                 commit_bezier_with_target(ctx.app, ctx.ui_state, taken, true, target);
+            } else if is_pen
+                && nodes.last().is_some_and(|n| {
+                    n.handle_out.is_some()
+                        && ctx
+                            .ui_state
+                            .camera
+                            .world_to_screen(n.pos, ctx.viewport)
+                            .distance(pos)
+                            <= 9.0
+                })
+            {
+                // Corel/Illustrator Pen: clicking back on the last anchor retracts its outgoing handle for a sharp corner
+                if let Some(last) = nodes.last_mut() {
+                    last.handle_out = None;
+                    last.node_type = NodeType::Cusp;
+                }
+                *force_next_cusp = false;
+                ctx.ui_state
+                    .notify(ToastLevel::Info, "Pen: alça de saída recolhida (canto).");
             } else {
-                let mut n = BezierNode::corner(world);
+                let target_pt = pen_constrain_point(ctx.ui_state.active_tool, nodes, world, ctx.ctrl_down);
+                let mut n = BezierNode::corner(target_pt);
                 n.node_type = if *force_next_cusp {
                     NodeType::Cusp
                 } else if *next_symmetric {
@@ -808,31 +860,31 @@ pub fn draw_overlay(
                     Stroke::new(1.7, preview_col),
                 );
             }
-            if !*dragging_handle {
+            let is_pen = ui_state.active_tool == ToolKind::Pen;
+            let preview_target = pen_constrain_point(ui_state.active_tool, nodes, *cur_world, ctrl_down);
+            // Live rubber-band curve preview belongs exclusively to Pen (classic CorelDRAW Bezier has no trailing band)
+            if is_pen && !*dragging_handle {
                 if let Some(last) = nodes.last() {
                     let preview_sp = SubPath {
-                        nodes: vec![*last, BezierNode::corner(*cur_world)],
+                        nodes: vec![*last, BezierNode::corner(preview_target)],
                         closed: false,
-                    };
-                    let seg_stroke = if ui_state.active_tool == ToolKind::Pen {
-                        Stroke::new(1.3, pal.state_preview)
-                    } else {
-                        Stroke::new(1.1, pal.state_preview.gamma_multiply(0.85))
                     };
                     draw_flat_polylines(
                         painter,
                         viewport,
                         &ui_state.camera,
-                        &[(preview_sp.flatten(0.2), false)],
+                        &[(preview_sp.flatten(0.15), false)],
                         None,
-                        seg_stroke,
+                        Stroke::new(1.8, pal.state_preview),
                     );
+                    let ts = ui_state.camera.world_to_screen(preview_target, viewport);
+                    painter.circle_stroke(ts, 4.5, Stroke::new(1.5, pal.state_preview));
                 }
             }
             // Highlight snap-to-close ring on node 0
             if nodes.len() >= 3 {
                 let p0s = ui_state.camera.world_to_screen(nodes[0].pos, viewport);
-                let cur_s = ui_state.camera.world_to_screen(*cur_world, viewport);
+                let cur_s = ui_state.camera.world_to_screen(preview_target, viewport);
                 if p0s.distance(cur_s) <= 12.0 {
                     painter.circle_stroke(p0s, 8.5, Stroke::new(2.0, pal.state_ready));
                 }
@@ -856,14 +908,26 @@ pub fn draw_overlay(
                     node_col,
                 );
             }
-            let mode_lbl = if ui_state.active_tool == ToolKind::Pen {
-                "Caneta (Pen) · Alt: Quebrar · C/S: Tipo · Esc: Finalizar"
+            let mode_lbl = if is_pen {
+                if let Some(last) = nodes.last() {
+                    let dist = last.pos.distance_to(preview_target) * f;
+                    let ang = (preview_target.y - last.pos.y)
+                        .atan2(preview_target.x - last.pos.x)
+                        .to_degrees();
+                    if ctrl_down {
+                        format!("Pen [Trava 15°] · {dist:.1} {u} · {ang:.0}°")
+                    } else {
+                        format!("Pen · {dist:.1} {u} · {ang:.1}° · Clique no nó: Recolher alça")
+                    }
+                } else {
+                    "Caneta (Pen) · Prévia ao vivo · Esc: Fim".to_string()
+                }
             } else if *force_next_cusp {
-                "Bézier [Cúspide] · Arraste: Curva · Enter: Fim"
+                "Bézier [Cúspide] · Arraste: Curva · Enter: Fim".to_string()
             } else {
-                "Bézier · C: Cúspide · S: Simetr. · Alt: Quebrar · Enter: Fim"
+                "Bézier · C: Cúspide · S: Simetr. · Alt: Quebrar · Enter: Fim".to_string()
             };
-            draw_live_hud(ui, painter, mode_lbl);
+            draw_live_hud(ui, painter, &mode_lbl);
         }
         CanvasInteraction::DrawingFreehand { segments, cur_world } => {
             let mut first_pt = None;
@@ -955,13 +1019,25 @@ pub fn draw_overlay(
                         match hit {
                             PenHoverHit::DeleteNode { pos, .. } => {
                                 let sp = ui_state.camera.world_to_screen(pos, viewport);
-                                painter.circle_stroke(sp, 7.5, Stroke::new(1.8, pal.gold_hover));
-                                draw_live_hud(ui, painter, "Pen: Clique p/ Excluir Nó");
+                                painter.circle_stroke(sp, 8.5, Stroke::new(1.8, pal.gold_hover));
+                                painter.line_segment(
+                                    [Pos2::new(sp.x - 4.0, sp.y), Pos2::new(sp.x + 4.0, sp.y)],
+                                    Stroke::new(2.0, pal.gold_hover),
+                                );
+                                draw_live_hud(ui, painter, "Pen (-): Excluir Nó");
                             }
                             PenHoverHit::InsertOnSeg { pos, .. } => {
                                 let sp = ui_state.camera.world_to_screen(pos, viewport);
-                                painter.circle_stroke(sp, 7.0, Stroke::new(1.8, pal.state_ready));
-                                draw_live_hud(ui, painter, "Pen: Clique p/ Inserir Nó");
+                                painter.circle_stroke(sp, 8.0, Stroke::new(1.8, pal.state_ready));
+                                painter.line_segment(
+                                    [Pos2::new(sp.x - 4.0, sp.y), Pos2::new(sp.x + 4.0, sp.y)],
+                                    Stroke::new(1.8, pal.state_ready),
+                                );
+                                painter.line_segment(
+                                    [Pos2::new(sp.x, sp.y - 4.0), Pos2::new(sp.x, sp.y + 4.0)],
+                                    Stroke::new(1.8, pal.state_ready),
+                                );
+                                draw_live_hud(ui, painter, "Pen (+): Inserir Nó");
                             }
                         }
                     }
