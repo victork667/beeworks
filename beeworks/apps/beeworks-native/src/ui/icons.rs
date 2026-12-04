@@ -51,6 +51,26 @@ pub enum StdIcon {
     DownloadArrow,
     PlayArrow,
     PauseBars,
+    NodeAdd,
+    NodeDel,
+    NodeCusp,
+    NodeSmooth,
+    NodeSymmetrical,
+    SegLine,
+    SegCurve,
+    PathClose,
+    PathBreak,
+    PathReverse,
+    PathStartNode,
+    AlignNodesH,
+    AlignNodesV,
+    DistributeH,
+    DistributeV,
+    AutoReduce,
+    ElasticMode,
+    CornerFillet,
+    CornerChamfer,
+    CornerScallop,
 }
 
 pub fn draw_bee_hex(
@@ -689,6 +709,261 @@ pub fn draw_std_icon(
                 0.5,
                 col,
             );
+        }
+        StdIcon::NodeAdd => {
+            let p0 = Pos2::new(c.x - s * 0.72, c.y + s * 0.35);
+            let pm = Pos2::new(c.x - s * 0.1, c.y - s * 0.2);
+            let p1 = Pos2::new(c.x + s * 0.55, c.y - s * 0.45);
+            painter.add(egui::Shape::line(vec![p0, pm, p1], st));
+            painter.rect_filled(Rect::from_center_size(pm, Vec2::splat(3.6)), 0.5, accent_gold);
+            let pc = Pos2::new(c.x + s * 0.45, c.y + s * 0.42);
+            painter.line_segment(
+                [Pos2::new(pc.x - s * 0.28, pc.y), Pos2::new(pc.x + s * 0.28, pc.y)],
+                Stroke::new(1.4, pal.state_ready),
+            );
+            painter.line_segment(
+                [Pos2::new(pc.x, pc.y - s * 0.28), Pos2::new(pc.x, pc.y + s * 0.28)],
+                Stroke::new(1.4, pal.state_ready),
+            );
+        }
+        StdIcon::NodeDel => {
+            let p0 = Pos2::new(c.x - s * 0.72, c.y + s * 0.35);
+            let pm = Pos2::new(c.x - s * 0.1, c.y - s * 0.2);
+            let p1 = Pos2::new(c.x + s * 0.55, c.y - s * 0.45);
+            painter.add(egui::Shape::line(vec![p0, pm, p1], st));
+            painter.rect_filled(Rect::from_center_size(pm, Vec2::splat(3.6)), 0.5, pal.ink_muted);
+            let pc = Pos2::new(c.x + s * 0.45, c.y + s * 0.42);
+            painter.line_segment(
+                [Pos2::new(pc.x - s * 0.3, pc.y), Pos2::new(pc.x + s * 0.3, pc.y)],
+                Stroke::new(1.5, accent_gold),
+            );
+        }
+        StdIcon::NodeCusp => {
+            let a = Pos2::new(c.x - s * 0.65, c.y + s * 0.55);
+            let apex = Pos2::new(c.x, c.y - s * 0.42);
+            let b = Pos2::new(c.x + s * 0.65, c.y + s * 0.55);
+            painter.add(egui::Shape::line(vec![a, apex, b], st));
+            painter.rect_filled(Rect::from_center_size(apex, Vec2::splat(4.0)), 0.0, accent_gold);
+        }
+        StdIcon::NodeSmooth => {
+            let apex = Pos2::new(c.x, c.y - s * 0.05);
+            let mut arc = Vec::with_capacity(9);
+            for i in 0..=8 {
+                let t = i as f32 / 8.0;
+                let x = c.x - s * 0.68 + t * s * 1.36;
+                let y = c.y - s * 0.05 + (t - 0.5).powi(2) * s * 2.1;
+                arc.push(Pos2::new(x, y));
+            }
+            painter.add(egui::Shape::line(arc, st));
+            painter.line_segment(
+                [Pos2::new(apex.x - s * 0.55, apex.y - s * 0.38), Pos2::new(apex.x + s * 0.35, apex.y - s * 0.38)],
+                Stroke::new(1.1, pal.state_preview),
+            );
+            painter.circle_filled(Pos2::new(apex.x, apex.y - s * 0.08), 2.4, accent_gold);
+        }
+        StdIcon::NodeSymmetrical => {
+            let apex = Pos2::new(c.x, c.y - s * 0.08);
+            let mut arc = Vec::with_capacity(9);
+            for i in 0..=8 {
+                let t = i as f32 / 8.0;
+                let x = c.x - s * 0.68 + t * s * 1.36;
+                let y = c.y - s * 0.08 + (t - 0.5).powi(2) * s * 2.2;
+                arc.push(Pos2::new(x, y));
+            }
+            painter.add(egui::Shape::line(arc, st));
+            painter.line_segment(
+                [Pos2::new(apex.x - s * 0.55, apex.y - s * 0.36), Pos2::new(apex.x + s * 0.55, apex.y - s * 0.36)],
+                Stroke::new(1.1, pal.state_ready),
+            );
+            painter.circle_filled(Pos2::new(apex.x - s * 0.55, apex.y - s * 0.36), 1.8, pal.state_ready);
+            painter.circle_filled(Pos2::new(apex.x + s * 0.55, apex.y - s * 0.36), 1.8, pal.state_ready);
+            painter.circle_filled(Pos2::new(apex.x, apex.y - s * 0.08), 2.4, accent_gold);
+        }
+        StdIcon::SegLine => {
+            let a = Pos2::new(c.x - s * 0.62, c.y + s * 0.55);
+            let b = Pos2::new(c.x + s * 0.62, c.y - s * 0.55);
+            painter.line_segment([a, b], st);
+            painter.rect_filled(Rect::from_center_size(a, Vec2::splat(3.4)), 0.0, col);
+            painter.rect_filled(Rect::from_center_size(b, Vec2::splat(3.4)), 0.0, col);
+        }
+        StdIcon::SegCurve => {
+            let a = Pos2::new(c.x - s * 0.62, c.y + s * 0.55);
+            let b = Pos2::new(c.x + s * 0.62, c.y - s * 0.55);
+            let mut pts = Vec::with_capacity(11);
+            for i in 0..=10 {
+                let t = i as f32 / 10.0;
+                let u = 1.0 - t;
+                let c1 = Pos2::new(c.x - s * 0.55, c.y - s * 0.45);
+                let c2 = Pos2::new(c.x + s * 0.55, c.y + s * 0.45);
+                let x = u.powi(3) * a.x + 3.0 * u * u * t * c1.x + 3.0 * u * t * t * c2.x + t.powi(3) * b.x;
+                let y = u.powi(3) * a.y + 3.0 * u * u * t * c1.y + 3.0 * u * t * t * c2.y + t.powi(3) * b.y;
+                pts.push(Pos2::new(x, y));
+            }
+            painter.add(egui::Shape::line(pts, Stroke::new(1.3, pal.state_preview)));
+            painter.rect_filled(Rect::from_center_size(a, Vec2::splat(3.2)), 0.0, col);
+            painter.rect_filled(Rect::from_center_size(b, Vec2::splat(3.2)), 0.0, col);
+        }
+        StdIcon::PathClose => {
+            let a = Pos2::new(c.x - s * 0.55, c.y + s * 0.45);
+            let t = Pos2::new(c.x, c.y - s * 0.62);
+            let b = Pos2::new(c.x + s * 0.55, c.y + s * 0.45);
+            painter.add(egui::Shape::line(vec![a, t, b], st));
+            painter.line_segment([a, b], Stroke::new(1.5, pal.state_ready));
+            painter.rect_filled(Rect::from_center_size(a, Vec2::splat(3.2)), 0.0, accent_gold);
+            painter.rect_filled(Rect::from_center_size(b, Vec2::splat(3.2)), 0.0, accent_gold);
+        }
+        StdIcon::PathBreak => {
+            let l1 = Pos2::new(c.x - s * 0.7, c.y + s * 0.3);
+            let l2 = Pos2::new(c.x - s * 0.16, c.y - s * 0.25);
+            let r1 = Pos2::new(c.x + s * 0.16, c.y + s * 0.25);
+            let r2 = Pos2::new(c.x + s * 0.7, c.y - s * 0.3);
+            painter.line_segment([l1, l2], st);
+            painter.line_segment([r1, r2], st);
+            painter.rect_filled(Rect::from_center_size(l2, Vec2::splat(3.4)), 0.0, accent_gold);
+            painter.rect_filled(Rect::from_center_size(r1, Vec2::splat(3.4)), 0.0, pal.state_preview);
+        }
+        StdIcon::PathReverse => {
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.62, c.y - s * 0.25), Pos2::new(c.x + s * 0.55, c.y - s * 0.25)],
+                Stroke::new(1.3, pal.state_preview),
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + s * 0.25, c.y - s * 0.52), Pos2::new(c.x + s * 0.58, c.y - s * 0.25)],
+                Stroke::new(1.3, pal.state_preview),
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.55, c.y + s * 0.28), Pos2::new(c.x + s * 0.62, c.y + s * 0.28)],
+                Stroke::new(1.3, accent_gold),
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.25, c.y + s * 0.55), Pos2::new(c.x - s * 0.58, c.y + s * 0.28)],
+                Stroke::new(1.3, accent_gold),
+            );
+        }
+        StdIcon::PathStartNode => {
+            let p0 = Pos2::new(c.x - s * 0.55, c.y + s * 0.45);
+            let p1 = Pos2::new(c.x + s * 0.65, c.y - s * 0.35);
+            painter.line_segment([p0, p1], st);
+            let diamond = vec![
+                Pos2::new(p0.x, p0.y - 3.6),
+                Pos2::new(p0.x + 3.6, p0.y),
+                Pos2::new(p0.x, p0.y + 3.6),
+                Pos2::new(p0.x - 3.6, p0.y),
+            ];
+            painter.add(egui::Shape::convex_polygon(diamond, pal.state_ready, Stroke::NONE));
+            painter.circle_stroke(p0, 5.2, Stroke::new(1.1, pal.state_ready));
+        }
+        StdIcon::AlignNodesH => {
+            painter.line_segment(
+                [Pos2::new(c.x - s * 0.78, c.y), Pos2::new(c.x + s * 0.78, c.y)],
+                Stroke::new(1.1, pal.state_preview),
+            );
+            for dx in [-0.45, 0.45] {
+                let p = Pos2::new(c.x + s * dx, c.y);
+                painter.rect_filled(Rect::from_center_size(p, Vec2::splat(4.0)), 0.0, accent_gold);
+            }
+        }
+        StdIcon::AlignNodesV => {
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - s * 0.78), Pos2::new(c.x, c.y + s * 0.78)],
+                Stroke::new(1.1, pal.state_preview),
+            );
+            for dy in [-0.45, 0.45] {
+                let p = Pos2::new(c.x, c.y + s * dy);
+                painter.rect_filled(Rect::from_center_size(p, Vec2::splat(4.0)), 0.0, accent_gold);
+            }
+        }
+        StdIcon::DistributeH => {
+            for (dx, cfill) in [(-0.56, col), (0.0, accent_gold), (0.56, col)] {
+                painter.line_segment(
+                    [Pos2::new(c.x + s * dx, c.y - s * 0.65), Pos2::new(c.x + s * dx, c.y + s * 0.65)],
+                    Stroke::new(1.0, pal.state_preview.gamma_multiply(0.75)),
+                );
+                painter.rect_filled(
+                    Rect::from_center_size(Pos2::new(c.x + s * dx, c.y), Vec2::splat(3.5)),
+                    0.0,
+                    cfill,
+                );
+            }
+        }
+        StdIcon::DistributeV => {
+            for (dy, cfill) in [(-0.56, col), (0.0, accent_gold), (0.56, col)] {
+                painter.line_segment(
+                    [Pos2::new(c.x - s * 0.65, c.y + s * dy), Pos2::new(c.x + s * 0.65, c.y + s * dy)],
+                    Stroke::new(1.0, pal.state_preview.gamma_multiply(0.75)),
+                );
+                painter.rect_filled(
+                    Rect::from_center_size(Pos2::new(c.x, c.y + s * dy), Vec2::splat(3.5)),
+                    0.0,
+                    cfill,
+                );
+            }
+        }
+        StdIcon::AutoReduce => {
+            let pts = vec![
+                Pos2::new(c.x - s * 0.7, c.y + s * 0.45),
+                Pos2::new(c.x, c.y - s * 0.45),
+                Pos2::new(c.x + s * 0.7, c.y + s * 0.1),
+            ];
+            painter.add(egui::Shape::line(pts, st));
+            painter.rect_filled(Rect::from_center_size(Pos2::new(c.x - s * 0.7, c.y + s * 0.45), Vec2::splat(3.2)), 0.0, accent_gold);
+            painter.rect_filled(Rect::from_center_size(Pos2::new(c.x + s * 0.7, c.y + s * 0.1), Vec2::splat(3.2)), 0.0, accent_gold);
+            painter.circle_stroke(Pos2::new(c.x, c.y - s * 0.45), 2.4, Stroke::new(1.1, pal.state_preview));
+        }
+        StdIcon::ElasticMode => {
+            let mut pts = Vec::with_capacity(11);
+            for i in 0..=10 {
+                let t = i as f32 / 10.0;
+                let x = c.x - s * 0.7 + t * s * 1.4;
+                let y = c.y + s * 0.35 - (t * std::f32::consts::PI).sin() * s * 0.78;
+                pts.push(Pos2::new(x, y));
+            }
+            painter.add(egui::Shape::line(pts, Stroke::new(1.4, pal.state_preview)));
+            painter.rect_filled(Rect::from_center_size(Pos2::new(c.x, c.y - s * 0.43), Vec2::splat(3.8)), 0.0, accent_gold);
+        }
+        StdIcon::CornerFillet => {
+            let p_l = Pos2::new(c.x - s * 0.65, c.y + s * 0.62);
+            let p_a = Pos2::new(c.x - s * 0.65, c.y + s * 0.05);
+            let p_b = Pos2::new(c.x + s * 0.05, c.y - s * 0.62);
+            let p_r = Pos2::new(c.x + s * 0.65, c.y - s * 0.62);
+            let mut pts = vec![p_l, p_a];
+            for i in 1..5 {
+                let ang = std::f32::consts::PI + (i as f32 / 5.0) * std::f32::consts::FRAC_PI_2;
+                let cx = c.x + s * 0.05;
+                let cy = c.y + s * 0.05;
+                pts.push(Pos2::new(cx + s * 0.68 * ang.cos(), cy + s * 0.68 * ang.sin()));
+            }
+            pts.push(p_b);
+            pts.push(p_r);
+            painter.add(egui::Shape::line(pts, st));
+        }
+        StdIcon::CornerChamfer => {
+            let pts = vec![
+                Pos2::new(c.x - s * 0.65, c.y + s * 0.62),
+                Pos2::new(c.x - s * 0.65, c.y - s * 0.05),
+                Pos2::new(c.x - s * 0.05, c.y - s * 0.62),
+                Pos2::new(c.x + s * 0.65, c.y - s * 0.62),
+            ];
+            painter.add(egui::Shape::line(pts, st));
+        }
+        StdIcon::CornerScallop => {
+            let p_l = Pos2::new(c.x - s * 0.65, c.y + s * 0.62);
+            let p_a = Pos2::new(c.x - s * 0.65, c.y + s * 0.05);
+            let p_b = Pos2::new(c.x + s * 0.05, c.y - s * 0.62);
+            let p_r = Pos2::new(c.x + s * 0.65, c.y - s * 0.62);
+            let mut pts = vec![p_l, p_a];
+            let corner_x = c.x - s * 0.65;
+            let corner_y = c.y - s * 0.62;
+            for i in 1..5 {
+                let ang = std::f32::consts::FRAC_PI_2 * (1.0 - i as f32 / 5.0);
+                pts.push(Pos2::new(
+                    corner_x + s * 0.68 * ang.cos(),
+                    corner_y + s * 0.68 * ang.sin(),
+                ));
+            }
+            pts.push(p_b);
+            pts.push(p_r);
+            painter.add(egui::Shape::line(pts, st));
         }
     }
 }

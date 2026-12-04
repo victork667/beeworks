@@ -7,7 +7,8 @@ use crate::ui::icons::{draw_origin_reticle, draw_tool_icon};
 use crate::ui_state::{CanvasInteraction, ToolKind, UiState};
 use bw_app::{AppState, MoveCanvasDimReq, UpsertCanvasDimReq};
 use bw_cad::{
-    move_node_handle, move_nodes_batch, rectangle_with_4_radii, BBox2, Point2, SnapKind,
+    move_node_handle_mirror, move_nodes_edited, rectangle_with_4_radii_styled, BBox2, Point2,
+    SnapKind,
 };
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Stroke, Vec2};
 
@@ -330,6 +331,7 @@ fn draw_transient_node_preview(
             entity_id,
             origin_world,
             cur_world,
+            ..
         } => doc.entity(*entity_id).map(|ent| {
             let mut p = ent.path.clone();
             let dx = cur_world.x - origin_world.x;
@@ -347,7 +349,14 @@ fn draw_transient_node_preview(
                     .map(|&(_, sp, ni)| (sp, ni))
                     .collect()
             };
-            let _ = move_nodes_batch(&mut p, &pairs, dx, dy);
+            let _ = move_nodes_edited(
+                &mut p,
+                &pairs,
+                dx,
+                dy,
+                ui_state.node_mirror_axis,
+                ui_state.node_elastic_mode,
+            );
             p
         }),
         CanvasInteraction::DraggingBezierHandle {
@@ -358,16 +367,32 @@ fn draw_transient_node_preview(
             cur_pos,
         } => doc.entity(*entity_id).map(|ent| {
             let mut p = ent.path.clone();
-            let _ = move_node_handle(&mut p, *subpath_idx, *node_idx, *is_out, *cur_pos);
+            let _ = move_node_handle_mirror(
+                &mut p,
+                *subpath_idx,
+                *node_idx,
+                *is_out,
+                *cur_pos,
+                ui_state.node_mirror_axis,
+            );
             p
         }),
         CanvasInteraction::DraggingCornerHandle {
             entity_id,
             cur_radii,
+            style,
             ..
         } => doc.entity(*entity_id).and_then(|ent| {
             let bb = ent.path.bbox(0.05)?;
-            rectangle_with_4_radii(bb.min_x, bb.min_y, bb.width(), bb.height(), *cur_radii).ok()
+            rectangle_with_4_radii_styled(
+                bb.min_x,
+                bb.min_y,
+                bb.width(),
+                bb.height(),
+                *cur_radii,
+                *style,
+            )
+            .ok()
         }),
         _ => None,
     };

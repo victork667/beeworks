@@ -5,12 +5,12 @@ use crate::ui_state::{
     ViewBookmark,
 };
 use bw_app::{
-    AlignOpDto, AlignReq, Anchor9Dto, AppState, BooleanOpDto, BooleanReq, CommitNodeEditReq,
-    CreateTabReq, FilletCornersReq, LoadProjectPathReq, NodeEditOp, NodeTopologyOp,
-    NodeTopologyReq, OffsetReq, PasteReq, QuickConstraintOp, QuickConstraintReq,
+    AlignOpDto, AlignReq, Anchor9Dto, AppState, ApplyNodeBatchReq, BooleanOpDto, BooleanReq,
+    CommitNodeEditReq, CreateTabReq, FilletCornersReq, LoadProjectPathReq, NodeBatchOp, NodeEditOp,
+    NodeTopologyOp, NodeTopologyReq, OffsetReq, PasteReq, QuickConstraintOp, QuickConstraintReq,
     SaveProjectPathReq, SetBedSizeReq, SetBoundsReq,
 };
-use bw_cad::EllipseMode;
+use bw_cad::{CornerStyle, EllipseMode, NodeMirrorAxis};
 use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 use std::collections::HashMap;
 
@@ -1808,13 +1808,33 @@ pub fn show_property_bar(ui: &mut egui::Ui, app: &mut AppState, ui_state: &mut U
             )
             .on_hover_text("Valores de canto divergentes na seleção");
         }
-        let single_has_cr = ui_state.selected_ids.len() == 1
-            && app
-                .active_tab()
+        let single_ent_ref = if ui_state.selected_ids.len() == 1 {
+            app.active_tab()
                 .doc
                 .entities
                 .iter()
-                .any(|e| e.id == ui_state.selected_ids[0] && e.corner_radii.is_some());
+                .find(|e| e.id == ui_state.selected_ids[0])
+        } else {
+            None
+        };
+        let single_has_cr = single_ent_ref
+            .map(|e| e.corner_radii.is_some())
+            .unwrap_or(false);
+        if single_has_cr {
+            let cur_style = single_ent_ref
+                .map(|e| e.corner_style)
+                .unwrap_or(CornerStyle::Fillet);
+            for (style, icon, tip) in [
+                (CornerStyle::Fillet, StdIcon::CornerFillet, "Canto Arredondado (Fillet)"),
+                (CornerStyle::Scallop, StdIcon::CornerScallop, "Canto Côncavo (Scallop)"),
+                (CornerStyle::Chamfer, StdIcon::CornerChamfer, "Canto Chanfrado (Chamfer)"),
+            ] {
+                if icon_toggle_btn(ui, &pal, icon, cur_style == style, true, tip) {
+                    let _ = app.apply_corner_style(&ui_state.selected_ids, style);
+                    ui_state.node_corner_style = style;
+                }
+            }
+        }
         if single_has_cr
             && icon_toggle_btn(
                 ui,
@@ -2057,15 +2077,121 @@ fn show_node_edit_props(
 
     let node_sel = ui_state.selected_node;
     let seg_sel = ui_state.selected_seg.or(node_sel);
-    let has_ent = !ui_state.selected_ids.is_empty();
+    let target_ent = node_sel
+        .map(|n| n.0)
+        .or_else(|| ui_state.selected_ids.first().copied());
+    let has_ent = target_ent.is_some();
 
-    ui.label(RichText::new("Tipo:").color(pal.ink_muted).size(10.5));
-    for (nt, lbl) in [
-        (bw_cad::NodeType::Cusp, "Cúspide"),
-        (bw_cad::NodeType::Smooth, "Suave"),
-        (bw_cad::NodeType::Symmetrical, "Simétrico"),
+    let selected_pairs: Vec<(usize, usize)> = if let Some(eid) = target_ent {
+        if ui_state.selected_nodes.is_empty() {
+            node_sel
+                .filter(|&(id, _, _)| id == eid)
+                .map(|(_, sp, ni)| vec![(sp, ni)])
+                .unwrap_or_default()
+        } else {
+            ui_state
+                .selected_nodes
+                .iter()
+                .filter(|&&(id, _, _)| id == eid)
+                .map(|&(_, sp, ni)| (sp, ni))
+                .collect()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let active_node_type = node_sel.and_then(|(eid, sp, ni)| {
+        app.active_tab()
+            .doc
+            .entity(eid)
+            .and_then(|e| e.path.subpaths.get(sp))
+            .and_then(|s| s.nodes.get(ni))
+            .map(|n| n.node_type)
+    });
+
+    // Adicionar / Excluir Nós
+    if icon_btn(
+        ui,
+        pal,
+        StdIcon::NodeAdd,
+        seg_sel.is_some(),
+        "Adicionar Nó no Ponto Médio do Segmento",
+    ) {
+        if let Some((entity_id, subpath_idx, seg_idx)) = seg_sel {
+            let _ = app.commit_node_edit(CommitNodeEditReq {
+                entity_id,
+                edit: NodeEditOp::InsertNode {
+                    subpath_idx,
+                    seg_idx,
+                    t: 0.5,
+                },
+            });
+        }
+    }
+    if icon_btn(
+        ui,
+        pal,
+        StdIcon::NodeDel,
+        !selected_pairs.is_empty(),
+        "Excluir Nós Selecionados (Del)",
+    ) {
+        if let Some(entity_id) = target_ent {
+            let _ = app.apply_node_batch(ApplyNodeBatchReq {
+                entity_id,
+                nodes: selected_pairs.clone(),
+                op: NodeBatchOp::DeleteBatch,
+            });
+            ui_state.selected_nodes.clear();
+            ui_state.selected_node = None;
+        }
+    }
+
+    v_divider(ui, pal);
+    // Segmento: Linha / Curva
+    if icon_btn(
+        ui,
+        pal,
+        StdIcon::SegLine,
+        seg_sel.is_some(),
+        "Converter Segmento em Linha Reta",
+    ) {
+        if let Some((entity_id, subpath_idx, seg_idx)) = seg_sel {
+            let _ = app.commit_node_edit(CommitNodeEditReq {
+                entity_id,
+                edit: NodeEditOp::SegmentToLine { subpath_idx, seg_idx },
+            });
+        }
+    }
+    if icon_btn(
+        ui,
+        pal,
+        StdIcon::SegCurve,
+        seg_sel.is_some(),
+        "Converter Segmento em Curva Bézier",
+    ) {
+        if let Some((entity_id, subpath_idx, seg_idx)) = seg_sel {
+            let _ = app.commit_node_edit(CommitNodeEditReq {
+                entity_id,
+                edit: NodeEditOp::SegmentToCurve { subpath_idx, seg_idx },
+            });
+        }
+    }
+
+    v_divider(ui, pal);
+    // Tipo do Nó: Cúspide / Suave / Simétrico
+    for (nt, icon, tip) in [
+        (bw_cad::NodeType::Cusp, StdIcon::NodeCusp, "Nó Cúspide (quinas independentes)"),
+        (bw_cad::NodeType::Smooth, StdIcon::NodeSmooth, "Nó Suave (tangência alinhada)"),
+        (bw_cad::NodeType::Symmetrical, StdIcon::NodeSymmetrical, "Nó Simétrico (alças iguais)"),
     ] {
-        if ui.add_enabled(node_sel.is_some(), egui::Button::new(lbl).small()).clicked() {
+        if icon_toggle_btn(
+            ui,
+            pal,
+            icon,
+            active_node_type == Some(nt),
+            node_sel.is_some(),
+            tip,
+        ) {
             if let Some((ent_id, sp_idx, n_idx)) = node_sel {
                 let _ = app.commit_node_edit(CommitNodeEditReq {
                     entity_id: ent_id,
@@ -2080,57 +2206,30 @@ fn show_node_edit_props(
     }
 
     v_divider(ui, pal);
-    ui.label(RichText::new("Segmento:").color(pal.ink_muted).size(10.5));
-    if ui.add_enabled(seg_sel.is_some(), egui::Button::new("Linha").small()).clicked() {
-        if let Some((entity_id, subpath_idx, seg_idx)) = seg_sel {
-            let _ = app.commit_node_edit(CommitNodeEditReq {
-                entity_id,
-                edit: NodeEditOp::SegmentToLine { subpath_idx, seg_idx },
+    // Contorno / Topologia Laser
+    if icon_btn(
+        ui,
+        pal,
+        StdIcon::PathClose,
+        has_ent,
+        "Fechar Curva / Contorno Aberto",
+    ) {
+        if let Some(ent_id) = target_ent {
+            let _ = app.node_topology_op(NodeTopologyReq {
+                entity_id: ent_id,
+                subpath_idx: node_sel.map(|n| n.1).unwrap_or(0),
+                node_idx: node_sel.map(|n| n.2).unwrap_or(0),
+                op: NodeTopologyOp::Close,
             });
         }
     }
-    if ui.add_enabled(seg_sel.is_some(), egui::Button::new("Curva").small()).clicked() {
-        if let Some((entity_id, subpath_idx, seg_idx)) = seg_sel {
-            let _ = app.commit_node_edit(CommitNodeEditReq {
-                entity_id,
-                edit: NodeEditOp::SegmentToCurve { subpath_idx, seg_idx },
-            });
-        }
-    }
-    if ui.add_enabled(seg_sel.is_some(), egui::Button::new("+ Nó").small()).clicked() {
-        if let Some((entity_id, subpath_idx, seg_idx)) = seg_sel {
-            let _ = app.commit_node_edit(CommitNodeEditReq {
-                entity_id,
-                edit: NodeEditOp::InsertNode {
-                    subpath_idx,
-                    seg_idx,
-                    t: 0.5,
-                },
-            });
-        }
-    }
-    if ui.add_enabled(node_sel.is_some(), egui::Button::new("- Nó").small()).clicked() {
-        if let Some((entity_id, subpath_idx, node_idx)) = node_sel {
-            let _ = app.commit_node_edit(CommitNodeEditReq {
-                entity_id,
-                edit: NodeEditOp::DeleteNode { subpath_idx, node_idx },
-            });
-            ui_state.selected_node = None;
-        }
-    }
-
-    v_divider(ui, pal);
-    ui.label(RichText::new("Contorno:").color(pal.ink_muted).size(10.5));
-    if ui.add_enabled(has_ent, egui::Button::new("Fechar").small()).clicked() {
-        let ent_id = node_sel.map(|n| n.0).unwrap_or(ui_state.selected_ids[0]);
-        let _ = app.node_topology_op(NodeTopologyReq {
-            entity_id: ent_id,
-            subpath_idx: node_sel.map(|n| n.1).unwrap_or(0),
-            node_idx: node_sel.map(|n| n.2).unwrap_or(0),
-            op: NodeTopologyOp::Close,
-        });
-    }
-    if ui.add_enabled(node_sel.is_some(), egui::Button::new("Quebrar").small()).clicked() {
+    if icon_btn(
+        ui,
+        pal,
+        StdIcon::PathBreak,
+        node_sel.is_some(),
+        "Quebrar Curva no Nó Selecionado",
+    ) {
         if let Some((entity_id, subpath_idx, node_idx)) = node_sel {
             let _ = app.node_topology_op(NodeTopologyReq {
                 entity_id,
@@ -2140,22 +2239,29 @@ fn show_node_edit_props(
             });
         }
     }
-    if ui.add_enabled(has_ent, egui::Button::new("Inverter").small()).clicked() {
-        let ent_id = node_sel.map(|n| n.0).unwrap_or(ui_state.selected_ids[0]);
-        let _ = app.node_topology_op(NodeTopologyReq {
-            entity_id: ent_id,
-            subpath_idx: node_sel.map(|n| n.1).unwrap_or(0),
-            node_idx: 0,
-            op: NodeTopologyOp::Reverse,
-        });
+    if icon_btn(
+        ui,
+        pal,
+        StdIcon::PathReverse,
+        has_ent,
+        "Inverter Direção do Percurso Laser",
+    ) {
+        if let Some(ent_id) = target_ent {
+            let _ = app.node_topology_op(NodeTopologyReq {
+                entity_id: ent_id,
+                subpath_idx: node_sel.map(|n| n.1).unwrap_or(0),
+                node_idx: 0,
+                op: NodeTopologyOp::Reverse,
+            });
+        }
     }
-    if ui
-        .add_enabled(
-            node_sel.is_some(),
-            egui::Button::new(RichText::new("★ Início").color(pal.gold_hover)).small(),
-        )
-        .clicked()
-    {
+    if icon_btn(
+        ui,
+        pal,
+        StdIcon::PathStartNode,
+        node_sel.is_some(),
+        "Definir Nó Inicial de Entrada do Laser",
+    ) {
         if let Some((entity_id, subpath_idx, node_idx)) = node_sel {
             let _ = app.node_topology_op(NodeTopologyReq {
                 entity_id,
@@ -2163,6 +2269,166 @@ fn show_node_edit_props(
                 node_idx,
                 op: NodeTopologyOp::SetStartNode,
             });
+        }
+    }
+
+    v_divider(ui, pal);
+    // Alinhar e Distribuir Nós em Lote
+    let can_align = selected_pairs.len() >= 2;
+    let can_dist = selected_pairs.len() >= 3;
+    if icon_btn(ui, pal, StdIcon::AlignNodesH, can_align, "Alinhar Nós na Horizontal (Y)") {
+        if let Some(entity_id) = target_ent {
+            let _ = app.apply_node_batch(ApplyNodeBatchReq {
+                entity_id,
+                nodes: selected_pairs.clone(),
+                op: NodeBatchOp::AlignHorizontal,
+            });
+        }
+    }
+    if icon_btn(ui, pal, StdIcon::AlignNodesV, can_align, "Alinhar Nós na Vertical (X)") {
+        if let Some(entity_id) = target_ent {
+            let _ = app.apply_node_batch(ApplyNodeBatchReq {
+                entity_id,
+                nodes: selected_pairs.clone(),
+                op: NodeBatchOp::AlignVertical,
+            });
+        }
+    }
+    if icon_btn(ui, pal, StdIcon::DistributeH, can_dist, "Distribuir Nós Horizontalmente") {
+        if let Some(entity_id) = target_ent {
+            let _ = app.apply_node_batch(ApplyNodeBatchReq {
+                entity_id,
+                nodes: selected_pairs.clone(),
+                op: NodeBatchOp::DistributeHorizontal,
+            });
+        }
+    }
+    if icon_btn(ui, pal, StdIcon::DistributeV, can_dist, "Distribuir Nós Verticalmente") {
+        if let Some(entity_id) = target_ent {
+            let _ = app.apply_node_batch(ApplyNodeBatchReq {
+                entity_id,
+                nodes: selected_pairs.clone(),
+                op: NodeBatchOp::DistributeVertical,
+            });
+        }
+    }
+
+    v_divider(ui, pal);
+    // Espelho Simétrico e Modo Elástico
+    let mh_on = matches!(
+        ui_state.node_mirror_axis,
+        NodeMirrorAxis::Horizontal | NodeMirrorAxis::Both
+    );
+    let mv_on = matches!(
+        ui_state.node_mirror_axis,
+        NodeMirrorAxis::Vertical | NodeMirrorAxis::Both
+    );
+    if icon_toggle_btn(
+        ui,
+        pal,
+        StdIcon::MirrorH,
+        mh_on,
+        true,
+        "Espelhar Nós Horizontalmente (eixo vertical central)",
+    ) {
+        ui_state.node_mirror_axis = match (mh_on, mv_on) {
+            (false, false) => NodeMirrorAxis::Horizontal,
+            (false, true) => NodeMirrorAxis::Both,
+            (true, false) => NodeMirrorAxis::None,
+            (true, true) => NodeMirrorAxis::Vertical,
+        };
+    }
+    if icon_toggle_btn(
+        ui,
+        pal,
+        StdIcon::MirrorV,
+        mv_on,
+        true,
+        "Espelhar Nós Verticalmente (eixo horizontal central)",
+    ) {
+        ui_state.node_mirror_axis = match (mh_on, mv_on) {
+            (false, false) => NodeMirrorAxis::Vertical,
+            (true, false) => NodeMirrorAxis::Both,
+            (false, true) => NodeMirrorAxis::None,
+            (true, true) => NodeMirrorAxis::Horizontal,
+        };
+    }
+    if icon_toggle_btn(
+        ui,
+        pal,
+        StdIcon::ElasticMode,
+        ui_state.node_elastic_mode,
+        true,
+        "Modo Elástico (arrasto suave proporcional nos nós vizinhos)",
+    ) {
+        ui_state.node_elastic_mode = !ui_state.node_elastic_mode;
+    }
+
+    v_divider(ui, pal);
+    // Auto-Redução de Nós
+    ui.label(RichText::new("Toler.:").color(pal.ink_muted).size(10.5));
+    prop_input_scope(ui, pal, |ui| {
+        ui.add_sized(
+            Vec2::new(56.0, 22.0),
+            egui::DragValue::new(&mut ui_state.node_reduce_tol_mm)
+                .range(0.02..=5.0)
+                .speed(0.05)
+                .suffix(" mm"),
+        )
+        .on_hover_text("Tolerância máxima de suavização ao reduzir nós");
+    });
+    if icon_text_btn(
+        ui,
+        pal,
+        StdIcon::AutoReduce,
+        "Reduzir",
+        false,
+        has_ent,
+        "Reduz nós redundantes preservando arcos e quinas",
+    ) {
+        if let Some(entity_id) = target_ent {
+            let scope = if selected_pairs.len() >= 2 {
+                selected_pairs.clone()
+            } else {
+                Vec::new()
+            };
+            if let Ok((_, removed)) = app.apply_node_batch(ApplyNodeBatchReq {
+                entity_id,
+                nodes: scope,
+                op: NodeBatchOp::AutoReduce {
+                    tol_mm: ui_state.node_reduce_tol_mm,
+                },
+            }) {
+                ui_state.selected_nodes.clear();
+                ui_state.selected_node = None;
+                ui_state.notify(
+                    ToastLevel::Info,
+                    format!("Redução automática: {removed} nó(s) removido(s)."),
+                );
+            }
+        }
+    }
+
+    // Se for retângulo paramétrico, mostrar seletor rápido Fillet/Scallop/Chamfer
+    if let Some(eid) = target_ent {
+        let cur_corner_style = app
+            .active_tab()
+            .doc
+            .entity(eid)
+            .filter(|e| e.corner_radii.is_some())
+            .map(|e| e.corner_style);
+        if let Some(cur_style) = cur_corner_style {
+            v_divider(ui, pal);
+            for (style, icon, tip) in [
+                (CornerStyle::Fillet, StdIcon::CornerFillet, "Cantos Arredondados"),
+                (CornerStyle::Scallop, StdIcon::CornerScallop, "Cantos Côncavos (Scallop)"),
+                (CornerStyle::Chamfer, StdIcon::CornerChamfer, "Cantos Chanfrados"),
+            ] {
+                if icon_toggle_btn(ui, pal, icon, cur_style == style, true, tip) {
+                    let _ = app.apply_corner_style(&[eid], style);
+                    ui_state.node_corner_style = style;
+                }
+            }
         }
     }
 }

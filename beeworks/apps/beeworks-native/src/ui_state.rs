@@ -364,6 +364,7 @@ pub enum CanvasInteraction {
         entity_id: u64,
         origin_world: Point2,
         cur_world: Point2,
+        snap_join_pt: Option<Point2>,
     },
     DraggingBezierHandle {
         entity_id: u64,
@@ -377,10 +378,14 @@ pub enum CanvasInteraction {
         corner_idx: usize,
         start_radii: [f64; 4],
         cur_radii: [f64; 4],
+        style: bw_cad::CornerStyle,
     },
     MarqueeNodes {
         start_screen: Pos2,
         cur_screen: Pos2,
+    },
+    LassoNodes {
+        points: Vec<Pos2>,
     },
     DraggingGuide {
         axis: String,
@@ -656,6 +661,10 @@ pub struct UiState {
     pub selected_node: Option<(u64, usize, usize)>,
     pub selected_nodes: Vec<(u64, usize, usize)>,
     pub selected_seg: Option<(u64, usize, usize)>,
+    pub node_mirror_axis: bw_cad::NodeMirrorAxis,
+    pub node_elastic_mode: bool,
+    pub node_reduce_tol_mm: f64,
+    pub node_corner_style: bw_cad::CornerStyle,
     pub hovered_guide_idx: Option<usize>,
     pub selected_dim_id: Option<u64>,
     pub hovered_dim_id: Option<u64>,
@@ -729,6 +738,10 @@ impl Default for UiState {
             selected_node: None,
             selected_nodes: Vec::new(),
             selected_seg: None,
+            node_mirror_axis: bw_cad::NodeMirrorAxis::None,
+            node_elastic_mode: false,
+            node_reduce_tol_mm: 0.25,
+            node_corner_style: bw_cad::CornerStyle::Fillet,
             hovered_guide_idx: None,
             selected_dim_id: None,
             hovered_dim_id: None,
@@ -1134,6 +1147,7 @@ mod tests {
             locked: false,
             path: bw_cad::Path2D::rectangle(0.0, 0.0, 20.0, 10.0, 0.0).expect("rect"),
             corner_radii: Some([0.0; 4]),
+            corner_style: bw_cad::CornerStyle::default(),
             is_construction: false,
         };
         let first_ptr = state.cached_flatten(&ent, 0.2).as_ptr();

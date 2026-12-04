@@ -11,6 +11,34 @@ pub enum EllipseMode {
     Arc,
 }
 
+/// Visual/geometric style applied when rounding rectangle corners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CornerStyle {
+    #[default]
+    Fillet,
+    Chamfer,
+    Scallop,
+}
+
+/// Axis along which selected Bézier nodes are aligned or distributed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NodeAlignAxis {
+    /// Align along a horizontal line (equalize Y) or distribute along X.
+    Horizontal,
+    /// Align along a vertical column (equalize X) or distribute along Y.
+    Vertical,
+}
+
+/// Mirror symmetry axis when dragging or nudging nodes in Shape Tool (`F10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum NodeMirrorAxis {
+    #[default]
+    None,
+    Horizontal,
+    Vertical,
+    Both,
+}
+
 fn check_node(path: &Path2D, sp_idx: usize, node_idx: usize) -> Result<()> {
     let sp = path
         .subpaths
@@ -440,12 +468,68 @@ pub fn create_ellipse_mode(
 }
 
 /// Creates a rectangle with 4 independent corner radii (`[top_left, top_right, bottom_right, bottom_left]`).
-pub fn rectangle_with_4_radii(
+fn push_styled_rect_corner(
+    nodes: &mut Vec<BezierNode>,
+    corner: Point2,
+    t_in: Point2,
+    t_out: Point2,
+    radius: f64,
+    style: CornerStyle,
+) {
+    if radius <= 1e-9 {
+        nodes.push(BezierNode::corner(corner));
+        return;
+    }
+    let p_start = Point2::new(corner.x + t_in.x * radius, corner.y + t_in.y * radius);
+    let p_end = Point2::new(corner.x + t_out.x * radius, corner.y + t_out.y * radius);
+    let k = radius * KAPPA;
+
+    match style {
+        CornerStyle::Fillet => {
+            nodes.push(BezierNode {
+                pos: p_start,
+                handle_in: None,
+                handle_out: Some(Point2::new(p_start.x - t_in.x * k, p_start.y - t_in.y * k)),
+                node_type: NodeType::Smooth,
+            });
+            nodes.push(BezierNode {
+                pos: p_end,
+                handle_in: Some(Point2::new(p_end.x - t_out.x * k, p_end.y - t_out.y * k)),
+                handle_out: None,
+                node_type: NodeType::Smooth,
+            });
+        }
+        CornerStyle::Chamfer => {
+            nodes.push(BezierNode::corner(p_start));
+            nodes.push(BezierNode::corner(p_end));
+        }
+        CornerStyle::Scallop => {
+            // Circle centered at the sharp corner, curving inward into the rectangle.
+            nodes.push(BezierNode {
+                pos: p_start,
+                handle_in: None,
+                handle_out: Some(Point2::new(p_start.x + t_out.x * k, p_start.y + t_out.y * k)),
+                node_type: NodeType::Cusp,
+            });
+            nodes.push(BezierNode {
+                pos: p_end,
+                handle_in: Some(Point2::new(p_end.x + t_in.x * k, p_end.y + t_in.y * k)),
+                handle_out: None,
+                node_type: NodeType::Cusp,
+            });
+        }
+    }
+}
+
+/// Creates a rectangle with independent per-corner radii `[top_left, top_right, bottom_right, bottom_left]`
+/// using the specified corner style (`Fillet`, `Chamfer`, or `Scallop`).
+pub fn rectangle_with_4_radii_styled(
     x: f64,
     y: f64,
     w: f64,
     h: f64,
     radii: [f64; 4],
+    style: CornerStyle,
 ) -> Result<Path2D> {
     if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
         return Err(CadError::InvalidGeometry(
@@ -459,85 +543,57 @@ pub fn rectangle_with_4_radii(
     }
     let mut nodes = Vec::with_capacity(8);
 
-    // Top-left corner
-    if r_tl > 1e-9 {
-        let k = r_tl * KAPPA;
-        nodes.push(BezierNode {
-            pos: Point2::new(x, y + r_tl),
-            handle_in: None,
-            handle_out: Some(Point2::new(x, y + r_tl - k)),
-            node_type: NodeType::Smooth,
-        });
-        nodes.push(BezierNode {
-            pos: Point2::new(x + r_tl, y),
-            handle_in: Some(Point2::new(x + r_tl - k, y)),
-            handle_out: None,
-            node_type: NodeType::Smooth,
-        });
-    } else {
-        nodes.push(BezierNode::corner(Point2::new(x, y)));
-    }
-
-    // Top-right corner
-    if r_tr > 1e-9 {
-        let k = r_tr * KAPPA;
-        nodes.push(BezierNode {
-            pos: Point2::new(x + w - r_tr, y),
-            handle_in: None,
-            handle_out: Some(Point2::new(x + w - r_tr + k, y)),
-            node_type: NodeType::Smooth,
-        });
-        nodes.push(BezierNode {
-            pos: Point2::new(x + w, y + r_tr),
-            handle_in: Some(Point2::new(x + w, y + r_tr - k)),
-            handle_out: None,
-            node_type: NodeType::Smooth,
-        });
-    } else {
-        nodes.push(BezierNode::corner(Point2::new(x + w, y)));
-    }
-
-    // Bottom-right corner
-    if r_br > 1e-9 {
-        let k = r_br * KAPPA;
-        nodes.push(BezierNode {
-            pos: Point2::new(x + w, y + h - r_br),
-            handle_in: None,
-            handle_out: Some(Point2::new(x + w, y + h - r_br + k)),
-            node_type: NodeType::Smooth,
-        });
-        nodes.push(BezierNode {
-            pos: Point2::new(x + w - r_br, y + h),
-            handle_in: Some(Point2::new(x + w - r_br + k, y + h)),
-            handle_out: None,
-            node_type: NodeType::Smooth,
-        });
-    } else {
-        nodes.push(BezierNode::corner(Point2::new(x + w, y + h)));
-    }
-
-    // Bottom-left corner
-    if r_bl > 1e-9 {
-        let k = r_bl * KAPPA;
-        nodes.push(BezierNode {
-            pos: Point2::new(x + r_bl, y + h),
-            handle_in: None,
-            handle_out: Some(Point2::new(x + r_bl - k, y + h)),
-            node_type: NodeType::Smooth,
-        });
-        nodes.push(BezierNode {
-            pos: Point2::new(x, y + h - r_bl),
-            handle_in: Some(Point2::new(x, y + h - r_bl + k)),
-            handle_out: None,
-            node_type: NodeType::Smooth,
-        });
-    } else {
-        nodes.push(BezierNode::corner(Point2::new(x, y + h)));
-    }
+    // Top-left -> Top-right -> Bottom-right -> Bottom-left (clockwise in Y-down)
+    push_styled_rect_corner(
+        &mut nodes,
+        Point2::new(x, y),
+        Point2::new(0.0, 1.0),
+        Point2::new(1.0, 0.0),
+        r_tl,
+        style,
+    );
+    push_styled_rect_corner(
+        &mut nodes,
+        Point2::new(x + w, y),
+        Point2::new(-1.0, 0.0),
+        Point2::new(0.0, 1.0),
+        r_tr,
+        style,
+    );
+    push_styled_rect_corner(
+        &mut nodes,
+        Point2::new(x + w, y + h),
+        Point2::new(0.0, -1.0),
+        Point2::new(-1.0, 0.0),
+        r_br,
+        style,
+    );
+    push_styled_rect_corner(
+        &mut nodes,
+        Point2::new(x, y + h),
+        Point2::new(1.0, 0.0),
+        Point2::new(0.0, -1.0),
+        r_bl,
+        style,
+    );
 
     Ok(Path2D {
-        subpaths: vec![SubPath { nodes, closed: true }],
+        subpaths: vec![SubPath {
+            nodes,
+            closed: true,
+        }],
     })
+}
+
+/// Creates a rectangle with independent fillet radii `[top_left, top_right, bottom_right, bottom_left]`.
+pub fn rectangle_with_4_radii(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    radii: [f64; 4],
+) -> Result<Path2D> {
+    rectangle_with_4_radii_styled(x, y, w, h, radii, CornerStyle::Fillet)
 }
 
 /// Moves multiple Bézier nodes `(subpath_idx, node_idx)` together by `(dx, dy)`.
@@ -921,4 +977,649 @@ pub fn create_impact_lines(
         });
     }
     Ok(Path2D { subpaths })
+}
+
+fn dedup_valid_nodes(path: &Path2D, nodes: &[(usize, usize)]) -> Result<Vec<(usize, usize)>> {
+    let mut out = Vec::with_capacity(nodes.len());
+    for &(sp_idx, node_idx) in nodes {
+        check_node(path, sp_idx, node_idx)?;
+        if !out.contains(&(sp_idx, node_idx)) {
+            out.push((sp_idx, node_idx));
+        }
+    }
+    Ok(out)
+}
+
+/// Aligns selected Bézier nodes to their shared center along `axis`
+/// (`Horizontal` equalizes Y; `Vertical` equalizes X), translating handles rigidly.
+pub fn align_nodes(
+    path: &mut Path2D,
+    nodes: &[(usize, usize)],
+    axis: NodeAlignAxis,
+) -> Result<()> {
+    let unique = dedup_valid_nodes(path, nodes)?;
+    if unique.len() < 2 {
+        return Ok(());
+    }
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    for &(sp_idx, node_idx) in &unique {
+        let pos = path.subpaths[sp_idx].nodes[node_idx].pos;
+        let v = match axis {
+            NodeAlignAxis::Horizontal => pos.y,
+            NodeAlignAxis::Vertical => pos.x,
+        };
+        min_v = min_v.min(v);
+        max_v = max_v.max(v);
+    }
+    let target = (min_v + max_v) * 0.5;
+    for &(sp_idx, node_idx) in &unique {
+        let pos = path.subpaths[sp_idx].nodes[node_idx].pos;
+        match axis {
+            NodeAlignAxis::Horizontal => move_node(path, sp_idx, node_idx, 0.0, target - pos.y)?,
+            NodeAlignAxis::Vertical => move_node(path, sp_idx, node_idx, target - pos.x, 0.0)?,
+        }
+    }
+    Ok(())
+}
+
+/// Distributes 3+ selected Bézier nodes evenly between their extreme coordinates along `axis`.
+pub fn distribute_nodes(
+    path: &mut Path2D,
+    nodes: &[(usize, usize)],
+    axis: NodeAlignAxis,
+) -> Result<()> {
+    let unique = dedup_valid_nodes(path, nodes)?;
+    if unique.len() < 3 {
+        return Ok(());
+    }
+    let mut keyed: Vec<((usize, usize), f64)> = unique
+        .into_iter()
+        .map(|(sp_idx, node_idx)| {
+            let pos = path.subpaths[sp_idx].nodes[node_idx].pos;
+            let coord = match axis {
+                NodeAlignAxis::Horizontal => pos.x,
+                NodeAlignAxis::Vertical => pos.y,
+            };
+            ((sp_idx, node_idx), coord)
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let min_v = keyed[0].1;
+    let max_v = keyed[keyed.len() - 1].1;
+    let span = max_v - min_v;
+    if span <= 1e-9 {
+        return Ok(());
+    }
+    let denom = (keyed.len() - 1) as f64;
+    for (rank, ((sp_idx, node_idx), cur_v)) in keyed.into_iter().enumerate() {
+        let target = min_v + span * (rank as f64 / denom);
+        let delta = target - cur_v;
+        match axis {
+            NodeAlignAxis::Horizontal => move_node(path, sp_idx, node_idx, delta, 0.0)?,
+            NodeAlignAxis::Vertical => move_node(path, sp_idx, node_idx, 0.0, delta)?,
+        }
+    }
+    Ok(())
+}
+
+fn eval_cubic_bezier(p0: Point2, p1: Point2, p2: Point2, p3: Point2, t: f64) -> Point2 {
+    let u = 1.0 - t;
+    let u2 = u * u;
+    let t2 = t * t;
+    let b0 = u2 * u;
+    let b1 = 3.0 * u2 * t;
+    let b2 = 3.0 * u * t2;
+    let b3 = t2 * t;
+    Point2::new(
+        b0 * p0.x + b1 * p1.x + b2 * p2.x + b3 * p3.x,
+        b0 * p0.y + b1 * p1.y + b2 * p2.y + b3 * p3.y,
+    )
+}
+
+fn point_to_segment_distance(p: Point2, a: Point2, b: Point2) -> f64 {
+    let vx = b.x - a.x;
+    let vy = b.y - a.y;
+    let len_sq = vx * vx + vy * vy;
+    if len_sq <= 1e-12 {
+        return p.distance_to(a);
+    }
+    let t = (((p.x - a.x) * vx + (p.y - a.y) * vy) / len_sq).clamp(0.0, 1.0);
+    let proj = Point2::new(a.x + t * vx, a.y + t * vy);
+    p.distance_to(proj)
+}
+
+fn eval_node_removal_candidate(
+    a: &BezierNode,
+    b: &BezierNode,
+    c: &BezierNode,
+    tol_mm: f64,
+) -> Option<(f64, Option<Point2>, Option<Point2>)> {
+    let all_linear = a.handle_out.is_none()
+        && b.handle_in.is_none()
+        && b.handle_out.is_none()
+        && c.handle_in.is_none();
+    if all_linear {
+        let err = point_to_segment_distance(b.pos, a.pos, c.pos);
+        return (err <= tol_mm).then_some((err, None, None));
+    }
+
+    // Preserve sharp geometric corners unless collinear within tolerance.
+    let in_ctrl = b.handle_in.unwrap_or_else(|| b.pos.lerp(a.pos, 1.0 / 3.0));
+    let out_ctrl = b.handle_out.unwrap_or_else(|| b.pos.lerp(c.pos, 1.0 / 3.0));
+    let tin = Point2::new(b.pos.x - in_ctrl.x, b.pos.y - in_ctrl.y);
+    let tout = Point2::new(out_ctrl.x - b.pos.x, out_ctrl.y - b.pos.y);
+    let lin = (tin.x * tin.x + tin.y * tin.y).sqrt();
+    let lout = (tout.x * tout.x + tout.y * tout.y).sqrt();
+    if lin > 1e-6 && lout > 1e-6 {
+        let cos_ang = (tin.x * tout.x + tin.y * tout.y) / (lin * lout);
+        let chord_dev = point_to_segment_distance(b.pos, a.pos, c.pos);
+        if cos_ang < 0.90 && chord_dev > tol_mm * 0.5 {
+            return None;
+        }
+    }
+
+    let d1 = a.pos.distance_to(b.pos);
+    let d2 = b.pos.distance_to(c.pos);
+    let total = d1 + d2;
+    if total < 1e-6 {
+        return Some((0.0, None, None));
+    }
+    let u = (d1 / total).clamp(0.15, 0.85);
+    let a1 = a.handle_out.unwrap_or_else(|| a.pos.lerp(b.pos, 1.0 / 3.0));
+    let b1 = b.handle_in.unwrap_or_else(|| b.pos.lerp(a.pos, 1.0 / 3.0));
+    let b2 = b.handle_out.unwrap_or_else(|| b.pos.lerp(c.pos, 1.0 / 3.0));
+    let c2 = c.handle_in.unwrap_or_else(|| c.pos.lerp(b.pos, 1.0 / 3.0));
+
+    let cand_out = Point2::new(
+        a.pos.x + (a1.x - a.pos.x) / u,
+        a.pos.y + (a1.y - a.pos.y) / u,
+    );
+    let cand_in = Point2::new(
+        c.pos.x + (c2.x - c.pos.x) / (1.0 - u),
+        c.pos.y + (c2.y - c.pos.y) / (1.0 - u),
+    );
+    let chord = a.pos.distance_to(c.pos).max(1.0);
+    if !cand_out.x.is_finite()
+        || !cand_out.y.is_finite()
+        || !cand_in.x.is_finite()
+        || !cand_in.y.is_finite()
+        || cand_out.distance_to(a.pos) > chord * 3.0
+        || cand_in.distance_to(c.pos) > chord * 3.0
+    {
+        return None;
+    }
+
+    const MERGED_SAMPLES: usize = 20;
+    let mut merged_pts = [Point2::new(0.0, 0.0); MERGED_SAMPLES + 1];
+    for (idx, slot) in merged_pts.iter_mut().enumerate() {
+        let tm = idx as f64 / MERGED_SAMPLES as f64;
+        *slot = eval_cubic_bezier(a.pos, cand_out, cand_in, c.pos, tm);
+    }
+
+    let mut max_err = 0.0_f64;
+    for seg_i in 0..2 {
+        for k in 1..=8 {
+            let t = k as f64 / 9.0;
+            let sample = if seg_i == 0 {
+                eval_cubic_bezier(a.pos, a1, b1, b.pos, t)
+            } else {
+                eval_cubic_bezier(b.pos, b2, c2, c.pos, t)
+            };
+            let mut best = f64::INFINITY;
+            for w in merged_pts.windows(2) {
+                best = best.min(point_to_segment_distance(sample, w[0], w[1]));
+            }
+            max_err = max_err.max(best);
+            if max_err > tol_mm {
+                return None;
+            }
+        }
+    }
+
+    Some((max_err, Some(cand_out), Some(cand_in)))
+}
+
+/// Automatically reduces redundant nodes along straight and curved Bézier segments within `tol_mm`.
+/// If `scope_nodes` is `Some(list)` and non-empty, only listed nodes are candidates for removal.
+/// Returns the number of nodes removed.
+pub fn auto_reduce_bezier_nodes(
+    path: &mut Path2D,
+    scope_nodes: Option<&[(usize, usize)]>,
+    tol_mm: f64,
+) -> Result<usize> {
+    let tol = if tol_mm.is_finite() {
+        tol_mm.max(1e-4)
+    } else {
+        return Err(CadError::InvalidGeometry("tolerance must be finite".into()));
+    };
+    let mut removed_total = 0usize;
+
+    for (sp_idx, sp) in path.subpaths.iter_mut().enumerate() {
+        let n_init = sp.nodes.len();
+        if n_init <= 2 {
+            continue;
+        }
+        let mut eligible = vec![false; n_init];
+        match scope_nodes {
+            Some(list) if !list.is_empty() => {
+                for &(s, i) in list {
+                    if s == sp_idx && i < n_init {
+                        eligible[i] = true;
+                    }
+                }
+            }
+            _ => eligible.fill(true),
+        }
+
+        loop {
+            let n = sp.nodes.len();
+            let min_keep = if sp.closed { 3 } else { 2 };
+            if n <= min_keep {
+                break;
+            }
+            let start = if sp.closed { 0 } else { 1 };
+            let end = if sp.closed { n } else { n - 1 };
+
+            let mut best: Option<(usize, f64, Option<Point2>, Option<Point2>)> = None;
+            for cur in start..end {
+                if !eligible[cur] {
+                    continue;
+                }
+                let prev = if cur == 0 { n - 1 } else { cur - 1 };
+                let next = (cur + 1) % n;
+                if prev == cur || next == cur || prev == next {
+                    continue;
+                }
+                if let Some((err, new_out, new_in)) =
+                    eval_node_removal_candidate(&sp.nodes[prev], &sp.nodes[cur], &sp.nodes[next], tol)
+                {
+                    if best.map(|b| err < b.1).unwrap_or(true) {
+                        best = Some((cur, err, new_out, new_in));
+                    }
+                }
+            }
+
+            let Some((cur, _, new_out, new_in)) = best else {
+                break;
+            };
+            let prev = if cur == 0 { n - 1 } else { cur - 1 };
+            let next = (cur + 1) % n;
+            sp.nodes[prev].handle_out = new_out;
+            sp.nodes[next].handle_in = new_in;
+            if new_out.is_some() && sp.nodes[prev].node_type == NodeType::Symmetrical {
+                sp.nodes[prev].node_type = NodeType::Cusp;
+            }
+            if new_in.is_some() && sp.nodes[next].node_type == NodeType::Symmetrical {
+                sp.nodes[next].node_type = NodeType::Cusp;
+            }
+            sp.nodes.remove(cur);
+            eligible.remove(cur);
+            removed_total += 1;
+        }
+    }
+    Ok(removed_total)
+}
+
+fn mirror_deltas_for(axis: NodeMirrorAxis, dx: f64, dy: f64) -> Vec<(f64, f64)> {
+    match axis {
+        NodeMirrorAxis::None => Vec::new(),
+        NodeMirrorAxis::Horizontal => vec![(-dx, dy)],
+        NodeMirrorAxis::Vertical => vec![(dx, -dy)],
+        NodeMirrorAxis::Both => vec![(-dx, dy), (dx, -dy), (-dx, -dy)],
+    }
+}
+
+fn mirror_target_point(center: Point2, p: Point2, mx: f64, my: f64) -> Point2 {
+    let tx = if mx < 0.0 {
+        2.0 * center.x - p.x
+    } else {
+        p.x
+    };
+    let ty = if my < 0.0 {
+        2.0 * center.y - p.y
+    } else {
+        p.y
+    };
+    Point2::new(tx, ty)
+}
+
+/// Moves `nodes` by `(dx, dy)` supporting symmetric mirror pairing (`NodeMirrorAxis`)
+/// and proportional falloff (`elastic`) across neighboring subpath nodes.
+pub fn move_nodes_edited(
+    path: &mut Path2D,
+    nodes: &[(usize, usize)],
+    dx: f64,
+    dy: f64,
+    mirror: NodeMirrorAxis,
+    elastic: bool,
+) -> Result<()> {
+    let unique = dedup_valid_nodes(path, nodes)?;
+    if unique.is_empty() || (dx.abs() < 1e-12 && dy.abs() < 1e-12) {
+        return Ok(());
+    }
+
+    let orig_positions: Vec<((usize, usize), Point2)> = unique
+        .iter()
+        .map(|&(sp, ni)| ((sp, ni), path.subpaths[sp].nodes[ni].pos))
+        .collect();
+    let bb = path.bbox(0.1);
+    let center = bb.map(|b| b.center()).unwrap_or(Point2::new(0.0, 0.0));
+    let sym_tol = bb
+        .map(|b| (b.width().max(b.height()) * 0.05).clamp(1.0, 12.0))
+        .unwrap_or(2.0);
+
+    let mut moved: Vec<(usize, usize)> = Vec::with_capacity(unique.len() * 2);
+    for &(sp_idx, node_idx) in &unique {
+        move_node(path, sp_idx, node_idx, dx, dy)?;
+        moved.push((sp_idx, node_idx));
+    }
+
+    if mirror != NodeMirrorAxis::None {
+        for &((_, _), orig_pos) in &orig_positions {
+            let axes = match mirror {
+                NodeMirrorAxis::None => Vec::new(),
+                NodeMirrorAxis::Horizontal => vec![(-1.0, 1.0)],
+                NodeMirrorAxis::Vertical => vec![(1.0, -1.0)],
+                NodeMirrorAxis::Both => vec![(-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)],
+            };
+            for (sx, sy) in axes {
+                let target = mirror_target_point(center, orig_pos, sx, sy);
+                let mut best: Option<(usize, usize, f64)> = None;
+                for (sp_i, sp) in path.subpaths.iter().enumerate() {
+                    for (n_i, n) in sp.nodes.iter().enumerate() {
+                        if moved.contains(&(sp_i, n_i)) {
+                            continue;
+                        }
+                        let dist = n.pos.distance_to(target);
+                        if dist <= sym_tol && best.map(|b| dist < b.2).unwrap_or(true) {
+                            best = Some((sp_i, n_i, dist));
+                        }
+                    }
+                }
+                if let Some((msp, mn, _)) = best {
+                    let mdx = dx * sx;
+                    let mdy = dy * sy;
+                    move_node(path, msp, mn, mdx, mdy)?;
+                    moved.push((msp, mn));
+                }
+            }
+        }
+    }
+
+    if elastic {
+        let mut active_subpaths: Vec<usize> = unique.iter().map(|&(sp, _)| sp).collect();
+        active_subpaths.sort_unstable();
+        active_subpaths.dedup();
+        for sp_idx in active_subpaths {
+            let sp_nodes_count = path.subpaths[sp_idx].nodes.len();
+            if sp_nodes_count < 3 {
+                continue;
+            }
+            let sp_primaries: Vec<Point2> = orig_positions
+                .iter()
+                .filter(|&&((s, _), _)| s == sp_idx)
+                .map(|&(_, p)| p)
+                .collect();
+            let max_dist = path.subpaths[sp_idx]
+                .nodes
+                .iter()
+                .filter_map(|n| {
+                    sp_primaries
+                        .iter()
+                        .map(|p| n.pos.distance_to(*p))
+                        .min_by(|a, b| a.total_cmp(b))
+                })
+                .fold(0.0_f64, f64::max);
+            let radius = (max_dist * 0.85).max(1.0);
+            let mut offsets: Vec<(usize, f64, f64)> = Vec::new();
+            for (n_i, node) in path.subpaths[sp_idx].nodes.iter().enumerate() {
+                if moved.contains(&(sp_idx, n_i)) {
+                    continue;
+                }
+                let p = node.pos;
+                let nearest = sp_primaries
+                    .iter()
+                    .map(|q| p.distance_to(*q))
+                    .min_by(|a, b| a.total_cmp(b))
+                    .unwrap_or(radius);
+                let t = (1.0 - (nearest / radius)).clamp(0.0, 1.0);
+                let w = t * t * (3.0 - 2.0 * t);
+                if w > 1e-4 {
+                    offsets.push((n_i, dx * w, dy * w));
+                }
+            }
+            for (n_i, ex, ey) in offsets {
+                move_node(path, sp_idx, n_i, ex, ey)?;
+            }
+        }
+    }
+
+    let _ = mirror_deltas_for;
+    Ok(())
+}
+
+/// Moves a Bézier control handle while mirroring symmetric handles if `mirror != NodeMirrorAxis::None`.
+pub fn move_node_handle_mirror(
+    path: &mut Path2D,
+    sp_idx: usize,
+    node_idx: usize,
+    is_out: bool,
+    new_pos: Point2,
+    mirror: NodeMirrorAxis,
+) -> Result<()> {
+    check_node(path, sp_idx, node_idx)?;
+    let node_pos = path.subpaths[sp_idx].nodes[node_idx].pos;
+    let old_h = if is_out {
+        path.subpaths[sp_idx].nodes[node_idx].handle_out
+    } else {
+        path.subpaths[sp_idx].nodes[node_idx].handle_in
+    }
+    .unwrap_or(node_pos);
+    let bb = path.bbox(0.1);
+    let center = bb.map(|b| b.center()).unwrap_or(Point2::new(0.0, 0.0));
+    let sym_tol = bb
+        .map(|b| (b.width().max(b.height()) * 0.05).clamp(1.0, 12.0))
+        .unwrap_or(2.0);
+    let old_rel = Point2::new(old_h.x - node_pos.x, old_h.y - node_pos.y);
+    let hdx = new_pos.x - old_h.x;
+    let hdy = new_pos.y - old_h.y;
+
+    move_node_handle(path, sp_idx, node_idx, is_out, new_pos)?;
+
+    let axes = match mirror {
+        NodeMirrorAxis::None => return Ok(()),
+        NodeMirrorAxis::Horizontal => vec![(-1.0, 1.0)],
+        NodeMirrorAxis::Vertical => vec![(1.0, -1.0)],
+        NodeMirrorAxis::Both => vec![(-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)],
+    };
+    let mut visited = vec![(sp_idx, node_idx)];
+    for (sx, sy) in axes {
+        let target = mirror_target_point(center, node_pos, sx, sy);
+        let mut best: Option<(usize, usize, f64)> = None;
+        for (si, sp) in path.subpaths.iter().enumerate() {
+            for (ni, n) in sp.nodes.iter().enumerate() {
+                if visited.contains(&(si, ni)) {
+                    continue;
+                }
+                let d = n.pos.distance_to(target);
+                if d <= sym_tol && best.map(|b| d < b.2).unwrap_or(true) {
+                    best = Some((si, ni, d));
+                }
+            }
+        }
+        if let Some((msi, mni, _)) = best {
+            visited.push((msi, mni));
+            let mnode = path.subpaths[msi].nodes[mni];
+            let target_rel = Point2::new(old_rel.x * sx, old_rel.y * sy);
+            let pair_is_out = match (mnode.handle_out, mnode.handle_in) {
+                (Some(ho), Some(hi)) => {
+                    let ro = Point2::new(ho.x - mnode.pos.x, ho.y - mnode.pos.y);
+                    let ri = Point2::new(hi.x - mnode.pos.x, hi.y - mnode.pos.y);
+                    ro.distance_to(target_rel) <= ri.distance_to(target_rel)
+                }
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => !is_out,
+            };
+            let cur_mh = if pair_is_out {
+                mnode.handle_out
+            } else {
+                mnode.handle_in
+            }
+            .unwrap_or(mnode.pos);
+            let mirrored_pos = Point2::new(cur_mh.x + hdx * sx, cur_mh.y + hdy * sy);
+            move_node_handle(path, msi, mni, pair_is_out, mirrored_pos)?;
+        }
+    }
+    Ok(())
+}
+
+/// Even-odd point-in-polygon check for freehand lasso node selection (`Alt + drag`).
+pub fn point_in_polygon(pt: Point2, poly: &[Point2]) -> bool {
+    if poly.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let pi = poly[i];
+        let pj = poly[j];
+        let intersects = ((pi.y > pt.y) != (pj.y > pt.y))
+            && (pt.x < (pj.x - pi.x) * (pt.y - pi.y) / ((pj.y - pi.y) + 1e-18) + pi.x);
+        if intersects {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+#[cfg(test)]
+mod phase02_tests {
+    use super::*;
+
+    #[test]
+    fn corner_styles_fillet_chamfer_scallop_produce_valid_closed_loops() {
+        for style in [CornerStyle::Fillet, CornerStyle::Chamfer, CornerStyle::Scallop] {
+            let p = rectangle_with_4_radii_styled(0.0, 0.0, 60.0, 40.0, [8.0, 4.0, 10.0, 0.0], style)
+                .expect("styled rect");
+            assert_eq!(p.subpaths.len(), 1);
+            assert!(p.subpaths[0].closed);
+            // 3 rounded corners -> 2 nodes each, 1 sharp corner -> 1 node = 7 nodes
+            assert_eq!(p.subpaths[0].nodes.len(), 7);
+            let bb = p.bbox(0.05).expect("bbox");
+            assert!((bb.width() - 60.0).abs() < 1e-4);
+            assert!((bb.height() - 40.0).abs() < 1e-4);
+        }
+        // Scallop arcs curve inward relative to the outer bounding corner (diagonal < corner distance)
+        let scallop = rectangle_with_4_radii_styled(
+            0.0,
+            0.0,
+            40.0,
+            40.0,
+            [10.0, 0.0, 0.0, 0.0],
+            CornerStyle::Scallop,
+        )
+        .expect("scallop");
+        let n0 = &scallop.subpaths[0].nodes[0];
+        let n1 = &scallop.subpaths[0].nodes[1];
+        let mid = eval_cubic_bezier(
+            n0.pos,
+            n0.handle_out.expect("h_out"),
+            n1.handle_in.expect("h_in"),
+            n1.pos,
+            0.5,
+        );
+        // Circle of radius 10 centered at (0,0) has midpoint ~(7.071, 7.071) strictly inside corner
+        assert!(mid.x > 6.5 && mid.x < 7.5);
+        assert!(mid.y > 6.5 && mid.y < 7.5);
+    }
+
+    #[test]
+    fn node_align_distribute_and_auto_reduce_preserve_shape() {
+        let mut p = Path2D {
+            subpaths: vec![SubPath {
+                nodes: vec![
+                    BezierNode::corner(Point2::new(0.0, 0.0)),
+                    BezierNode::corner(Point2::new(10.0, 0.02)),
+                    BezierNode::corner(Point2::new(25.0, -0.01)),
+                    BezierNode::corner(Point2::new(30.0, 0.0)),
+                ],
+                closed: false,
+            }],
+        };
+
+        // Align 4 nodes along X -> all aligned nodes end up on exact same X (15.0)
+        let mut p_align = p.clone();
+        align_nodes(
+            &mut p_align,
+            &[(0, 0), (0, 1), (0, 2), (0, 3)],
+            NodeAlignAxis::Vertical,
+        )
+        .expect("align vertical");
+        for n in &p_align.subpaths[0].nodes {
+            assert!((n.pos.x - 15.0).abs() < 1e-9);
+        }
+
+        // Distribute 4 nodes along X -> 0, 10, 20, 30
+        let mut p_dist = p.clone();
+        distribute_nodes(
+            &mut p_dist,
+            &[(0, 0), (0, 1), (0, 2), (0, 3)],
+            NodeAlignAxis::Horizontal,
+        )
+        .expect("distribute horizontal");
+        assert!((p_dist.subpaths[0].nodes[1].pos.x - 10.0).abs() < 1e-6);
+        assert!((p_dist.subpaths[0].nodes[2].pos.x - 20.0).abs() < 1e-6);
+
+        // AutoReduce within 0.05 mm reduces collinear interior points cleanly preserving endpoints
+        let removed = auto_reduce_bezier_nodes(&mut p, None, 0.05).expect("auto reduce");
+        assert_eq!(removed, 2);
+        assert_eq!(p.subpaths[0].nodes.len(), 2);
+        assert_eq!(p.subpaths[0].nodes[0].pos, Point2::new(0.0, 0.0));
+        assert_eq!(p.subpaths[0].nodes[1].pos, Point2::new(30.0, 0.0));
+    }
+
+    #[test]
+    fn node_mirror_moves_paired_opposite_nodes() {
+        let mut sym_rect = Path2D::rectangle(0.0, 0.0, 40.0, 20.0, 0.0).expect("rect");
+        // Move top-left node (0,0) -> (5, 0); paired top-right (0,1) should mirror to (35, 0)
+        move_nodes_edited(&mut sym_rect, &[(0, 0)], 5.0, 2.0, NodeMirrorAxis::Horizontal, false)
+            .expect("mirror edit");
+        assert!((sym_rect.subpaths[0].nodes[0].pos.x - 5.0).abs() < 1e-6);
+        assert!((sym_rect.subpaths[0].nodes[0].pos.y - 2.0).abs() < 1e-6);
+        assert!((sym_rect.subpaths[0].nodes[1].pos.x - 35.0).abs() < 1e-6);
+        assert!((sym_rect.subpaths[0].nodes[1].pos.y - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn point_in_polygon_and_elastic_drag_work_cleanly() {
+        let poly = vec![
+            Point2::new(0.0, 0.0),
+            Point2::new(10.0, 0.0),
+            Point2::new(10.0, 10.0),
+            Point2::new(0.0, 10.0),
+        ];
+        assert!(point_in_polygon(Point2::new(5.0, 5.0), &poly));
+        assert!(!point_in_polygon(Point2::new(15.0, 5.0), &poly));
+
+        let mut wave = Path2D {
+            subpaths: vec![SubPath {
+                nodes: vec![
+                    BezierNode::corner(Point2::new(0.0, 0.0)),
+                    BezierNode::corner(Point2::new(5.0, 0.0)),
+                    BezierNode::corner(Point2::new(10.0, 0.0)),
+                    BezierNode::corner(Point2::new(40.0, 0.0)),
+                ],
+                closed: false,
+            }],
+        };
+        move_nodes_edited(&mut wave, &[(0, 0)], 0.0, 10.0, NodeMirrorAxis::None, true)
+            .expect("elastic drag");
+        assert!((wave.subpaths[0].nodes[0].pos.y - 10.0).abs() < 1e-6);
+        assert!(wave.subpaths[0].nodes[1].pos.y > wave.subpaths[0].nodes[2].pos.y);
+        assert!(wave.subpaths[0].nodes[2].pos.y > 0.0);
+        assert!(wave.subpaths[0].nodes[3].pos.y.abs() < 1e-6);
+    }
 }

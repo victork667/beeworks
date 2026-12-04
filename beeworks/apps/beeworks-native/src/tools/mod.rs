@@ -587,7 +587,8 @@ pub fn dispatch_dragged(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2
         CanvasInteraction::DraggingNode { .. }
         | CanvasInteraction::DraggingBezierHandle { .. }
         | CanvasInteraction::DraggingCornerHandle { .. }
-        | CanvasInteraction::MarqueeNodes { .. } => node_edit::dragged(ctx, pos, raw_world),
+        | CanvasInteraction::MarqueeNodes { .. }
+        | CanvasInteraction::LassoNodes { .. } => node_edit::dragged(ctx, pos, raw_world),
         CanvasInteraction::DrawingShape { .. } | CanvasInteraction::DrawingFreehand { .. } => {
             creators::dragged(ctx, raw_world);
         }
@@ -625,7 +626,8 @@ pub fn dispatch_drag_stopped(ctx: &mut ToolInputCtx<'_>, end_pos: Option<Pos2>) 
         CanvasInteraction::DraggingNode { .. }
         | CanvasInteraction::DraggingBezierHandle { .. }
         | CanvasInteraction::DraggingCornerHandle { .. }
-        | CanvasInteraction::MarqueeNodes { .. } => node_edit::finish_interaction(ctx, finished),
+        | CanvasInteraction::MarqueeNodes { .. }
+        | CanvasInteraction::LassoNodes { .. } => node_edit::finish_interaction(ctx, finished),
         CanvasInteraction::DrawingShape { .. } | CanvasInteraction::DrawingFreehand { .. } => {
             creators::finish_interaction(ctx, finished);
         }
@@ -750,7 +752,10 @@ pub fn draw_tool_interaction_overlay(
         | CanvasInteraction::SkewingSelection { .. } => {
             pick::draw_interaction_overlay(ui, painter, ui_state, alt_down, f, u);
         }
-        CanvasInteraction::MarqueeNodes { .. } | CanvasInteraction::DraggingCornerHandle { .. } => {
+        CanvasInteraction::MarqueeNodes { .. }
+        | CanvasInteraction::LassoNodes { .. }
+        | CanvasInteraction::DraggingCornerHandle { .. }
+        | CanvasInteraction::DraggingNode { .. } => {
             node_edit::draw_interaction_overlay(ui, painter, ui_state, f, u);
         }
         CanvasInteraction::DrawingShape { .. }
@@ -792,6 +797,12 @@ pub fn resolve_tool_cursor(
         CanvasInteraction::RotatingSelection { .. } | CanvasInteraction::SkewingSelection { .. } => {
             CursorIcon::PointingHand
         }
+        CanvasInteraction::DraggingNode { .. }
+        | CanvasInteraction::DraggingBezierHandle { .. }
+        | CanvasInteraction::DraggingCornerHandle { .. } => CursorIcon::Grabbing,
+        CanvasInteraction::MarqueeNodes { .. } | CanvasInteraction::LassoNodes { .. } => {
+            CursorIcon::Crosshair
+        }
         CanvasInteraction::MarqueeSelect { .. } if ui.input(|i| i.pointer.secondary_down()) => {
             CursorIcon::Move
         }
@@ -799,6 +810,9 @@ pub fn resolve_tool_cursor(
             if let Some(pos) = response.hover_pos() {
                 if ui_state.active_tool == ToolKind::Select {
                     return pick::hover_cursor(pos, viewport, app, ui_state);
+                }
+                if ui_state.active_tool == ToolKind::NodeEdit {
+                    return node_edit::hover_cursor(pos, viewport, app, ui_state);
                 }
             }
             match ui_state.active_tool {

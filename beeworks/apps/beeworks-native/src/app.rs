@@ -6,8 +6,8 @@ use crate::ui_state::{
     UiState,
 };
 use bw_app::{
-    AlignOpDto, AlignReq, AppState, CommitNodeEditReq, CreateTabReq, DuplicateReq,
-    MoveNodesBatchReq, NodeEditOp, PasteReq, TransformReq,
+    AlignOpDto, AlignReq, AppState, ApplyNodeBatchReq, CreateTabReq, DuplicateReq,
+    MoveNodesEditedReq, NodeBatchOp, PasteReq, TransformReq,
 };
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText};
 
@@ -138,15 +138,35 @@ impl BeeWorksNativeApp {
                     dy: self.ui_state.tool_cfg.dup_dy_mm,
                 });
             } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::A)) {
-                self.ui_state.selected_ids = self
-                    .app
-                    .active_tab()
-                    .doc
-                    .entities
-                    .iter()
-                    .filter(|e| e.visible && !e.locked)
-                    .map(|e| e.id)
-                    .collect();
+                if self.ui_state.active_tool == ToolKind::NodeEdit {
+                    let target_ent = self
+                        .ui_state
+                        .selected_node
+                        .map(|n| n.0)
+                        .or_else(|| self.ui_state.selected_ids.first().copied());
+                    if let Some(ent_id) = target_ent {
+                        if let Some(ent) = self.app.active_tab().doc.entity(ent_id) {
+                            let mut all = Vec::new();
+                            for (sp_idx, sp) in ent.path.subpaths.iter().enumerate() {
+                                for n_idx in 0..sp.nodes.len() {
+                                    all.push((ent_id, sp_idx, n_idx));
+                                }
+                            }
+                            self.ui_state.selected_node = all.last().copied();
+                            self.ui_state.selected_nodes = all;
+                        }
+                    }
+                } else {
+                    self.ui_state.selected_ids = self
+                        .app
+                        .active_tab()
+                        .doc
+                        .entities
+                        .iter()
+                        .filter(|e| e.visible && !e.locked)
+                        .map(|e| e.id)
+                        .collect();
+                }
             } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::N)) {
                 self.app.create_tab(CreateTabReq {
                     name: None,
@@ -246,17 +266,17 @@ impl BeeWorksNativeApp {
                             nodes_to_del.push(n);
                         }
                     }
-                    if !nodes_to_del.is_empty() {
-                        nodes_to_del.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
-                        for (entity_id, subpath_idx, node_idx) in nodes_to_del {
-                            let _ = self.app.commit_node_edit(CommitNodeEditReq {
-                                entity_id,
-                                edit: NodeEditOp::DeleteNode {
-                                    subpath_idx,
-                                    node_idx,
-                                },
-                            });
-                        }
+                    if let Some(&(entity_id, _, _)) = nodes_to_del.first() {
+                        let pairs: Vec<(usize, usize)> = nodes_to_del
+                            .iter()
+                            .filter(|&&(id, _, _)| id == entity_id)
+                            .map(|&(_, sp, ni)| (sp, ni))
+                            .collect();
+                        let _ = self.app.apply_node_batch(ApplyNodeBatchReq {
+                            entity_id,
+                            nodes: pairs,
+                            op: NodeBatchOp::DeleteBatch,
+                        });
                         self.ui_state.selected_nodes.clear();
                         self.ui_state.selected_node = None;
                         return;
@@ -322,13 +342,18 @@ impl BeeWorksNativeApp {
                             Vec::new()
                         };
                         if let Some(&(ent_id, _, _)) = nodes_ref.first() {
-                            let pairs: Vec<(usize, usize)> =
-                                nodes_ref.iter().map(|&(_, sp, ni)| (sp, ni)).collect();
-                            let _ = self.app.move_nodes_batch(MoveNodesBatchReq {
+                            let pairs: Vec<(usize, usize)> = nodes_ref
+                                .iter()
+                                .filter(|&&(id, _, _)| id == ent_id)
+                                .map(|&(_, sp, ni)| (sp, ni))
+                                .collect();
+                            let _ = self.app.move_nodes_edited(MoveNodesEditedReq {
                                 entity_id: ent_id,
                                 nodes: pairs,
                                 dx,
                                 dy,
+                                mirror: self.ui_state.node_mirror_axis,
+                                elastic: self.ui_state.node_elastic_mode,
                             });
                             return;
                         }

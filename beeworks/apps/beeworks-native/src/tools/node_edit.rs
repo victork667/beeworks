@@ -2,10 +2,121 @@
 
 use super::{apply_magnetic_snap, draw_live_hud, ToolInputCtx};
 use crate::theme;
-use crate::ui_state::{CanvasInteraction, UiState};
-use bw_app::{AppState, CommitNodeEditReq, MoveNodesBatchReq, NodeEditOp, NodeTopologyOp, NodeTopologyReq};
-use bw_cad::{BBox2, NodeType, Point2};
-use eframe::egui::{self, Pos2, Rect, Stroke, Vec2};
+use crate::ui_state::{CanvasInteraction, ToastLevel, UiState};
+use bw_app::{
+    AppState, ApplyNodeBatchReq, CommitNodeEditReq, CornerRadiiStyledReq, MoveNodesEditedReq,
+    NodeBatchOp, NodeEditOp, NodeTopologyOp, NodeTopologyReq, SnapJoinEndpointReq,
+};
+use bw_cad::{point_in_polygon, BBox2, NodeMirrorAxis, NodeType, Point2};
+use eframe::egui::{self, CursorIcon, Pos2, Rect, Stroke, Vec2};
+
+fn active_entity_nodes(ui_state: &UiState, entity_id: u64) -> Vec<(usize, usize)> {
+    if ui_state.selected_nodes.is_empty() {
+        ui_state
+            .selected_node
+            .filter(|&(id, _, _)| id == entity_id)
+            .map(|(_, sp, ni)| vec![(sp, ni)])
+            .unwrap_or_default()
+    } else {
+        ui_state
+            .selected_nodes
+            .iter()
+            .filter(|&&(id, _, _)| id == entity_id)
+            .map(|&(_, sp, ni)| (sp, ni))
+            .collect()
+    }
+}
+
+fn find_snap_join_endpoint(
+    ui_state: &UiState,
+    viewport: Rect,
+    app: &AppState,
+    entity_id: u64,
+    origin_world: Point2,
+    cur_world: Point2,
+) -> Option<(usize, usize, Point2, Point2)> {
+    let pairs = active_entity_nodes(ui_state, entity_id);
+    if pairs.len() != 1 {
+        return None;
+    }
+    let (sp_idx, node_idx) = pairs[0];
+    let ent = app.active_tab().doc.entity(entity_id)?;
+    let sp = ent.path.subpaths.get(sp_idx)?;
+    if sp.closed || sp.nodes.len() < 3 {
+        return None;
+    }
+    if node_idx != 0 && node_idx + 1 != sp.nodes.len() {
+        return None;
+    }
+    let opp_idx = if node_idx == 0 {
+        sp.nodes.len() - 1
+    } else {
+        0
+    };
+    let node_pos = sp.nodes[node_idx].pos;
+    let opp_pos = sp.nodes[opp_idx].pos;
+    let dx = cur_world.x - origin_world.x;
+    let dy = cur_world.y - origin_world.y;
+    let moved_pos = Point2::new(node_pos.x + dx, node_pos.y + dy);
+    let dist_px = ui_state
+        .camera
+        .world_to_screen(moved_pos, viewport)
+        .distance(ui_state.camera.world_to_screen(opp_pos, viewport));
+    if dist_px <= 14.0 {
+        let locked_cur = Point2::new(
+            origin_world.x + (opp_pos.x - node_pos.x),
+            origin_world.y + (opp_pos.y - node_pos.y),
+        );
+        Some((sp_idx, node_idx, opp_pos, locked_cur))
+    } else {
+        None
+    }
+}
+
+/// Cursor contextual da ferramenta Forma (`F10`) ao pairar no canvas.
+pub fn hover_cursor(pos: Pos2, viewport: Rect, app: &AppState, ui_state: &UiState) -> CursorIcon {
+    let Some(&ent_id) = ui_state.selected_ids.first() else {
+        return CursorIcon::Default;
+    };
+    let Some(ent) = app.active_tab().doc.entity(ent_id) else {
+        return CursorIcon::Default;
+    };
+    if let Some(radii) = ent.corner_radii {
+        if let Some(bb) = ent.path.bbox(0.05) {
+            let max_r = (bb.width().min(bb.height()) * 0.5).max(1.0);
+            for hp in rect_corner_handle_world_positions(bb, radii, max_r) {
+                if ui_state.camera.world_to_screen(hp, viewport).distance(pos) <= 11.5 {
+                    return CursorIcon::Grab;
+                }
+            }
+        }
+    }
+    for sp in &ent.path.subpaths {
+        for node in &sp.nodes {
+            if let Some(h) = node.handle_out.or(node.handle_in) {
+                if ui_state.camera.world_to_screen(h, viewport).distance(pos) <= 11.0 {
+                    return CursorIcon::Grab;
+                }
+            }
+            if let Some(h) = node.handle_in {
+                if ui_state.camera.world_to_screen(h, viewport).distance(pos) <= 11.0 {
+                    return CursorIcon::Grab;
+                }
+            }
+            if ui_state.camera.world_to_screen(node.pos, viewport).distance(pos) <= 12.0 {
+                return CursorIcon::Grab;
+            }
+        }
+    }
+    let world = ui_state.camera.screen_to_world(pos, viewport);
+    let tol_mm = (10.0 / ui_state.camera.px_per_mm).max(1.0) as f64;
+    if let Some((_, _, dist, _, _)) = ent.path.nearest_segment(world) {
+        if dist <= tol_mm {
+            return CursorIcon::Crosshair;
+        }
+    }
+    CursorIcon::PointingHand
+}
 
 pub fn rect_corner_handle_world_positions(
     bb: BBox2,
@@ -48,6 +159,7 @@ pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, world: Point2) {
                         corner_idx: c_idx,
                         start_radii: radii,
                         cur_radii: radii,
+                        style: ent.corner_style,
                     };
                     return;
                 }
@@ -115,16 +227,23 @@ pub fn start_drag(ctx: &mut ToolInputCtx<'_>, pos: Pos2, world: Point2) {
                     entity_id: ent_id,
                     origin_world: node.pos,
                     cur_world: world,
+                    snap_join_pt: None,
                 };
                 return;
             }
         }
     }
 
-    ctx.ui_state.interaction = CanvasInteraction::MarqueeNodes {
-        start_screen: pos,
-        cur_screen: pos,
-    };
+    if ctx.alt_down {
+        ctx.ui_state.interaction = CanvasInteraction::LassoNodes {
+            points: vec![pos],
+        };
+    } else {
+        ctx.ui_state.interaction = CanvasInteraction::MarqueeNodes {
+            start_screen: pos,
+            cur_screen: pos,
+        };
+    }
 }
 
 pub fn dragged(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
@@ -135,10 +254,17 @@ pub fn dragged(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
             ..
         } => {
             let snapped = apply_magnetic_snap(raw_world, ctx.app, ctx.ui_state, None);
+            let snap_join =
+                find_snap_join_endpoint(ctx.ui_state, ctx.viewport, ctx.app, entity_id, origin_world, snapped);
+            let (final_cur, snap_join_pt) = match snap_join {
+                Some((_, _, opp_pos, locked_cur)) => (locked_cur, Some(opp_pos)),
+                None => (snapped, None),
+            };
             ctx.ui_state.interaction = CanvasInteraction::DraggingNode {
                 entity_id,
                 origin_world,
-                cur_world: snapped,
+                cur_world: final_cur,
+                snap_join_pt,
             };
         }
         CanvasInteraction::DraggingBezierHandle {
@@ -161,6 +287,7 @@ pub fn dragged(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
             entity_id,
             corner_idx,
             start_radii,
+            style,
             ..
         } => {
             if let Some(bb) = ctx
@@ -183,13 +310,16 @@ pub fn dragged(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
                     arr[corner_idx] = r_val;
                     arr
                 } else {
-                    [r_val; 4]
+                    // CorelDRAW delta mode: shifts all 4 corners equally preserving existing differences
+                    let delta = r_val - start_radii[corner_idx];
+                    start_radii.map(|s| (s + delta).clamp(0.0, max_r))
                 };
                 ctx.ui_state.interaction = CanvasInteraction::DraggingCornerHandle {
                     entity_id,
                     corner_idx,
                     start_radii,
                     cur_radii: next_r,
+                    style,
                 };
             }
         }
@@ -198,6 +328,16 @@ pub fn dragged(ctx: &mut ToolInputCtx<'_>, pos: Pos2, raw_world: Point2) {
                 start_screen,
                 cur_screen: pos,
             };
+        }
+        CanvasInteraction::LassoNodes { mut points } => {
+            if points
+                .last()
+                .map(|last| last.distance(pos) >= 4.0)
+                .unwrap_or(true)
+            {
+                points.push(pos);
+            }
+            ctx.ui_state.interaction = CanvasInteraction::LassoNodes { points };
         }
         _ => {}
     }
@@ -209,28 +349,43 @@ pub fn finish_interaction(ctx: &mut ToolInputCtx<'_>, finished: CanvasInteractio
             entity_id,
             origin_world,
             cur_world,
+            snap_join_pt,
         } => {
             let dx = cur_world.x - origin_world.x;
             let dy = cur_world.y - origin_world.y;
-            if dx.abs() > 1e-4 || dy.abs() > 1e-4 {
-                let pairs: Vec<(usize, usize)> = if ctx.ui_state.selected_nodes.is_empty() {
-                    ctx.ui_state
-                        .selected_node
-                        .map(|(_, sp, ni)| vec![(sp, ni)])
-                        .unwrap_or_default()
-                } else {
-                    ctx.ui_state
-                        .selected_nodes
-                        .iter()
-                        .filter(|&&(id, _, _)| id == entity_id)
-                        .map(|&(_, sp, ni)| (sp, ni))
-                        .collect()
-                };
-                let _ = ctx.app.move_nodes_batch(MoveNodesBatchReq {
+            let pairs = active_entity_nodes(ctx.ui_state, entity_id);
+            if snap_join_pt.is_some() && pairs.len() == 1 {
+                let (sp_idx, n_idx) = pairs[0];
+                let snap_tol_mm = ((16.0 / ctx.ui_state.camera.px_per_mm) as f64).max(1.5);
+                if ctx
+                    .app
+                    .snap_join_endpoint(SnapJoinEndpointReq {
+                        entity_id,
+                        subpath_idx: sp_idx,
+                        node_idx: n_idx,
+                        dx,
+                        dy,
+                        snap_tol_mm,
+                    })
+                    .is_ok()
+                {
+                    ctx.ui_state.selected_nodes.clear();
+                    ctx.ui_state.selected_node = Some((entity_id, sp_idx, 0));
+                    ctx.ui_state.notify(
+                        ToastLevel::Info,
+                        "Contorno fechado automaticamente (SnapToJoin).",
+                    );
+                    return;
+                }
+            }
+            if (dx.abs() > 1e-4 || dy.abs() > 1e-4) && !pairs.is_empty() {
+                let _ = ctx.app.move_nodes_edited(MoveNodesEditedReq {
                     entity_id,
                     nodes: pairs,
                     dx,
                     dy,
+                    mirror: ctx.ui_state.node_mirror_axis,
+                    elastic: ctx.ui_state.node_elastic_mode,
                 });
             }
         }
@@ -241,24 +396,34 @@ pub fn finish_interaction(ctx: &mut ToolInputCtx<'_>, finished: CanvasInteractio
             is_out,
             cur_pos,
         } => {
-            let _ = ctx.app.commit_node_edit(CommitNodeEditReq {
-                entity_id,
-                edit: NodeEditOp::MoveHandle {
+            let edit = if ctx.ui_state.node_mirror_axis != NodeMirrorAxis::None {
+                NodeEditOp::MoveHandleMirror {
                     subpath_idx,
                     node_idx,
                     is_out,
                     new_pos: cur_pos,
-                },
-            });
+                    mirror: ctx.ui_state.node_mirror_axis,
+                }
+            } else {
+                NodeEditOp::MoveHandle {
+                    subpath_idx,
+                    node_idx,
+                    is_out,
+                    new_pos: cur_pos,
+                }
+            };
+            let _ = ctx.app.commit_node_edit(CommitNodeEditReq { entity_id, edit });
         }
         CanvasInteraction::DraggingCornerHandle {
             entity_id,
             cur_radii,
+            style,
             ..
         } => {
-            let _ = ctx.app.apply_corner_radii_4(bw_app::CornerRadii4Req {
+            let _ = ctx.app.apply_corner_radii_styled(CornerRadiiStyledReq {
                 ids: vec![entity_id],
                 radii: cur_radii,
+                style,
             });
             ctx.ui_state.prop_buf.synced_hash = u64::MAX;
         }
@@ -285,6 +450,30 @@ pub fn finish_interaction(ctx: &mut ToolInputCtx<'_>, finished: CanvasInteractio
                     for (sp_idx, sp) in ent.path.subpaths.iter().enumerate() {
                         for (n_idx, n) in sp.nodes.iter().enumerate() {
                             if bb.contains_point(n.pos) {
+                                let key = (ent_id, sp_idx, n_idx);
+                                if !ctx.ui_state.selected_nodes.contains(&key) {
+                                    ctx.ui_state.selected_nodes.push(key);
+                                }
+                            }
+                        }
+                    }
+                    ctx.ui_state.selected_node = ctx.ui_state.selected_nodes.last().copied();
+                }
+            }
+        }
+        CanvasInteraction::LassoNodes { points } if points.len() >= 3 => {
+            if let Some(&ent_id) = ctx.ui_state.selected_ids.first() {
+                if let Some(ent) = ctx.app.active_tab().doc.entity(ent_id) {
+                    let poly_world: Vec<Point2> = points
+                        .iter()
+                        .map(|p| ctx.ui_state.camera.screen_to_world(*p, ctx.viewport))
+                        .collect();
+                    if !ctx.shift_down {
+                        ctx.ui_state.selected_nodes.clear();
+                    }
+                    for (sp_idx, sp) in ent.path.subpaths.iter().enumerate() {
+                        for (n_idx, n) in sp.nodes.iter().enumerate() {
+                            if point_in_polygon(n.pos, &poly_world) {
                                 let key = (ent_id, sp_idx, n_idx);
                                 if !ctx.ui_state.selected_nodes.contains(&key) {
                                     ctx.ui_state.selected_nodes.push(key);
@@ -523,8 +712,49 @@ pub fn draw_interaction_overlay(
                 egui::StrokeKind::Outside,
             );
         }
-        CanvasInteraction::DraggingCornerHandle { cur_radii, .. } => {
-            draw_live_hud(ui, painter, &format!("Raio Canto: {:.1} {u}", cur_radii[0] * f));
+        CanvasInteraction::LassoNodes { points } => {
+            if points.len() >= 2 {
+                let mut closed = points.clone();
+                closed.push(points[0]);
+                painter.add(egui::Shape::line(closed, Stroke::new(1.4, pal.state_preview)));
+                draw_live_hud(ui, painter, "Laço Livre de Nós (Alt+Arrasto)");
+            }
+        }
+        CanvasInteraction::DraggingNode {
+            origin_world,
+            cur_world,
+            snap_join_pt,
+            ..
+        } => {
+            if let Some(target_pt) = snap_join_pt {
+                if let Some(vp) = ui_state.last_viewport {
+                    let sp = ui_state.camera.world_to_screen(*target_pt, vp);
+                    painter.circle_stroke(sp, 9.5, Stroke::new(2.2, pal.state_ready));
+                    painter.circle_filled(sp, 3.5, pal.state_ready);
+                }
+                draw_live_hud(ui, painter, "Soltar p/ Fechar Contorno");
+            } else {
+                let dx = (cur_world.x - origin_world.x) * f;
+                let dy = (cur_world.y - origin_world.y) * f;
+                draw_live_hud(ui, painter, &format!("ΔX: {dx:.1} {u}  ΔY: {dy:.1} {u}"));
+            }
+        }
+        CanvasInteraction::DraggingCornerHandle {
+            corner_idx,
+            cur_radii,
+            ..
+        } => {
+            let ctrl = ui.input(|i| i.modifiers.ctrl);
+            draw_live_hud(
+                ui,
+                painter,
+                &format!(
+                    "Canto {}: {:.1} {u}{}",
+                    corner_idx + 1,
+                    cur_radii[*corner_idx] * f,
+                    if ctrl { " (Único)" } else { "" }
+                ),
+            );
         }
         _ => {}
     }
@@ -607,6 +837,44 @@ pub fn context_menu(response: &egui::Response, app: &mut AppState, ui_state: &mu
                     op: NodeTopologyOp::Reverse,
                 });
                 ui.close();
+            }
+            let batch_nodes = active_entity_nodes(ui_state, ent_id);
+            if batch_nodes.len() >= 2 {
+                ui.separator();
+                if ui.button("Alinhar Horizontal").clicked() {
+                    let _ = app.apply_node_batch(ApplyNodeBatchReq {
+                        entity_id: ent_id,
+                        nodes: batch_nodes.clone(),
+                        op: NodeBatchOp::AlignHorizontal,
+                    });
+                    ui.close();
+                }
+                if ui.button("Alinhar Vertical").clicked() {
+                    let _ = app.apply_node_batch(ApplyNodeBatchReq {
+                        entity_id: ent_id,
+                        nodes: batch_nodes.clone(),
+                        op: NodeBatchOp::AlignVertical,
+                    });
+                    ui.close();
+                }
+            }
+            if batch_nodes.len() >= 3 {
+                if ui.button("Distribuir Horizontal").clicked() {
+                    let _ = app.apply_node_batch(ApplyNodeBatchReq {
+                        entity_id: ent_id,
+                        nodes: batch_nodes.clone(),
+                        op: NodeBatchOp::DistributeHorizontal,
+                    });
+                    ui.close();
+                }
+                if ui.button("Distribuir Vertical").clicked() {
+                    let _ = app.apply_node_batch(ApplyNodeBatchReq {
+                        entity_id: ent_id,
+                        nodes: batch_nodes,
+                        op: NodeBatchOp::DistributeVertical,
+                    });
+                    ui.close();
+                }
             }
         } else {
             ui.label("Clique ou arraste uma caixa p/ selecionar nós.");

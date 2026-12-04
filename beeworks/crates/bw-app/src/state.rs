@@ -1,18 +1,20 @@
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use bw_cad::{
-    align_entities, array_clone, array_clone_circular, auto_boundary, boolean_paths,
-    break_apart_entity, break_subpath_at_node, close_subpath, combine_entities,
-    create_common_shape, create_ellipse_3_points, create_ellipse_mode,
-    create_grid_lines_no_duplicates, create_impact_lines, create_rect_3_points, create_spiral,
-    create_star_or_polygon, delete_node, distribute_entities, eval_sketch_expr,
-    fillet_path_corners, group_entities, insert_node_de_casteljau, join_end_nodes,
-    list_system_fonts, move_node, move_node_handle, move_nodes_batch, offset_copies, offset_path,
-    rectangle_with_4_radii, reverse_subpath, segment_to_curve, segment_to_line, set_node_type,
-    set_segment_handles, set_start_node, simplify_polyline_rdp, solve_sketch, swatch_for_pen,
-    transform_entities, ungroup_entities, vectorize_text, AlignOp, BBox2, BooleanOpKind,
-    CommandHistory, CommonShapeKind, DistanceAxis, DistributeOp, DitherAlgorithm, Document,
-    EllipseMode, Entity, Layer, NodeType, ParametricSketch, Path2D, Point2, RasterEntity,
-    RasterPipeline, SketchConstraint, SketchSolveReport, SketchVariable, SubPath, Transform2D,
+    align_entities, align_nodes, array_clone, array_clone_circular, auto_boundary,
+    auto_reduce_bezier_nodes, boolean_paths, break_apart_entity, break_subpath_at_node,
+    close_subpath, combine_entities, create_common_shape, create_ellipse_3_points,
+    create_ellipse_mode, create_grid_lines_no_duplicates, create_impact_lines,
+    create_rect_3_points, create_spiral, create_star_or_polygon, delete_node, distribute_entities,
+    distribute_nodes, eval_sketch_expr, fillet_path_corners, group_entities,
+    insert_node_de_casteljau, join_end_nodes, list_system_fonts, move_node, move_node_handle,
+    move_node_handle_mirror, move_nodes_edited, offset_copies, offset_path,
+    rectangle_with_4_radii_styled, reverse_subpath, segment_to_curve,
+    segment_to_line, set_node_type, set_segment_handles, set_start_node, simplify_polyline_rdp,
+    solve_sketch, swatch_for_pen, transform_entities, ungroup_entities, vectorize_text, AlignOp,
+    BBox2, BooleanOpKind, CommandHistory, CommonShapeKind, CornerStyle, DistanceAxis,
+    DistributeOp, DitherAlgorithm, Document, EllipseMode, Entity, Layer, NodeAlignAxis,
+    NodeMirrorAxis, NodeType, ParametricSketch, Path2D, Point2, RasterEntity, RasterPipeline,
+    SketchConstraint, SketchSolveReport, SketchVariable, SubPath, Transform2D,
     BEEWORKS_DEFAULT_PALETTE,
 };
 use bw_cam::{
@@ -70,6 +72,8 @@ pub struct RenderEntityDto {
     pub subpaths: Vec<RenderSubpathDto>,
     pub bezier_subpaths: Vec<SubPath>,
     pub corner_radii: Option<[f64; 4]>,
+    #[serde(default)]
+    pub corner_style: CornerStyle,
     pub is_construction: bool,
 }
 
@@ -370,6 +374,8 @@ pub struct EntityNodesDto {
     pub entity_id: u64,
     pub subpaths: Vec<SubPath>,
     pub corner_radii: Option<[f64; 4]>,
+    #[serde(default)]
+    pub corner_style: CornerStyle,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -386,6 +392,13 @@ pub enum NodeEditOp {
         node_idx: usize,
         is_out: bool,
         new_pos: Point2,
+    },
+    MoveHandleMirror {
+        subpath_idx: usize,
+        node_idx: usize,
+        is_out: bool,
+        new_pos: Point2,
+        mirror: NodeMirrorAxis,
     },
     SetNodeType {
         subpath_idx: usize,
@@ -439,6 +452,46 @@ pub struct NodeTopologyReq {
     pub subpath_idx: usize,
     pub node_idx: usize,
     pub op: NodeTopologyOp,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum NodeBatchOp {
+    AlignHorizontal,
+    AlignVertical,
+    DistributeHorizontal,
+    DistributeVertical,
+    AutoReduce { tol_mm: f64 },
+    DeleteBatch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyNodeBatchReq {
+    pub entity_id: u64,
+    pub nodes: Vec<(usize, usize)>,
+    pub op: NodeBatchOp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveNodesEditedReq {
+    pub entity_id: u64,
+    pub nodes: Vec<(usize, usize)>,
+    pub dx: f64,
+    pub dy: f64,
+    #[serde(default)]
+    pub mirror: NodeMirrorAxis,
+    #[serde(default)]
+    pub elastic: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapJoinEndpointReq {
+    pub entity_id: u64,
+    pub subpath_idx: usize,
+    pub node_idx: usize,
+    pub dx: f64,
+    pub dy: f64,
+    pub snap_tol_mm: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -544,6 +597,13 @@ pub struct AddImpactReq {
 pub struct CornerRadii4Req {
     pub ids: Vec<u64>,
     pub radii: [f64; 4],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CornerRadiiStyledReq {
+    pub ids: Vec<u64>,
+    pub radii: [f64; 4],
+    pub style: CornerStyle,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -1220,8 +1280,15 @@ fn resize_entity_axis_preserving_radii(
     if let Some(radii) = ent.corner_radii {
         let max_r = (w.min(h) * 0.5 - 1e-4).max(0.0);
         let clamped = radii.map(|r| r.clamp(0.0, max_r));
-        let path = rectangle_with_4_radii(center.x - w * 0.5, center.y - h * 0.5, w, h, clamped)
-            .map_err(|e| e.to_string())?;
+        let path = rectangle_with_4_radii_styled(
+            center.x - w * 0.5,
+            center.y - h * 0.5,
+            w,
+            h,
+            clamped,
+            ent.corner_style,
+        )
+        .map_err(|e| e.to_string())?;
         if let Some(ent_mut) = doc.entity_mut(eid) {
             ent_mut.path = path;
             ent_mut.corner_radii = Some(radii);
@@ -1746,6 +1813,7 @@ impl AppState {
                     subpaths,
                     bezier_subpaths: e.path.subpaths.clone(),
                     corner_radii: e.corner_radii,
+                    corner_style: e.corner_style,
                     is_construction: e.is_construction,
                 }
             })
@@ -3135,6 +3203,7 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             entity_id: ent.id,
             subpaths: ent.path.subpaths.clone(),
             corner_radii: ent.corner_radii,
+            corner_style: ent.corner_style,
         })
     }
 
@@ -3160,6 +3229,13 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
                 is_out,
                 new_pos,
             } => move_node_handle(&mut path, subpath_idx, node_idx, is_out, new_pos),
+            NodeEditOp::MoveHandleMirror {
+                subpath_idx,
+                node_idx,
+                is_out,
+                new_pos,
+                mirror,
+            } => move_node_handle_mirror(&mut path, subpath_idx, node_idx, is_out, new_pos, mirror),
             NodeEditOp::SetNodeType {
                 subpath_idx,
                 node_idx,
@@ -3401,34 +3477,53 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
         &mut self,
         req: CornerRadii4Req,
     ) -> Result<WorkspaceSnapshot, String> {
-        if req.ids.is_empty() {
-            return Err("Selecione um ou mais objetos".to_string());
+        self.apply_corner_radii_internal(&req.ids, req.radii, None)
+    }
+
+    pub fn apply_corner_radii_styled(
+        &mut self,
+        req: CornerRadiiStyledReq,
+    ) -> Result<WorkspaceSnapshot, String> {
+        self.apply_corner_radii_internal(&req.ids, req.radii, Some(req.style))
+    }
+
+    pub fn apply_corner_style(
+        &mut self,
+        ids: &[u64],
+        style: CornerStyle,
+    ) -> Result<WorkspaceSnapshot, String> {
+        if ids.is_empty() {
+            return Err("Selecione um ou mais retângulos".to_string());
         }
         let mut updates: Vec<(u64, Path2D, [f64; 4])> = Vec::new();
         {
             let doc = &self.active_tab().doc;
-            for &id in &req.ids {
+            for &id in ids {
                 let Some(ent) = doc.entity(id) else {
+                    continue;
+                };
+                let Some(radii) = ent.corner_radii else {
                     continue;
                 };
                 let Some(bb) = ent.path.bbox(0.05) else {
                     continue;
                 };
                 let max_r = (bb.width().min(bb.height()) * 0.5 - 1e-4).max(0.0);
-                let clamped = [
-                    req.radii[0].clamp(0.0, max_r),
-                    req.radii[1].clamp(0.0, max_r),
-                    req.radii[2].clamp(0.0, max_r),
-                    req.radii[3].clamp(0.0, max_r),
-                ];
-                let path =
-                    rectangle_with_4_radii(bb.min_x, bb.min_y, bb.width(), bb.height(), clamped)
-                        .map_err(|e| e.to_string())?;
+                let clamped = radii.map(|r| r.clamp(0.0, max_r));
+                let path = rectangle_with_4_radii_styled(
+                    bb.min_x,
+                    bb.min_y,
+                    bb.width(),
+                    bb.height(),
+                    clamped,
+                    style,
+                )
+                .map_err(|e| e.to_string())?;
                 updates.push((id, path, clamped));
             }
         }
         if updates.is_empty() {
-            return Err("Nenhuma geometria válida selecionada".to_string());
+            return Err("Nenhum retângulo paramétrico selecionado".to_string());
         }
         self.checkpoint_active();
         let tab = self.active_tab_mut();
@@ -3436,6 +3531,57 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
             if let Some(ent) = tab.doc.entity_mut(id) {
                 ent.path = path;
                 ent.corner_radii = Some(clamped);
+                ent.corner_style = style;
+            }
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    fn apply_corner_radii_internal(
+        &mut self,
+        ids: &[u64],
+        radii: [f64; 4],
+        override_style: Option<CornerStyle>,
+    ) -> Result<WorkspaceSnapshot, String> {
+        if ids.is_empty() {
+            return Err("Selecione um ou mais objetos".to_string());
+        }
+        let mut updates: Vec<(u64, Path2D, [f64; 4], CornerStyle)> = Vec::new();
+        {
+            let doc = &self.active_tab().doc;
+            for &id in ids {
+                let Some(ent) = doc.entity(id) else {
+                    continue;
+                };
+                let Some(bb) = ent.path.bbox(0.05) else {
+                    continue;
+                };
+                let style = override_style.unwrap_or(ent.corner_style);
+                let max_r = (bb.width().min(bb.height()) * 0.5 - 1e-4).max(0.0);
+                let clamped = radii.map(|r| r.clamp(0.0, max_r));
+                let path = rectangle_with_4_radii_styled(
+                    bb.min_x,
+                    bb.min_y,
+                    bb.width(),
+                    bb.height(),
+                    clamped,
+                    style,
+                )
+                .map_err(|e| e.to_string())?;
+                updates.push((id, path, clamped, style));
+            }
+        }
+        if updates.is_empty() {
+            return Err("Nenhuma geometria válida selecionada".to_string());
+        }
+        self.checkpoint_active();
+        let tab = self.active_tab_mut();
+        for (id, path, clamped, style) in updates {
+            if let Some(ent) = tab.doc.entity_mut(id) {
+                ent.path = path;
+                ent.corner_radii = Some(clamped);
+                ent.corner_style = style;
             }
         }
         self.recompute_cam_if_present();
@@ -3462,19 +3608,127 @@ fn encode_raster_preview_png_base64(raster: &RasterEntity) -> String {
     }
 
     pub fn move_nodes_batch(&mut self, req: MoveNodesBatchReq) -> Result<WorkspaceSnapshot, String> {
+        self.move_nodes_edited(MoveNodesEditedReq {
+            entity_id: req.entity_id,
+            nodes: req.nodes,
+            dx: req.dx,
+            dy: req.dy,
+            mirror: NodeMirrorAxis::None,
+            elastic: false,
+        })
+    }
+
+    pub fn move_nodes_edited(&mut self, req: MoveNodesEditedReq) -> Result<WorkspaceSnapshot, String> {
         if req.nodes.is_empty() {
             return Ok(self.snapshot());
         }
-        self.checkpoint_active();
-        let tab = self.active_tab_mut();
-        let ent = tab
+        let mut path = self
+            .active_tab()
             .doc
-            .entity_mut(req.entity_id)
-            .ok_or_else(|| "Entidade não encontrada".to_string())?;
-        move_nodes_batch(&mut ent.path, &req.nodes, req.dx, req.dy).map_err(|e| e.to_string())?;
-        ent.corner_radii = None;
+            .entity(req.entity_id)
+            .ok_or_else(|| "Entidade não encontrada".to_string())?
+            .path
+            .clone();
+        move_nodes_edited(
+            &mut path,
+            &req.nodes,
+            req.dx,
+            req.dy,
+            req.mirror,
+            req.elastic,
+        )
+        .map_err(|e| e.to_string())?;
+        self.checkpoint_active();
+        if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
+            ent.path = path;
+            ent.corner_radii = None;
+        }
         self.recompute_cam_if_present();
         Ok(self.snapshot())
+    }
+
+    /// Translates an open endpoint node and atomically joins opposite ends of its subpath.
+    pub fn snap_join_endpoint(&mut self, req: SnapJoinEndpointReq) -> Result<WorkspaceSnapshot, String> {
+        let mut path = self
+            .active_tab()
+            .doc
+            .entity(req.entity_id)
+            .ok_or_else(|| "Entidade não encontrada".to_string())?
+            .path
+            .clone();
+        move_node(&mut path, req.subpath_idx, req.node_idx, req.dx, req.dy)
+            .map_err(|e| e.to_string())?;
+        join_end_nodes(&mut path, req.subpath_idx, req.snap_tol_mm.max(0.05))
+            .map_err(|e| e.to_string())?;
+        self.checkpoint_active();
+        if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
+            ent.path = path;
+            ent.corner_radii = None;
+        }
+        self.recompute_cam_if_present();
+        Ok(self.snapshot())
+    }
+
+    /// Applies batch operations (`Align`, `Distribute`, `AutoReduce`, `DeleteBatch`) in 1 Undo checkpoint.
+    pub fn apply_node_batch(&mut self, req: ApplyNodeBatchReq) -> Result<(WorkspaceSnapshot, usize), String> {
+        let mut path = self
+            .active_tab()
+            .doc
+            .entity(req.entity_id)
+            .ok_or_else(|| "Entidade não encontrada".to_string())?
+            .path
+            .clone();
+
+        let count_changed = match req.op {
+            NodeBatchOp::AlignHorizontal => {
+                align_nodes(&mut path, &req.nodes, NodeAlignAxis::Horizontal)
+                    .map_err(|e| e.to_string())?;
+                req.nodes.len()
+            }
+            NodeBatchOp::AlignVertical => {
+                align_nodes(&mut path, &req.nodes, NodeAlignAxis::Vertical)
+                    .map_err(|e| e.to_string())?;
+                req.nodes.len()
+            }
+            NodeBatchOp::DistributeHorizontal => {
+                distribute_nodes(&mut path, &req.nodes, NodeAlignAxis::Horizontal)
+                    .map_err(|e| e.to_string())?;
+                req.nodes.len()
+            }
+            NodeBatchOp::DistributeVertical => {
+                distribute_nodes(&mut path, &req.nodes, NodeAlignAxis::Vertical)
+                    .map_err(|e| e.to_string())?;
+                req.nodes.len()
+            }
+            NodeBatchOp::AutoReduce { tol_mm } => {
+                let scope = (!req.nodes.is_empty()).then_some(req.nodes.as_slice());
+                auto_reduce_bezier_nodes(&mut path, scope, tol_mm).map_err(|e| e.to_string())?
+            }
+            NodeBatchOp::DeleteBatch => {
+                let mut uniq = req.nodes.clone();
+                uniq.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+                uniq.dedup();
+                let mut deleted = 0usize;
+                for (sp_idx, node_idx) in uniq {
+                    if delete_node(&mut path, sp_idx, node_idx).is_ok() {
+                        deleted += 1;
+                    }
+                }
+                if deleted == 0 {
+                    return Err("Nenhum nó elegível para exclusão (mínimo exigido pelo contorno)"
+                        .to_string());
+                }
+                deleted
+            }
+        };
+
+        self.checkpoint_active();
+        if let Some(ent) = self.active_tab_mut().doc.entity_mut(req.entity_id) {
+            ent.path = path;
+            ent.corner_radii = None;
+        }
+        self.recompute_cam_if_present();
+        Ok((self.snapshot(), count_changed))
     }
 
     pub fn fillet_entity_corners(
@@ -6539,6 +6793,81 @@ mod tests {
             })
             .unwrap();
         assert_eq!(status_start.state, MachineLifecycleState::Executing);
+    }
+
+    #[test]
+    fn snap_to_join_closes_single_open_endpoint() {
+        let mut state = AppState::new_demo();
+        let open_sp = SubPath {
+            nodes: vec![
+                bw_cad::BezierNode::corner(Point2::new(10.0, 10.0)),
+                bw_cad::BezierNode::corner(Point2::new(40.0, 10.0)),
+                bw_cad::BezierNode::corner(Point2::new(25.0, 35.0)),
+                bw_cad::BezierNode::corner(Point2::new(10.6, 10.4)),
+            ],
+            closed: false,
+        };
+        let ws = state
+            .add_bezier_path(AddBezierPathReq {
+                subpaths: vec![open_sp],
+                pen_index: 0,
+                name: Some("OpenTri".to_string()),
+            })
+            .unwrap();
+        let ent_id = ws.entities.last().unwrap().id;
+        let snap_ws = state
+            .snap_join_endpoint(SnapJoinEndpointReq {
+                entity_id: ent_id,
+                subpath_idx: 0,
+                node_idx: 3,
+                dx: -0.5,
+                dy: -0.35,
+                snap_tol_mm: 1.5,
+            })
+            .unwrap();
+        let updated = snap_ws.entities.iter().find(|e| e.id == ent_id).unwrap();
+        assert!(updated.bezier_subpaths[0].closed);
+        assert_eq!(updated.bezier_subpaths[0].nodes.len(), 3);
+
+        // Atomic 1-step undo restores the open 4-node contour cleanly
+        let undo_ws = state.undo();
+        let reverted = undo_ws.entities.iter().find(|e| e.id == ent_id).unwrap();
+        assert!(!reverted.bezier_subpaths[0].closed);
+        assert_eq!(reverted.bezier_subpaths[0].nodes.len(), 4);
+    }
+
+    #[test]
+    fn node_batch_delete_and_corner_style_undo_are_atomic() {
+        let mut state = AppState::new_demo();
+        let rect_id = state.snapshot().entities[0].id;
+        let ws_styled = state
+            .apply_corner_radii_styled(CornerRadiiStyledReq {
+                ids: vec![rect_id],
+                radii: [6.0, 6.0, 6.0, 6.0],
+                style: CornerStyle::Chamfer,
+            })
+            .unwrap();
+        let ent = ws_styled.entities.iter().find(|e| e.id == rect_id).unwrap();
+        assert_eq!(ent.corner_style, CornerStyle::Chamfer);
+        assert_eq!(ent.corner_radii, Some([6.0, 6.0, 6.0, 6.0]));
+
+        let (ws_del, deleted) = state
+            .apply_node_batch(ApplyNodeBatchReq {
+                entity_id: rect_id,
+                nodes: vec![(0, 1), (0, 3)],
+                op: NodeBatchOp::DeleteBatch,
+            })
+            .unwrap();
+        assert_eq!(deleted, 2);
+        let ent_after = ws_del.entities.iter().find(|e| e.id == rect_id).unwrap();
+        assert_eq!(ent_after.bezier_subpaths[0].nodes.len(), 6);
+        assert_eq!(ent_after.corner_radii, None);
+
+        // Single undo restores both deleted nodes + chamfered corner state
+        let ws_undo = state.undo();
+        let ent_undo = ws_undo.entities.iter().find(|e| e.id == rect_id).unwrap();
+        assert_eq!(ent_undo.bezier_subpaths[0].nodes.len(), 8);
+        assert_eq!(ent_undo.corner_style, CornerStyle::Chamfer);
     }
 }
 

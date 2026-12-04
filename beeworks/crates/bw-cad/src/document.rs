@@ -89,6 +89,8 @@ pub struct Entity {
     #[serde(default)]
     pub corner_radii: Option<[f64; 4]>,
     #[serde(default)]
+    pub corner_style: crate::nodes::CornerStyle,
+    #[serde(default)]
     pub is_construction: bool,
 }
 
@@ -215,6 +217,7 @@ impl Document {
             locked: false,
             path,
             corner_radii: None,
+            corner_style: crate::nodes::CornerStyle::default(),
             is_construction: false,
         });
         id
@@ -223,6 +226,12 @@ impl Document {
     pub fn set_entity_corner_radii(&mut self, id: u64, radii: Option<[f64; 4]>) {
         if let Some(ent) = self.entity_mut(id) {
             ent.corner_radii = radii;
+        }
+    }
+
+    pub fn set_entity_corner_style(&mut self, id: u64, style: crate::nodes::CornerStyle) {
+        if let Some(ent) = self.entity_mut(id) {
+            ent.corner_style = style;
         }
     }
 
