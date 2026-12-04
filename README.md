@@ -1,41 +1,225 @@
-# BeeWorks — Engenharia Natural em Precisão a Laser
+<div align="center">
 
-Software desktop **clean-room** em Rust para corte e gravação a laser, combinando:
-- Comunicação e protocolo de controladora validado ao vivo (`PhSoft34`, USB FTDI `921600 8N1` e Ethernet UDP);
-- Ergonomia vetorial rápida inspirada no **CorelDRAW** (alinhamento direto, curvas Bézier, nós, booleanas e *kerf*);
-- Esboço paramétrico e cotas inteligentes inspirados no **SolidWorks / Fusion** (em evolução no roadmap);
-- Fluxo de produção direto inspirado no **LaserSoft** sobre identidade visual escura própria **100% livre de vermelho** (`id-visual/`).
+<img src="id-visual/logo.jpg" alt="BeeWorks" width="128" />
 
-## Estrutura do Repositório
+# BeeWorks
 
-- `beeworks/crates/bw-protocol`: codificação 7-bit (`PhSoft34`, `PhSoft38`, `PhSoftRaw`, `RuidaSwizzle0x88`), framing USB/UDP, registradores, telemetria `µm → mm` e calculadoras de calibração.
-- `beeworks/crates/bw-comm`: transportes (`FtdiSerialTransport`, `UdpNetworkTransport`, `MockTransport`), `WireTap` e `LaserSession`/`DeviceManager`.
-- `beeworks/crates/bw-cad`: paleta BeeWorks sem vermelho, primitivas 2D, `Document`/`Layer`/`Entity`, booleanas e *kerf offset* (`cavalier_contours`), snapping magnético, alinhamento estilo Corel e `CommandHistory` (Undo/Redo).
-- `beeworks/crates/bw-import`: importação vetorial e raster (`SVG`, `DXF`, `PLT`, `PDF`/`AI`, `PNG`/`JPG`/`BMP`/`TIFF`/`WEBP`, além de hooks para `EPS`/`CDR`) com higienização automática.
-- `beeworks/crates/bw-cam`: detector de defeitos geométricos, *lead-in/out*, *scanlines* de gravação, ordenação *In-to-Out* + *NearestNeighbor*/*2-Opt*, compensação de *kerf*, simulador/orçamento e compilador `PhSoft34`.
-- `beeworks/crates/bw-cli`: binário `beeworks-cli` para diagnóstico somente leitura, calibração, importação e planejamento CAM.
-- `beeworks/apps/beeworks-desktop`: aplicação desktop **Tauri v2 + React + TypeScript**.
-- `id-visual/`: guia de identidade visual oficial e logotipo da BeeWorks.
+**CAD/CAM e controle de máquinas de corte e gravação a laser — escrito em Rust.**
 
-## Verificação e Desenvolvimento
+Edição vetorial com a ergonomia do CorelDRAW, planejamento CAM completo e comunicação direta
+com controladoras LaserSoft (`PhSoft34`) por USB e Ethernet, numa interface escura própria
+**100% livre de vermelho**.
+
+[![BeeWorks CI](https://github.com/victork667/beeworks/actions/workflows/ci.yml/badge.svg)](https://github.com/victork667/beeworks/actions/workflows/ci.yml)
+![Rust](https://img.shields.io/badge/Rust-2021-F5B800?logo=rust&logoColor=white)
+![Plataforma](https://img.shields.io/badge/plataforma-Windows-38BDF8)
+![UI](https://img.shields.io/badge/UI-egui%20%2F%20GPU-2DD4BF)
+![Status](https://img.shields.io/badge/status-em%20desenvolvimento-F59E0B)
+
+</div>
+
+<p align="center">
+  <img src="docs/images/beeworks-workspace.png" alt="Espaço de trabalho do BeeWorks: barra de ferramentas Corel, mesa com réguas e grade, painel de camadas Cut/Engrave e controladora" width="100%" />
+</p>
+
+---
+
+## Sumário
+
+- [Sobre](#sobre)
+- [Destaques](#destaques)
+- [Status do desenvolvimento](#status-do-desenvolvimento)
+- [Arquitetura](#arquitetura)
+- [Estrutura do repositório](#estrutura-do-repositório)
+- [Primeiros passos](#primeiros-passos)
+- [Qualidade e testes](#qualidade-e-testes)
+- [Regras do projeto](#regras-do-projeto)
+- [Documentação](#documentação)
+
+## Sobre
+
+O BeeWorks é uma reescrita *clean-room* de um fluxo completo de produção a laser:
+desenhar ou importar a peça, preparar o corte (ordem, *kerf*, *lead-in*, gravação raster),
+simular tempo e custo e enviar o trabalho para a controladora da máquina.
+
+Ele junta três referências de mercado numa ferramenta só:
+
+| Referência | O que o BeeWorks traz dela |
+| :--- | :--- |
+| **CorelDRAW** | Ferramenta de seleção, nós (`F10`), curvas Bézier, primitivas paramétricas, atalhos e modificadores (`Ctrl`, `Shift`, `Alt`), alinhamento e booleanas |
+| **SolidWorks / Fusion** | Esboço paramétrico, cotas inteligentes, restrições geométricas e variáveis |
+| **LaserSoft** | Camadas de corte e gravação, CAM, protocolo `PhSoft34` e controle da máquina |
+
+## Destaques
+
+**Desenho vetorial**
+- Canvas GPU a 60 FPS com réguas, guias, grade e *snap* magnético visual.
+- Ferramenta Forma (`F10`) com nós Cúspide/Suave/Simétrico, espelhamento e edição elástica.
+- Curvas: Bézier, Caneta, Mão Livre, Linha 2 Pontos e **B-Spline** (pontos de controle, *clamped*/*floating*, extensão pelas pontas).
+- Primitivas paramétricas que continuam editáveis após transformar: Retângulo (4 raios independentes), Elipse/Arco/Setor, Polígono, Estrela, Espiral (expansão logarítmica contínua), Papel Gráfico sem linhas duplicadas, Formas Comuns e Impacto.
+- **Arredondamento de cantos vivos em qualquer objeto** (Arredondar, Concha, Chanfro): uma alça por canto no `F10`, todos juntos ou só um com `Ctrl`.
+- Booleanas (Soldar, Aparar, Interseção), *offset*/*kerf* e Desfazer/Refazer com um passo por gesto.
+
+**Importação**
+- `SVG`, `DXF`, `PLT/HPGL`, `PDF`/`AI`, projetos LaserSoft `.pwj`/`.pwjx` e imagens `PNG`/`JPG`/`BMP`/`TIFF`/`WEBP`.
+- Higienização automática: união de segmentos, fechamento de contornos e remoção de sobreposições.
+
+**CAM**
+- Detecção e correção de defeitos geométricos, *lead-in*/*lead-out*, compensação de *kerf*.
+- Ordenação de dentro para fora com *Nearest Neighbor* e *2-Opt*.
+- *Scanlines* de gravação e *dithering* (Floyd-Steinberg, Atkinson).
+- Simulador visual com estimativa de tempo e custo, e compilador binário `PhSoft34`.
+
+**Máquina**
+- Controladoras LC-980S/LaserSoft por USB (FTDI `921600 8N1`) e Ethernet UDP.
+- Telemetria, backup e comparação de parâmetros, escrita verificada de registradores e calibração.
+- Leitura é sempre somente leitura; mover eixos ou disparar o laser exige confirmação explícita.
+
+## Status do desenvolvimento
+
+A evolução do canvas e das ferramentas segue um plano de [12 fases testáveis](docs/implementacao-canvas-tools/04-plano-de-fases-e-criterios-de-aceite.md).
+Cada fase só começa depois que a anterior é testada e aprovada no `beeworks-native.exe`.
+
+| Fase | Escopo | Status |
+| :---: | :--- | :---: |
+| 01 | Canvas e seleção idênticos ao CorelDRAW (zoom/pan, réguas, guias, *snap*) | ✅ Concluída |
+| 02 | Ferramenta Forma / Nós (`F10`) | ✅ Concluída |
+| 03 | Curvas: Bézier, Caneta, Mão Livre e Linha 2 Pontos | ✅ Concluída |
+| 04 | Primitivas core: Retângulo, Elipse com alça de arco, Polígono e Estrela | ✅ Concluída |
+| 05 | B-Spline, Espiral, Papel Gráfico, Formas Comuns, Impacto e arredondamento de cantos | 🧪 Em teste |
+| 06 | Texto editável, texto em caixa e texto em curva | ⏳ Planejada |
+| 07 | Borracha, reconhecimento de formas, limite e áspero | ⏳ Planejada |
+| 08 | Conectores, cortar, legendas, tabelas e medição | ⏳ Planejada |
+| 09 | Conta-gotas, picote, hachura vetorial e conversões | ⏳ Planejada |
+| 10 | Efeitos paramétricos não destrutivos e mídia artística | ⏳ Planejada |
+| 11 | Símbolos, estilos e gravação 2.5D/relevo | ⏳ Planejada |
+| 12 | LaserSoft completo: protocolo, CAM e hardware real | ⏳ Planejada |
+
+O histórico das entregas anteriores (workspace, nós, esboço paramétrico, dockers, CAM visual,
+controladora e instalador) está em [`docs/README.md`](docs/README.md) e no [CHANGELOG](CHANGELOG.md).
+
+## Arquitetura
+
+```mermaid
+flowchart TD
+    NATIVE["beeworks-native<br/>(eframe / egui, GPU)"] --> APP["bw-app<br/>(estado, comandos, Undo)"]
+    DESKTOP["beeworks-desktop<br/>(Tauri v2 + React)"] --> APP
+    CLI["bw-cli<br/>(beeworks-cli)"] --> COMM
+    CLI --> CAM
+    CLI --> IMP
+    APP --> CAD["bw-cad<br/>(geometria f64, nós, primitivas, cantos, booleanas, kerf)"]
+    APP --> IMP["bw-import<br/>(SVG, DXF, PLT, PDF/AI, PWJ, raster)"]
+    APP --> CAM["bw-cam<br/>(defeitos, ordem, lead, scanlines, PhSoft34)"]
+    APP --> COMM["bw-comm<br/>(USB FTDI, UDP, LaserSession)"]
+    CAM --> PROTO["bw-protocol<br/>(codificação 7-bit, registradores, telemetria)"]
+    COMM --> PROTO
+    IMP --> CAD
+    CAM --> CAD
+    CAD --> PROTO
+```
+
+As duas interfaces gráficas (nativa e Tauri) passam pelo mesmo `bw-app`: a regra de negócio,
+o histórico de Desfazer e as validações ficam num lugar só e são cobertas por testes offline.
+A CLI usa os motores diretamente, para diagnóstico e automação.
+
+## Estrutura do repositório
+
+```text
+.
+├── beeworks/                      # Workspace Rust
+│   ├── apps/
+│   │   ├── beeworks-native/       # Interface principal (eframe/egui, GPU)
+│   │   │   └── src/tools/         # Uma ferramenta de canvas por módulo
+│   │   └── beeworks-desktop/      # Interface Tauri v2 + React + TypeScript
+│   ├── crates/
+│   │   ├── bw-app/                # Estado da aplicação e API de comandos
+│   │   ├── bw-cad/                # Motor vetorial
+│   │   ├── bw-cam/                # Motor CAM e compilador PhSoft34
+│   │   ├── bw-comm/               # Transportes USB/UDP e sessão da máquina
+│   │   ├── bw-import/             # Importadores vetoriais e raster
+│   │   ├── bw-protocol/           # Protocolo da controladora
+│   │   └── bw-cli/                # beeworks-cli
+│   └── scripts/verify.ps1         # Portão de qualidade obrigatório
+├── docs/                          # Especificações, fases e referência das ferramentas
+│   ├── implementacao-canvas-tools/
+│   ├── tools/
+│   └── images/
+├── id-visual/                     # Guia de identidade visual e logotipo
+├── .agents/rules/                 # Regras permanentes de engenharia
+└── .github/                       # CI e modelos de issue/PR
+```
+
+## Primeiros passos
+
+### Requisitos
+
+- Windows 10/11
+- [Rust](https://rustup.rs/) estável (com `clippy`)
+- [Node.js](https://nodejs.org/) 24+ (apenas para a interface Tauri e para o `verify.ps1`)
+
+### Interface nativa (recomendada)
 
 ```powershell
-# Executar todas as barreiras anti-regressão offline (zero-red, Vite/TS, cargo test, clippy -D warnings, demos CLI)
-powershell -ExecutionPolicy Bypass -File .\beeworks\scripts\verify.ps1
+cd beeworks
+cargo run --release -p beeworks-native
+```
 
-# Iniciar aplicativo desktop nativo (Tauri v2)
-cd .\beeworks\apps\beeworks-desktop
+O executável fica em `beeworks\target\release\beeworks-native.exe`.
+
+### Interface Tauri
+
+```powershell
+cd beeworks\apps\beeworks-desktop
 npm install
 npm run tauri dev
 ```
 
-## Roadmap de Entregas Desktop & Documentação Técnica
+### Linha de comando
 
-Índice completo das especificações arquiteturais, matemáticas e planos de teste em [`docs/README.md`](./docs/README.md):
+```powershell
+cd beeworks
+cargo run -p bw-cli -- cad-demo                                  # motor CAD offline
+cargo run -p bw-cli -- cam-plan peca.svg --kerf-mm 0.2 --lead line  # plano CAM de um arquivo
+cargo run -p bw-cli -- import peca.svg --center --out-json saida.json
+cargo run -p bw-cli -- scan                                      # procura controladoras (somente leitura)
+```
 
-1. **Entrega 1 ([ver spec](./docs/entrega-01-workspace-desktop-60fps.md)) — Concluída (`3e1fe17`):** Workspace Desktop Profissional (Corel + LaserSoft) & Canvas 60 FPS (Menu Bar, Barra Padrão, Property Bar contextual 9-pontos, abas de documentos, 8 alças de redimensionamento, 2º clique Rotação/Skew, réguas com linhas-guia, Snap magnético visual e tabela lateral de Camadas + Máquina).
-2. **Entrega 2 ([ver spec](./docs/entrega-02-nos-bezier-e-ferramentas-corel.md)) — Concluída e Verificada:** Editor de Nós Bézier (`F10`), arredondamento de 4 cantos independentes, ferramentas de desenho (`Bézier B`, `Mão Livre/RDP F5`, `Retângulo F6`, `Elipse/Torta/Arco F7`, `Polígono/Estrela Y`, `Texto Vetorial F8` via `ttf-parser`) e refinos UX (snap magnético ponto-a-ponto e linha-a-linha, guias arrastáveis, indicador explícito de rotação, remoção de setinhas em inputs numéricos e ícones SVG BeeWorks).
-3. **Entrega 3 ([ver spec](./docs/entrega-03-esboco-parametrico-cotas.md)):** Esboço Paramétrico & Cotas Inteligentes (`D`), solver 2D (`bw-cad/src/sketch.rs`), restrições geométricas, geometria de construção (`X`) e tabela de variáveis/parâmetros.
-4. **Entrega 4 ([ver spec](./docs/entrega-04-dockers-modelagem-medicao-bwk.md)):** Dockers (`Objetos`, `Alinhar e Distribuir`), modelagem avançada, matriz/array, medição (`M`), projeto nativo `.bwk` e exportação `.SVG`/`.DXF`.
-5. **Entrega 5 ([ver spec](./docs/entrega-05-cam-visual-simulador-raster.md)):** CAM Visual Integrado no canvas (defeitos, ordem numérica `1, 2, 3...`, *kerf*/*lead-in*, player `1x/5x/20x`) e preview raster.
-6. **Entrega 6 ([ver spec](./docs/entrega-06-controladora-fabrica-instalador.md)):** Integração total com controladora física USB/UDP, janela de parâmetros/calibração e instalador Windows (`.exe`/`.msi`).
+Mais comandos em [`beeworks/README.md`](beeworks/README.md).
+
+## Qualidade e testes
+
+Toda alteração precisa passar pelo portão offline:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\beeworks\scripts\verify.ps1
+```
+
+Ele executa, em ordem:
+
+1. Verificação **zero vermelho** e build TypeScript/Vite da interface Tauri.
+2. `cargo test --workspace` — mais de 180 testes de geometria, CAM, protocolo e ponta a ponta das ferramentas.
+3. `cargo clippy --workspace --all-targets -- -D warnings` — nenhum aviso permitido.
+4. Demonstrações offline da CLI.
+5. Importação de SVG seguida de plano CAM completo.
+
+O mesmo portão roda no GitHub Actions a cada *push* e *pull request* para `main`.
+
+## Regras do projeto
+
+- **Zero vermelho:** nenhum tom de vermelho em paletas, ícones ou alertas. Estados usam ouro `#F5B800`, azul `#38BDF8`, verde-água `#2DD4BF` e âmbar `#F59E0B`.
+- **Segurança da máquina:** diagnóstico é somente leitura; mover eixos ou disparar o laser sempre pede confirmação.
+- **Ferramentas completas:** cada ferramenta entra com `Esc` para cancelar, modificadores do Corel, um passo de Desfazer por operação, alças com *snap* e testes.
+- **Clean-room:** as referências de terceiros ficam fora do versionamento e nunca são copiadas.
+
+As regras completas estão em [`AGENTS.md`](AGENTS.md) e [`.agents/rules/`](.agents/rules/).
+
+## Documentação
+
+| Documento | Conteúdo |
+| :--- | :--- |
+| [`docs/README.md`](docs/README.md) | Índice técnico e histórico das entregas |
+| [`docs/implementacao-canvas-tools/`](docs/implementacao-canvas-tools/README.md) | Arquitetura do motor do canvas e plano das 12 fases |
+| [`docs/tools/`](docs/tools/INDEX.md) | Referência de cada ferramenta do canvas |
+| [`docs/implementations/`](docs/implementations/) | Dossiê do sistema |
+| [`id-visual/`](id-visual/) | Guia de identidade visual |
+| [`CHANGELOG.md`](CHANGELOG.md) | Histórico de mudanças |
